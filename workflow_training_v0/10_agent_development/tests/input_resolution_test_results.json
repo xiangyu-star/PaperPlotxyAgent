@@ -1,0 +1,292 @@
+{
+  "total": 57,
+  "passed": 57,
+  "failed": 0,
+  "results": [
+    {
+      "name": "mock_input_direct.steps",
+      "pass": true,
+      "detail": "[\"skill_ok\", \"state_only\", \"state_only\", \"state_only\", \"state_only\", \"state_only\", \"state_only\", \"blocked\"]"
+    },
+    {
+      "name": "mock_input_direct.phase",
+      "pass": true,
+      "detail": "got=baseline_failed"
+    },
+    {
+      "name": "mock_input_direct.class",
+      "pass": true,
+      "detail": "got=DIRECT_AUTHOR_INPUT"
+    },
+    {
+      "name": "mock_input_direct.identified",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "mock_input_direct.obtained",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "mock_input_direct.verified",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "mock_input_direct.required_verified",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "mock_input_direct.sha",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "mock_input_direct.evidence",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "mock_input_direct.report",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "mock_input_direct.input_chain_present",
+      "pass": true,
+      "detail": "[\"input_identified\", \"input_obtained\", \"input_verified\", \"environment_setup_in_progress\", \"environment_ready\", \"workload_preflight_complete\", \"baseline_running\", \"baseline_failed\"]"
+    },
+    {
+      "name": "mock_input_direct.blocked_reason",
+      "pass": true,
+      "detail": "{\"reason\": \"missing required evidence\", \"evidence_needed\": [\"environment/environment_snapshot.json\"], \"from_phase\": \"baseline_running\"}"
+    },
+    {
+      "name": "mock_input_direct.blocked_from_phase",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "mock_input_direct.event_field_updated",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "mock_input_processed.steps",
+      "pass": true,
+      "detail": "[\"skill_ok\", \"state_only\", \"state_only\", \"state_only\", \"state_only\", \"state_only\", \"state_only\", \"blocked\"]"
+    },
+    {
+      "name": "mock_input_processed.phase",
+      "pass": true,
+      "detail": "got=baseline_failed"
+    },
+    {
+      "name": "mock_input_processed.class",
+      "pass": true,
+      "detail": "got=DIRECT_AUTHOR_PROCESSED_INPUT"
+    },
+    {
+      "name": "mock_input_processed.identified",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "mock_input_processed.obtained",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "mock_input_processed.verified",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "mock_input_processed.required_verified",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "mock_input_processed.sha",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "mock_input_processed.evidence",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "mock_input_processed.report",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "mock_input_processed.input_chain_present",
+      "pass": true,
+      "detail": "[\"input_identified\", \"input_obtained\", \"input_verified\", \"environment_setup_in_progress\", \"environment_ready\", \"workload_preflight_complete\", \"baseline_running\", \"baseline_failed\"]"
+    },
+    {
+      "name": "mock_input_processed.blocked_reason",
+      "pass": true,
+      "detail": "{\"reason\": \"missing required evidence\", \"evidence_needed\": [\"environment/environment_snapshot.json\"], \"from_phase\": \"baseline_running\"}"
+    },
+    {
+      "name": "mock_input_processed.blocked_from_phase",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "mock_input_processed.event_field_updated",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "mock_input_equivalent.steps",
+      "pass": true,
+      "detail": "[\"skill_ok\", \"state_only\", \"state_only\", \"state_only\", \"state_only\", \"state_only\", \"state_only\", \"blocked\"]"
+    },
+    {
+      "name": "mock_input_equivalent.phase",
+      "pass": true,
+      "detail": "got=baseline_failed"
+    },
+    {
+      "name": "mock_input_equivalent.class",
+      "pass": true,
+      "detail": "got=EQUIVALENT_AUTHOR_PROCESSED_INPUT"
+    },
+    {
+      "name": "mock_input_equivalent.identified",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "mock_input_equivalent.obtained",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "mock_input_equivalent.verified",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "mock_input_equivalent.required_verified",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "mock_input_equivalent.sha",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "mock_input_equivalent.evidence",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "mock_input_equivalent.report",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "mock_input_equivalent.input_chain_present",
+      "pass": true,
+      "detail": "[\"input_identified\", \"input_obtained\", \"input_verified\", \"environment_setup_in_progress\", \"environment_ready\", \"workload_preflight_complete\", \"baseline_running\", \"baseline_failed\"]"
+    },
+    {
+      "name": "mock_input_equivalent.blocked_reason",
+      "pass": true,
+      "detail": "{\"reason\": \"missing required evidence\", \"evidence_needed\": [\"environment/environment_snapshot.json\"], \"from_phase\": \"baseline_running\"}"
+    },
+    {
+      "name": "mock_input_equivalent.blocked_from_phase",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "mock_input_equivalent.event_field_updated",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "missing.steps",
+      "pass": true,
+      "detail": "[\"skill_ok\", \"state_only\", \"input_blocked\"]"
+    },
+    {
+      "name": "missing.phase_input_blocked",
+      "pass": true,
+      "detail": "got=input_blocked"
+    },
+    {
+      "name": "missing.identified_false",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "missing.phase_blocked",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "missing.lifecycle_blocked",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "uncertain.steps",
+      "pass": true,
+      "detail": "[{\"kind\": \"human_gate\", \"gate\": \"G1\", \"phase\": \"pending_author_code_and_input_review\", \"options\": [\"environment_setup_in_progress\", \"code_mapping_in_progress\", \"input_resolution_in_progress\"], \"note\": \"input classification uncertain; awaiting human code/input review\"}]"
+    },
+    {
+      "name": "uncertain.kind",
+      "pass": true,
+      "detail": "{\"kind\": \"human_gate\", \"gate\": \"G1\", \"phase\": \"pending_author_code_and_input_review\", \"options\": [\"environment_setup_in_progress\", \"code_mapping_in_progress\", \"input_resolution_in_progress\"], \"note\": \"input classification uncertain; awaiting human code/input review\"}"
+    },
+    {
+      "name": "uncertain.gate",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "uncertain.phase",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "uncertain.class",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "uncertain.identified_true",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "uncertain.not_verified",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rule.input_res->G1",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rule.input_obtained->blocked",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rule.input_blocked->blocked_human",
+      "pass": true,
+      "detail": ""
+    }
+  ]
+}

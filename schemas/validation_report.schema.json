@@ -1,0 +1,36 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "ValidationReport",
+  "type": "object",
+  "properties": {
+    "passed": { "type": "boolean" },
+    "overall_score": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 100
+    },
+    "issues": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "issue_id": { "type": "string" },
+          "category": {
+            "type": "string",
+            "enum": ["scientific_fidelity", "visual_structure", "publication_quality", "engineering_quality"]
+          },
+          "severity": {
+            "type": "string",
+            "enum": ["critical", "major", "minor", "suggestion"]
+          },
+          "observed": { "type": "string" },
+          "expected": { "type": "string" },
+          "target_file": { "type": "string" },
+          "suggested_action": { "type": "string" }
+        },
+        "required": ["issue_id", "category", "severity", "observed", "expected"]
+      }
+    }
+  },
+  "required": ["passed", "overall_score", "issues"]
+}

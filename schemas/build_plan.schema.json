@@ -1,0 +1,101 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "BuildPlan",
+  "type": "object",
+  "properties": {
+    "reconstruction_mode": {
+      "type": "string",
+      "enum": ["source_code", "manual", "llm_generated"]
+    },
+    "files_to_read": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "functions_to_extract": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string" },
+          "file": { "type": "string" },
+          "line_start": { "type": "integer" },
+          "line_end": { "type": "integer" }
+        },
+        "required": ["name", "file"]
+      }
+    },
+    "helper_functions_to_preserve": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "global_variables_to_parameterize": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string" },
+          "default_value": {},
+          "description": { "type": "string" }
+        },
+        "required": ["name"]
+      }
+    },
+    "hardcoded_paths_to_remove": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "data_transformations_to_preserve": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "style_parameters": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "user_exposed_parameters": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string" },
+          "type": { "type": "string" },
+          "default": {},
+          "description": { "type": "string" }
+        },
+        "required": ["name", "type"]
+      }
+    },
+    "required_inputs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string" },
+          "description": { "type": "string" },
+          "format": { "type": "string" }
+        },
+        "required": ["name"]
+      }
+    },
+    "expected_outputs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "path": { "type": "string" },
+          "description": { "type": "string" }
+        },
+        "required": ["path"]
+      }
+    },
+    "known_risks": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "unresolved_questions": {
+      "type": "array",
+      "items": { "type": "string" }
+    }
+  },
+  "required": ["reconstruction_mode", "files_to_read", "functions_to_extract"]
+}

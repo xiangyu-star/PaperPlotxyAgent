@@ -1,0 +1,112 @@
+"""Audit a compact bilingual figure package against the designated GSEA report.
+
+Usage: python audit_gsea_report.py PACKAGE_DIRECTORY REFERENCE_ZIP [--browser PATH]
+Requires beautifulsoup4 and playwright with Chromium or an installed Chrome.
+"""
+import argparse
+import json
+import re
+import shutil
+from pathlib import Path
+from zipfile import ZipFile
+
+from bs4 import BeautifulSoup
+from playwright.sync_api import sync_playwright
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def chapter_titles(document):
+    return [" ".join(re.sub(r"^\d+\s*", "", s.h1.get_text(" ", strip=True)).split())
+            for s in document.select(".section.level1")]
+
+
+def audit(package, reference, browser_path=None):
+    contract = json.loads((package / "backend_contract.json").read_bytes())
+    expected = {row["name"]: row for row in contract["parameters"]}
+    require(len(expected) == len(contract["parameters"]), "Duplicate contract parameter")
+    with ZipFile(reference) as archive, sync_playwright() as playwright:
+        require((package / "report_style.css").read_bytes() == archive.read("report_style.css"),
+                "External CSS differs from the chosen reference")
+        browser = playwright.chromium.launch(executable_path=browser_path)
+        for locale in ("cn", "en"):
+            ref_name, = [n for n in archive.namelist() if n.endswith("_" + locale + ".html")]
+            template = BeautifulSoup(archive.read(ref_name), "html.parser")
+            report, = package.glob("*_" + locale + ".html")
+            doc = BeautifulSoup(report.read_bytes(), "html.parser")
+            require(chapter_titles(doc) == chapter_titles(template), f"{locale}: chapter hierarchy")
+            sections = doc.select(".section.level1")
+            require(len(sections) == 14, "Expected the 14-chapter GSEA profile")
+            for selector in (".hero-note", ".summary-grid",):
+                require(sections[0].select_one(selector), f"Missing {selector}")
+            require(len(sections[0].select(".summary-card")) == 4, "Overview cards")
+            for i in (2, 3, 4, 7, 8, 10, 12):
+                require(sections[i].select("pre.r") and len(sections[i].select("pre")) >= 2,
+                        f"Chapter {i+1}: runnable example and output required")
+            require(sections[7].select_one(".figure-preview-inline .figure-preview-header h2"), "Missing preview header")
+            require(sections[7].select_one(".figure-preview-inline img"), "Missing embedded preview")
+            require(sections[13].select_one("table tbody tr"), "Check results table missing")
+            require(not re.search(r"<U\+[0-9A-F]{4,}>", doc.get_text()), "Invalid Unicode in report")
+            page = browser.new_page(offline=True, viewport={"width": 1280, "height": 900})
+            errors = []
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            page.goto(report.resolve().as_uri(), wait_until="load")
+            page.wait_for_selector(".of-copy")
+            chapters = page.locator(".section.level1")
+            blocks = chapters.nth(5).locator(".of-parameter-panel")
+            found = {}
+            for block in blocks.all():
+                rows = block.locator("tbody tr").evaluate_all("rows=>rows.map(r=>Array.from(r.cells,c=>c.textContent))")
+                for cells in rows:
+                    require(len(cells) == 3, f"Invalid parameter row: {cells}")
+                    key, value, description = cells
+                    require(key not in found and key in expected, f"Duplicate or unknown parameter {key}")
+                    spec = expected[key]
+                    val = spec["default"]
+                    if isinstance(val, bool):
+                        matches = value == str(val).upper()
+                    elif isinstance(val, (float, int)):
+                        matches = float(value) == val
+                    else:
+                        matches = value == (val if val else '""')
+                    require(matches, f"{key}: wrong default")
+                    require(description == spec["meaning_cn" if locale == "cn" else "meaning"], f"{key}: description")
+                    found[key] = value
+                toggles = block.locator(".of-view-toggle button")
+                toggles.nth(1).click()
+                require(block.locator("pre").is_visible(), "Raw output switch failed")
+                toggles.nth(0).click()
+                require(block.locator("table").is_visible(), "Table switch failed")
+            require(set(found) == set(expected), f"Missing parameters: {expected.keys()-found.keys()}")
+            require(page.locator(".of-report-contents").count() == 1, "Missing contents navigation")
+            for width in (1280, 390):
+                page.set_viewport_size({"width": width, "height": 900})
+                require(page.evaluate("document.documentElement.scrollWidth <= innerWidth"), f"Overflow at {width}")
+                require(page.evaluate("Array.from(document.images).every(i=>i.complete && i.naturalWidth>0)"), "Broken image")
+                figures = chapters.nth(7).locator(".figure-preview-inline figure")
+                require(chapters.nth(7).locator(".figure-preview-inline").evaluate("el=>[el,...el.querySelectorAll('figure,img')].every(n=>{const s=getComputedStyle(n);return s.borderTopWidth==='0px' && s.boxShadow==='none'})"), "Unexpected preview frame")
+                require(figures.count() == 2, "Expected reproduction and original")
+                if figures.count() == 2:
+                    a, b = [el.bounding_box() for el in figures.all()]
+                    require(b["y"] >= a["y"]+a["height"]-1 and abs(a["x"]-b["x"]) < 2,
+                            f"Comparison placement at {width}")
+            require(not page.locator('a img, a[download]').count(), "Image link or download entry")
+            require(page.locator('a[href]').evaluate_all("links=>links.every(a=>a.getAttribute('href').startsWith('#'))"),
+                    "External or file hyperlink in manual")
+            require(not errors, str(errors))
+            print(f"{report.name}: 14 chapters, {len(found)} controls, desktop/mobile offline checks passed")
+            page.close()
+        browser.close()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("package", type=Path)
+    parser.add_argument("reference", type=Path)
+    system_chrome = Path("C:/Program Files/Google/Chrome/Application/chrome.exe")
+    parser.add_argument("--browser", default=str(system_chrome) if system_chrome.is_file() else shutil.which("google-chrome"))
+    args = parser.parse_args()
+    audit(args.package, args.reference, args.browser)

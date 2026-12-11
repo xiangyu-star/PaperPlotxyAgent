@@ -1,0 +1,105 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Manual Figure Spec Schema (Candidate)",
+  "description": "Candidate schema for manual_figure_spec.json. Formalizes requirements for figure identity, review status, program definitions, reproduction priorities, uncertainties and next stage.",
+  "type": "object",
+  "required": [
+    "figure",
+    "review",
+    "plot_identity",
+    "programs",
+    "visual_reproduction_priorities",
+    "uncertainties_requiring_data_or_code_review",
+    "next_stage"
+  ],
+  "properties": {
+    "schema_version": { "type": "string" },
+    "job_id": { "type": "string" },
+    "paper": {
+      "type": "object",
+      "properties": {
+        "doi": { "type": "string" },
+        "journal": { "type": "string" },
+        "year": { "type": "integer" }
+      }
+    },
+    "figure": {
+      "type": "object",
+      "required": ["figure_id", "reference_image"],
+      "properties": {
+        "figure_id": { "type": "string" },
+        "panel_label": { "type": "string" },
+        "reference_image": { "type": "string" },
+        "reference_selection": { "type": "string" },
+        "human_reference_approved": { "type": "boolean" }
+      }
+    },
+    "review": {
+      "type": "object",
+      "required": ["human_approved"],
+      "properties": {
+        "review_type": { "type": "string" },
+        "visual_model_used": { "type": "boolean" },
+        "created_from": { "type": "string" },
+        "approved_by": { "type": "string" },
+        "human_approved": { "type": "boolean" },
+        "status": { "type": "string" }
+      }
+    },
+    "plot_identity": {
+      "type": "object",
+      "required": ["primary_plot_type"],
+      "properties": {
+        "primary_plot_type": { "type": "string" },
+        "secondary_description": { "type": "string" },
+        "plot_family": { "type": "array", "items": { "type": "string" } },
+        "confidence": { "type": "number" },
+        "evidence_source": { "type": "string" }
+      }
+    },
+    "programs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "display_name": { "type": "string" },
+          "role": { "type": "string" },
+          "visual_colour": { "type": "string" },
+          "legend_present": { "type": "boolean" },
+          "evidence_source": { "type": "string" }
+        }
+      }
+    },
+    "visual_reproduction_priorities": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "priority": { "type": "integer" },
+          "requirement": { "type": "string" },
+          "category": { "type": "string" }
+        }
+      }
+    },
+    "uncertainties_requiring_data_or_code_review": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "question": { "type": "string" },
+          "resolution_stage": { "type": "string" }
+        }
+      }
+    },
+    "next_stage": {
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "allowed": { "type": "boolean" },
+        "requires_visual_model": { "type": "boolean" },
+        "description": { "type": "string" }
+      }
+    }
+  }
+}

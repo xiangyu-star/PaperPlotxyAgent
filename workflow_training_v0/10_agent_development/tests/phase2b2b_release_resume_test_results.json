@@ -1,0 +1,682 @@
+{
+  "total": 135,
+  "passed": 135,
+  "failed": 0,
+  "results": [
+    {
+      "name": "rv1.ok",
+      "pass": true,
+      "detail": "{\"s\": \"ok\", \"r\": \"release-validation PASS\"}"
+    },
+    {
+      "name": "rv1.g4",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rv1.summary",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rv1.packet",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rv1.reports",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rv1.pass",
+      "pass": true,
+      "detail": "{\"release_candidate_id\": \"rc_001\", \"package_language\": \"R\", \"validation_time\": \"2026-08-08T20:58:59+0800\", \"overall\": \"PASS\", \"checks_total\": 30, \"checks_ok\": 30, \"blocking_count\": 0, \"warning_count\": 0, \"phase_before\": \"package_rendered\"}"
+    },
+    {
+      "name": "rv2.ok",
+      "pass": true,
+      "detail": "{\"s\": \"ok\", \"r\": \"release-validation PASS\"}"
+    },
+    {
+      "name": "rv3.blocked",
+      "pass": true,
+      "detail": "{\"s\": \"partial\", \"r\": \"NEEDS_CORRECTION: blocking issues require correction\"}"
+    },
+    {
+      "name": "rv3.stale_flag",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rv4.not_ok",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rv4.no_g4",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rv5.not_crash",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rv6.not_ok",
+      "pass": true,
+      "detail": "{\"s\": \"partial\", \"r\": \"NEEDS_CORRECTION: blocking issues require correction\"}"
+    },
+    {
+      "name": "rv6.evidence",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rv7.not_ok",
+      "pass": true,
+      "detail": "{\"s\": \"blocked\", \"r\": \"BLOCKED: missing conditions for release\"}"
+    },
+    {
+      "name": "rv8.not_ok",
+      "pass": true,
+      "detail": "{\"s\": \"blocked\", \"r\": \"BLOCKED: missing conditions for release\"}"
+    },
+    {
+      "name": "rv8.session_evidence",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rv9.not_ok",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rv9.abs_evidence",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rv10.not_ok",
+      "pass": true,
+      "detail": "{\"s\": \"blocked\", \"r\": \"BLOCKED: missing conditions for release\"}"
+    },
+    {
+      "name": "rv10.cleanliness",
+      "pass": true,
+      "detail": "[{\"issue_id\": \"I1_cleanliness\", \"category\": \"cleanliness\", \"evidence\": [\"cache\\\\big.pkl\", \"tests\\\\test_x.R\"], \"note\": \"\"}]"
+    },
+    {
+      "name": "rv11.not_ok",
+      "pass": true,
+      "detail": "{\"s\": \"blocked\", \"r\": \"BLOCKED: missing conditions for release\"}"
+    },
+    {
+      "name": "rv11.approval_evidence",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rv12.status",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rv13.ok",
+      "pass": true,
+      "detail": "{\"s\": \"ok\", \"r\": \"release-validation PASS\"}"
+    },
+    {
+      "name": "rv13.g4",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rv13.rmd_not_applicable",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rv14.not_ok",
+      "pass": true,
+      "detail": "{\"s\": \"blocked\", \"r\": \"BLOCKED: missing conditions for release\"}"
+    },
+    {
+      "name": "rv14.req_evidence",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rv15.not_ok",
+      "pass": true,
+      "detail": "{\"s\": \"partial\", \"r\": \"NEEDS_CORRECTION: blocking issues require correction\"}"
+    },
+    {
+      "name": "rv15.entry_evidence",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rv16.not_ok",
+      "pass": true,
+      "detail": "{\"s\": \"partial\", \"r\": \"NEEDS_CORRECTION: blocking issues require correction\"}"
+    },
+    {
+      "name": "rv16.placeholder",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rv17.warnings_policy_blocks",
+      "pass": true,
+      "detail": "{\"s\": \"ok\", \"r\": \"release-validation PASS\"}"
+    },
+    {
+      "name": "rv17.warnings_recorded",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rv17.warning_has_fields",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rv18.g4",
+      "pass": true,
+      "detail": "[\"skill_ok\", \"human_gate\"]"
+    },
+    {
+      "name": "rv18.gate",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rv19.not_g4",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rv19.stays_pkg_rendered",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rv19.kind",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rv20.not_g4",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rv22.not_release_ready",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rv22.not_completed",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rv23.approved",
+      "pass": true,
+      "detail": "{\"kind\": \"release_decision\", \"decision\": \"release_ready\", \"to\": \"release_ready\"}"
+    },
+    {
+      "name": "rv23.release_ready",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rv23.human_only",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rv24.not_completed_yet",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rv24.completed",
+      "pass": true,
+      "detail": "{\"kind\": \"completed\", \"phase\": \"completed\", \"audit_path\": \"release\\\\final_audit_2026-08-08T205918+0800.json\"}"
+    },
+    {
+      "name": "rv24.phase_completed",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rv24.final_audit_ev",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rv24.final_audit_event",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rv25.guard",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rv26.release_candidate_unchanged",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "pr1.resumed",
+      "pass": true,
+      "detail": "{\"kind\": \"resume_result\", \"result\": {\"result\": \"RESUMED\", \"resume_gate\": \"input_verified\", \"gate\": \"\", \"phase\": \"input_verified\"}}"
+    },
+    {
+      "name": "pr1.gate_phase",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "pr1.not_paused",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "pr1.no_rebootstrap",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "pr1.resume_event",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "pr2.no_code_mapping_again",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "pr2.no_input_resolution_again",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "pr2.forward",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "pr3.needs_human",
+      "pass": true,
+      "detail": "{\"kind\": \"resume_result\", \"result\": {\"result\": \"NEEDS_HUMAN\", \"resume_gate\": \"pending_human_baseline_review\", \"gate\": \"G2\", \"phase\": \"pending_human_baseline_review\", \"note\": \"restored at gate %s; awaiting human decision, not auto-submitted\"}}"
+    },
+    {
+      "name": "pr3.gate_g2",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "pr3.phase_g2",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "pr3.no_auto_submit",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "pr4.needs_human",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "pr4.gate_g3",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "pr4.phase",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "pr5.needs_human",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "pr5.gate_g4",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "pr5.no_auto_release",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "pr5.release_not_auto",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "pr6.resumed",
+      "pass": true,
+      "detail": "{\"kind\": \"resume_result\", \"result\": {\"result\": \"RESUMED\", \"resume_gate\": \"baseline_rendered\", \"gate\": \"\", \"phase\": \"baseline_rendered\"}}"
+    },
+    {
+      "name": "pr6.cache_ref_valid",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "pr7.not_resumed",
+      "pass": true,
+      "detail": "{\"kind\": \"resume_result\", \"result\": {\"result\": \"INTEGRITY_MISMATCH\", \"reason\": \"artifact/hash/cache integrity failed\", \"missing_artifacts\": [], \"missing_cache\": [{\"key\": \"fm_analysis\", \"path\": \"cache/missing.pkl\"}], \"hash_mismatch\": []}}"
+    },
+    {
+      "name": "pr7.reported",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "pr8.resumed",
+      "pass": true,
+      "detail": "{\"kind\": \"resume_result\", \"result\": {\"result\": \"RESUMED\", \"resume_gate\": \"package_built\", \"gate\": \"\", \"phase\": \"package_built\"}}"
+    },
+    {
+      "name": "pr8.forward",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "pr9.integrity",
+      "pass": true,
+      "detail": "{\"kind\": \"resume_result\", \"result\": {\"result\": \"INTEGRITY_MISMATCH\", \"reason\": \"paused flag set but no pause_manifest found\"}}"
+    },
+    {
+      "name": "pr10.not_resumed",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "pr10.mismatch",
+      "pass": true,
+      "detail": "{\"kind\": \"resume_result\", \"result\": {\"result\": \"INTEGRITY_MISMATCH\", \"reason\": \"on-disk workflow_phase 'baseline_rendered' does not match resume_gate 'input_verified'\"}}"
+    },
+    {
+      "name": "pr11.mismatch",
+      "pass": true,
+      "detail": "{\"kind\": \"resume_result\", \"result\": {\"result\": \"INTEGRITY_MISMATCH\", \"reason\": \"artifact/hash/cache integrity failed\", \"missing_artifacts\": [{\"key\": \"key_artifact\", \"path\": \"nonexistent/file.bin\"}], \"missing_cache\": [], \"hash_mismatch\": []}}"
+    },
+    {
+      "name": "pr11.reason",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "pr12.not_resumable",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "pr13.not_resumable",
+      "pass": true,
+      "detail": "{\"kind\": \"resume_result\", \"result\": {\"result\": \"NOT_RESUMABLE\", \"reason\": \"completed case cannot resume\"}}"
+    },
+    {
+      "name": "pr13.reason",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "pr14.not_resumable",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "pr15.not_resumable",
+      "pass": true,
+      "detail": "{\"kind\": \"resume_result\", \"result\": {\"result\": \"NOT_RESUMABLE\", \"reason\": \"case not paused (phase=failed); pause is a precondition of resume\"}}"
+    },
+    {
+      "name": "pr15.reason",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "pr16.not_resumable",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "pr16.blocked_kept",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "pr17_MANIFEST_ONLY.ok",
+      "pass": true,
+      "detail": "{\"s\": \"ok\", \"r\": \"\"}"
+    },
+    {
+      "name": "pr17_MANIFEST_ONLY.files",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "pr17_MANIFEST_ONLY.policy",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "pr17_MANIFEST_ONLY.no_zip",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "pr17_LIGHTWEIGHT_ARCHIVE.ok",
+      "pass": true,
+      "detail": "{\"s\": \"ok\", \"r\": \"\"}"
+    },
+    {
+      "name": "pr17_LIGHTWEIGHT_ARCHIVE.files",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "pr17_LIGHTWEIGHT_ARCHIVE.policy",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "pr17_LIGHTWEIGHT_ARCHIVE.zip",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "pr17_NO_ARCHIVE.ok",
+      "pass": true,
+      "detail": "{\"s\": \"ok\", \"r\": \"\"}"
+    },
+    {
+      "name": "pr17_NO_ARCHIVE.files",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "pr17_NO_ARCHIVE.policy",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "pr17_NO_ARCHIVE.no_zip",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "pr18.ask_human",
+      "pass": true,
+      "detail": "{\"ask_human\": true, \"large_files\": [{\"file\": \"big_input.bin\", \"bytes\": 73400320}], \"note\": \"large files not copied into archive by default\"}"
+    },
+    {
+      "name": "pr18.not_copied",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "pr19.kept",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "pr19.not_overwrite",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "pr20.hash",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "pr21.cache_excluded",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "pr22.disk_only",
+      "pass": true,
+      "detail": "{\"kind\": \"resume_result\", \"result\": {\"result\": \"NEEDS_HUMAN\", \"resume_gate\": \"pending_human_baseline_review\", \"gate\": \"G2\", \"phase\": \"pending_human_baseline_review\", \"note\": \"restored at gate %s; awaiting human decision, not auto-submitted\"}}"
+    },
+    {
+      "name": "pr22.gate",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "pr22.action",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "pr23.pause_event",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "fullR.g2",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "fullR.g4",
+      "pass": true,
+      "detail": "[\"state_only\", \"skill_ok\", \"state_only\", \"skill_ok\", \"skill_ok\", \"human_gate\"]"
+    },
+    {
+      "name": "fullR.gate",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "fullR.paused",
+      "pass": true,
+      "detail": "{\"kind\": \"paused\", \"phase\": \"paused\", \"mapping\": {\"pause_id\": \"pause_g4\", \"pause_dir\": \"pause_records\\\\pause_g4\", \"pause_manifest_path\": \"pause_records\\\\pause_g4\\\\pause_manifest.json\", \"resume_manifest_path\": \"pause_records\\\\pause_g4\\\\resume_manifest.json\", \"state_snapshot_path\": \"pause_records\\\\pause_g4\\\\state_snapshot.json\", \"pending_action_path\": \"pause_records\\\\pause_g4\\\\pending_action.json\", \"evidence_index_path\": \"pause_records\\\\pause_g4\\\\evidence_index.json\", \"resume_instructions_path\": \"pause_records\\\\pause_g4\\\\resume_instructions.md\", \"archive_plan_path\": \"pause_records\\\\pause_g4\\\\archive_plan.json\", \"resume_gate\": \"pending_human_release_review\", \"gate\": \"G4\", \"archive_policy\": \"MANIFEST_ONLY\"}, \"evidence_paths\": [\"pause_records\\\\pause_g4\\\\pause_manifest.json\"]}"
+    },
+    {
+      "name": "fullR.resume_g4",
+      "pass": true,
+      "detail": "{\"kind\": \"resume_result\", \"result\": {\"result\": \"NEEDS_HUMAN\", \"resume_gate\": \"pending_human_release_review\", \"gate\": \"G4\", \"phase\": \"pending_human_release_review\", \"note\": \"restored at gate %s; awaiting human decision, not auto-submitted\"}}"
+    },
+    {
+      "name": "fullR.still_g4",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "fullR.release_ready",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "fullR.completed",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "fullR.events",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "fullPy.g4",
+      "pass": true,
+      "detail": "[\"state_only\", \"skill_ok\", \"state_only\", \"skill_ok\", \"skill_ok\", \"human_gate\"]"
+    },
+    {
+      "name": "fullPy.completed",
+      "pass": true,
+      "detail": "{\"kind\": \"completed\", \"phase\": \"completed\", \"audit_path\": \"release\\\\final_audit_2026-08-08T205932+0800.json\"}"
+    },
+    {
+      "name": "fullPy.not_applicable",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "ref.g3",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "ref.paused",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "ref.resume_g3",
+      "pass": true,
+      "detail": "{\"kind\": \"resume_result\", \"result\": {\"result\": \"NEEDS_HUMAN\", \"resume_gate\": \"pending_human_rendering_review\", \"gate\": \"G3\", \"phase\": \"pending_human_rendering_review\", \"note\": \"restored at gate %s; awaiting human decision, not auto-submitted\"}}"
+    },
+    {
+      "name": "ref.g4",
+      "pass": true,
+      "detail": "[\"state_only\", \"skill_ok\", \"state_only\", \"skill_ok\", \"skill_ok\", \"human_gate\"]"
+    },
+    {
+      "name": "fail.stale_not_g4",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "fail.stale_reported",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "sem.paused",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "sem.paused_not_failed",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "sem.resume_not_state",
+      "pass": true,
+      "detail": ""
+    }
+  ]
+}

@@ -1,0 +1,142 @@
+{
+  "total": 27,
+  "passed": 27,
+  "failed": 0,
+  "results": [
+    {
+      "name": "bootstrap.kind",
+      "pass": true,
+      "detail": "{\"kind\": \"bootstrapped\", \"phase\": \"initialized\", \"mapping\": {\"case_id\": \"case\", \"case_name\": \"mock_bootstrapped_case\", \"job_id\": \"job_mock_bootstrap_0001\", \"package_name\": \"mock_package_1.0.0\", \"paper\": {\"title\": \"Mock Figure Paper\", \"doi\": \"10.0000/mock\", \"url\": \"https://github.com/mock/mock-figure\"}, \"figure\": {\"caption\": \"mock figure 1e\", \"figure_id\": \"Fig1\", \"panel\": \"e\"}, \"original_figure\": {\"path\": \"input/publication_figure.png\"}, \"status_path\": \"status.json\", \"events_path\": \"events.jsonl\"}, \"evidence_paths\": [\"case.json\", \"status.json\", \"events.jsonl\"]}"
+    },
+    {
+      "name": "bootstrap.phase",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "bootstrap.case_dir",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "bootstrap.case_json",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "bootstrap.status_json",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "bootstrap.events_jsonl",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "bootstrap.evidence_paths",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "bootstrap.phase_initialized",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "bootstrap.paper_url",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "bootstrap.figure_id",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "bootstrap.panel_id",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "bootstrap.case_identity",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "bootstrap.evidence",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "bootstrap.case_json_fields",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "bootstrap.event_created",
+      "pass": true,
+      "detail": "[\"case_created\", \"field_updated\", \"field_updated\", \"field_updated\", \"field_updated\", \"case_bootstrapped\"]"
+    },
+    {
+      "name": "bootstrap.event_bootstrapped",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "bootstrap.event_field_updated",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "bootstrap.evidence_in_events",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "bootstrap.loop_starts",
+      "pass": true,
+      "detail": "[\"state_only\", \"state_only\", \"blocked\"]"
+    },
+    {
+      "name": "bootstrap.loop_phase",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "dup.kind",
+      "pass": true,
+      "detail": "{\"kind\": \"bootstrap_failed\", \"status\": \"blocked\", \"reason\": \"case already exists\", \"evidence_needed\": [\"empty or non-existing case directory\"]}"
+    },
+    {
+      "name": "dup.reason",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "dup.evidence",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "miss.kind",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "miss.reason",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "miss.evidence",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "miss.no_dir",
+      "pass": true,
+      "detail": ""
+    }
+  ]
+}

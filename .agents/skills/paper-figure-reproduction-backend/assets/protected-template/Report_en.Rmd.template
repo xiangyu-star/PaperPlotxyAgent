@@ -1,0 +1,897 @@
+---
+title: "__PLOT_FAMILY__"
+subtitle: "__PAPER_IDENTITY__ Fig. __FIGURE_PANEL__ · __LANGUAGE__ backend reproduction"
+author: "PlotXY figure reproduction"
+date: "`r format(Sys.Date(), '%Y-%m-%d')`"
+output:
+  html_document:
+    toc: true
+    toc_float:
+      collapsed: false
+      smooth_scroll: true
+    number_sections: true
+    theme: flatly
+    df_print: default
+    css: report_style.css
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+options(width = 120)
+input_path <- knitr::current_input(dir = TRUE)
+project_root <- if (nzchar(input_path)) dirname(normalizePath(input_path, winslash = "/")) else normalizePath(getwd(), winslash = "/")
+knitr::opts_knit$set(root.dir = project_root)
+p <- function(...) file.path(project_root, ...)
+read_lines <- function(path) if (file.exists(path)) readLines(path, warn = FALSE) else character()
+file_table <- function(paths) {
+  full <- p(paths)
+  data.frame(file = paths, exists = file.exists(full), size_bytes = ifelse(file.exists(full), file.info(full)$size, NA), row.names = NULL)
+}
+```
+
+# Purpose of This Rmd
+
+Document the complete backend delivery for __PAPER_IDENTITY__ Fig. __FIGURE_PANEL__: scientific inputs, author-code mapping, user parameters, plotting interface, current outputs, execution environment, and validation. Adapt every section to the current case and remove template instructions that do not apply.
+
+<div class="hero-note">Recommended order: verify the task and inputs, review parameters and the backend interface, then compare the generated figure, reference, and validation.</div>
+
+<div class="summary-grid">
+  <div class="summary-card"><span class="label">Plot type</span><span class="value">__PLOT_FAMILY__</span></div>
+  <div class="summary-card"><span class="label">Figure</span><span class="value">Fig. __FIGURE_PANEL__</span></div>
+  <div class="summary-card"><span class="label">Entry</span><span class="value">__MAIN_FILE__</span></div>
+  <div class="summary-card"><span class="label">Status</span><span class="value">__STATUS__</span></div>
+</div>
+
+# Figure Task Overview
+
+Use a compact table to identify the paper, panel, plot grammar, scientific quantity, author-code location, reproduction class, and current status. Explain what every panel/layer means and distinguish author content from PlotXY visual adaptation.
+
+# Directory Structure
+
+Show a compact package tree using real filenames; then render a current file inventory with existence and size.
+
+# Core Input Files
+
+For inputs that need it, document role, author-code mapping, required fields, validation, forbidden content, and whether omission is allowed. Preview only 6–10 rows and roughly 4–8 audit-critical columns.
+
+# Selection State
+
+Explain how sample, group, category, and panel-order selections enter the backend. If no separate selection file exists, identify the controlling main/config parameter. Keep CN/EN section parity.
+
+# __MAIN_FILE__ Parameter Area
+
+Render separate tables for the real parameter groups: paths/input, scientific/mapping, colors/layers, geometry/text, and export. Each table uses exact code names plus defaults, meaningful allowed values, and descriptions.
+
+PlotXY soft palette: `#F7CCCD`, `#F6DBAE`, `#DCE79C`, `#96CFF0`, `#B8DA9B`, `#9DD0F0`, `#65D1CF`, `#B4DCE1`. Select semantically and preserve readable contrast; a figure need not use every color.
+
+# __BACKEND_FILE__ Command-line Interface Contract
+
+Document only the real interface. For a config-only backend, show `--config`, grouped config keys, and the replay command. For explicit flags, separate required and optional arguments. Never invent flags to imitate a reference report.
+
+```text
+__CLI_COMMAND__
+```
+
+# Output File Explanation
+
+Use a `file | exists | size_bytes | purpose` table for outputs actually generated: PNG/PDF, plot data/statistics, resolved parameters, validation, manifest, log, and success marker as applicable. Exclude internal release-audit files from the end-user package.
+
+# Figure Preview
+
+## Current generated figure
+
+```{r generated-figure, echo=FALSE, out.width='90%', fig.align='center'}
+if (file.exists(p("example_output", "preview.png"))) knitr::include_graphics(p("example_output", "preview.png"))
+```
+
+## Current best reference
+
+```{r reference-figure, echo=FALSE, out.width='90%', fig.align='center'}
+reference <- list.files(p("figure_ref"), pattern = "^original_figure\\.", full.names = TRUE)
+if (length(reference)) knitr::include_graphics(reference[1])
+```
+
+# Intermediate Result Tables
+
+Show compact audit-critical statistics, validation, or plot-data previews. Keep full tables on disk instead of forcing very wide tables into HTML.
+
+# How to Run
+
+```text
+__MAIN_COMMAND__
+__CLI_COMMAND__
+```
+
+Add the real CN/EN `rmarkdown::render()` commands and explain whether preparation runs separately.
+
+# Dependencies and Environment
+
+```{r package-list}
+cat(paste(read_lines(p("package_list.txt")), collapse = "\n"))
+```
+
+```{r session-info}
+cat(paste(read_lines(p("sessionInfo.txt")), collapse = "\n"))
+```
+
+# Randomness and Fonts
+
+Describe every stochastic step, fixed seed, scientific versus display impact, and the actual font/substitution strategy. Explicitly state when no randomness is present.
+
+# Subsequent Organization and Invocation
+
+Explain which main parameters routine users edit, which changes only rerender, which invalidate Figure-ready input, which outputs callers collect, and how a new parameter is synchronized end to end.
+
+# Minimal Self-checklist
+
+```{r final-checks, echo=FALSE}
+checks <- data.frame(
+  check = c("main exists", "backend exists", "Figure-ready input exists", "preview PNG exists", "preview PDF exists", "contract exists", "session info exists", "success marker exists"),
+  passed = c(file.exists(p("__MAIN_FILE__")), file.exists(p("__BACKEND_FILE__")), dir.exists(p("example_input")), file.exists(p("example_output", "preview.png")), file.exists(p("example_output", "preview.pdf")), file.exists(p("backend_contract.json")), file.exists(p("sessionInfo.txt")), file.exists(p("example_output", "preview.success.txt")))
+)
+checks
+```
+
+
+
+<style id="omicsforge-report-reading-theme">
+:root { --of-toc-label: "On this page"; }
+/* OmicsForge analysis notebook. Applied after the report's own styles. */
+:root {
+  --of-ink: #29334a;
+  --of-muted: #68748a;
+  --of-line: #e5e8f2;
+  --of-soft: #f6f7fc;
+  --of-accent: #6551c5;
+}
+
+html { scroll-behavior: auto; }
+body {
+  margin: 0;
+  padding: 0;
+  background: #fff;
+  color: var(--of-ink);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Arial, "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1.75;
+}
+body .container-fluid.main-container {
+  box-sizing: border-box;
+  width: 100% !important;
+  max-width: 1280px !important;
+  margin: 0 auto !important;
+  padding: 24px 28px 56px !important;
+  border: 0;
+  border-radius: 0;
+  background: #fff;
+  box-shadow: none;
+}
+body .container-fluid.main-container > .row {
+  display: grid !important;
+  grid-template-columns: 236px minmax(0, 1fr);
+  align-items: start;
+  gap: 32px;
+  margin: 0;
+}
+body .container-fluid.main-container > .row::before,
+body .container-fluid.main-container > .row::after { display: none; }
+body .container-fluid.main-container > .row > .col-xs-12.col-sm-4.col-md-3 {
+  position: sticky;
+  top: 20px;
+  display: block !important;
+  align-self: start !important;
+  float: none !important;
+  width: auto !important;
+  max-width: none !important;
+  min-width: 0;
+  padding: 0;
+}
+body .container-fluid.main-container > .row > .toc-content {
+  float: none;
+  width: 100% !important;
+  max-width: 900px;
+  min-width: 0;
+  margin: 0;
+  padding: 0 !important;
+}
+body #TOC {
+  position: static !important;
+  width: 100% !important;
+  max-width: none !important;
+  max-height: calc(100vh - 158px) !important;
+  margin: 0 !important;
+  padding: 6px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  font-size: 12px;
+  line-height: 1.5;
+  scrollbar-width: thin;
+  scrollbar-color: #d8dee7 transparent;
+}
+#TOC::before {
+  display: none;
+}
+#TOC .tocify-header,
+#TOC .tocify-subheader {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+#TOC .tocify-subheader { display: none !important; }
+#TOC .of-toc-branch > .tocify-subheader { display: block !important; }
+#TOC .tocify-subheader.of-toc-branch { display: block !important; }
+#TOC .tocify-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0 0 3px;
+  padding: 7px 8px;
+  border: 0;
+  border-left: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: #66718a;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.55;
+  text-indent: 0;
+  overflow-wrap: anywhere;
+}
+#TOC .tocify-subheader .tocify-item { padding-left: 14px; font-size: 11.5px; }
+#TOC .tocify-subheader .tocify-subheader .tocify-item { padding-left: 24px; }
+#TOC .tocify-item:hover { color: var(--of-accent); background: #eeedf8; }
+#TOC .tocify-item.active { color: #66718a; background: transparent; }
+#TOC .tocify-header.of-toc-branch > .tocify-item,
+#TOC .tocify-item[aria-current="location"] {
+  color: var(--of-accent);
+  background: #eae7fc;
+  font-weight: 500;
+}
+#TOC code { padding: 0; background: transparent; color: inherit; font-size: .92em; }
+#TOC .header-section-number {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  min-width: 22px;
+  height: 21px;
+  margin: 0;
+  border: 1px solid #e2e5f0;
+  border-radius: 5px;
+  background: #fff;
+  color: #77819a;
+  font-size: 10px;
+  line-height: 1;
+  opacity: 1;
+}
+#TOC .tocify-header.of-toc-branch > .tocify-item > .header-section-number { color: #fff; background: #7564d8; border-color: #7564d8; }
+#TOC .tocify-subheader .header-section-number { min-width: 25px; height: 18px; border: 0; background: transparent; color: inherit; }
+.of-toc-text { min-width: 0; padding-top: 1px; }
+.of-report-contents > summary { display: none; }
+.of-report-contents { margin: 0; padding: 0; border: 1px solid #e7e9f3; border-radius: 12px; background: #f7f8fc; }
+
+.main-container #header {
+  margin: 0 0 26px;
+  padding: 20px 22px;
+  border: 1px solid #e8e6f5;
+  border-radius: 12px;
+  background: radial-gradient(ellipse at 100% 0%, #edeaff 0%, transparent 65%), #fcfcff;
+}
+.main-container h1,
+.main-container h2,
+.main-container h3,
+.main-container h4,
+.main-container h5,
+.main-container h6 {
+  color: var(--of-ink);
+  font-family: inherit;
+  font-weight: 500;
+  line-height: 1.45;
+  letter-spacing: -.015em;
+  overflow-wrap: anywhere;
+}
+.main-container #header .title {
+  margin: 0 0 8px;
+  padding: 0;
+  border: 0;
+  font-size: 23px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+.main-container #header .subtitle {
+  margin: 0 0 6px;
+  padding: 0;
+  color: var(--of-muted);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.6;
+  letter-spacing: 0;
+}
+.main-container #header .author,
+.main-container #header .date {
+  display: inline-block;
+  margin: 4px 14px 0 0;
+  color: var(--of-muted);
+  font-size: 11.5px;
+  font-weight: 400;
+}
+.main-container h1 {
+  margin: 30px 0 12px;
+  padding: 22px 0 0;
+  border-top: 1px solid var(--of-line);
+  border-bottom: 0;
+  font-size: 21px;
+}
+.main-container #header + .section > h1 { margin-top: 0; padding-top: 0; border: 0; }
+.main-container h2 { margin: 26px 0 10px; padding: 0; border: 0; font-size: 18px; }
+.main-container h3 { margin: 22px 0 10px; padding: 0; border: 0; font-size: 16px; }
+.main-container h4 { margin: 18px 0 8px; font-size: 14px; }
+.main-container .toc-content h1 > .header-section-number,
+.main-container .toc-content h2 > .header-section-number,
+.main-container .toc-content h3 > .header-section-number {
+  display: inline-block;
+  margin-right: 7px;
+  padding: 3px 7px;
+  border: 1px solid #e2def7;
+  border-radius: 6px;
+  background: #f3f0ff;
+  color: #7560be;
+  font-size: .72em;
+  font-weight: 400;
+  line-height: 1.4;
+  vertical-align: 2px;
+}
+.main-container p { margin: 0 0 12px; line-height: 1.8; }
+.main-container .toc-content p, .main-container .toc-content li { overflow-wrap: anywhere; }
+.main-container strong, .main-container b { font-weight: 500; }
+.main-container ul, .main-container ol { padding-left: 1.5em; }
+.main-container li { margin-bottom: 4px; }
+.main-container a { color: var(--of-accent); text-underline-offset: 3px; }
+.main-container a:hover { text-decoration: underline; }
+.main-container :focus-visible { outline: 2px solid #5877a8; outline-offset: 3px; }
+.main-container .section { scroll-margin-top: 20px; }
+.main-container .toc-content .row { margin-left: 0; margin-right: 0; }
+.main-container .toc-content .row > [class*="col-"] { min-width: 0; padding-left: 0; padding-right: 0; }
+
+.main-container pre,
+.main-container pre:not([class]),
+.main-container pre.sourceCode {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
+  margin: 14px 0 20px;
+  padding: 14px 16px;
+  overflow-x: auto;
+  border: 1px solid #e8ecf1;
+  border-radius: 7px;
+  background: var(--of-soft);
+  color: #455365;
+  font-family: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  font-size: 12px;
+  line-height: 1.7;
+  white-space: pre;
+  overflow-wrap: normal;
+  word-break: normal;
+  box-shadow: none;
+}
+.main-container code {
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: #f2effb;
+  color: #7155ac;
+  font-family: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  font-size: .88em;
+  font-weight: 400;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.main-container pre code,
+.main-container pre:not([class]) code {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: inherit;
+  white-space: pre;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+.main-container .sourceCode .kw, .main-container .sourceCode .cf { font-weight: 500; }
+.main-container table {
+  width: 100%;
+  max-width: 100%;
+  margin: 16px 0 24px;
+  border: 1px solid var(--of-line);
+  border-collapse: collapse;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.main-container table th,
+.main-container table td {
+  padding: 9px 12px;
+  border: 0;
+  border-bottom: 1px solid var(--of-line);
+  color: var(--of-ink);
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+.main-container table th { background: #f4f3fa; font-weight: 500; }
+.main-container table tbody tr:nth-child(even) { background: #fafbfe; }
+.main-container table tbody tr:hover { background: #f5f3ff; }
+.main-container table caption {
+  padding: 0 0 9px;
+  color: var(--of-muted);
+  font-size: 12px;
+  font-weight: 400;
+  text-align: left;
+}
+.of-report-table { max-width: 100%; margin: 16px 0 24px; overflow-x: auto; border: 1px solid var(--of-line); border-radius: 10px; }
+.main-container .of-report-table table { min-width: 100%; margin: 0; }
+.main-container .flex-container,
+.main-container .summary-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin: 18px 0 24px;
+}
+.main-container .info-card,
+.main-container .summary-card {
+  min-width: 0;
+  margin: 0;
+  padding: 14px;
+  border: 1px solid var(--of-line);
+  border-radius: 9px;
+  background: #f6f3fd;
+  text-align: left;
+  box-shadow: none;
+}
+.main-container .info-card:nth-child(4n+2), .main-container .summary-card:nth-child(4n+2) { background: #f0f6ff; border-color: #dfe8f7; }
+.main-container .info-card:nth-child(4n+3), .main-container .summary-card:nth-child(4n+3) { background: #eff9f7; border-color: #dcefe9; }
+.main-container .info-card:nth-child(4n+4), .main-container .summary-card:nth-child(4n+4) { background: #fdf7ed; border-color: #f3e8d4; }
+.main-container .info-card .label,
+.main-container .summary-card .label {
+  display: block;
+  margin: 0 0 6px;
+  padding: 0;
+  background: transparent;
+  color: var(--of-muted);
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1.4;
+  letter-spacing: 0;
+  text-align: left;
+  text-transform: none;
+  white-space: normal;
+}
+.main-container .info-card .value,
+.main-container .summary-card .value {
+  display: block;
+  margin: 0;
+  color: var(--of-ink);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.main-container blockquote,
+.main-container .hero-note {
+  margin: 16px 0;
+  padding: 10px 14px;
+  border: 0;
+  border-left: 3px solid #9984df;
+  border-radius: 0 8px 8px 0;
+  background: #f5f2fc;
+  color: #596779;
+  font-size: 13px;
+  line-height: 1.75;
+}
+.main-container blockquote p:last-child,
+.main-container .hero-note p:last-child { margin-bottom: 0; }
+.main-container img { max-width: 100%; height: auto; }
+.main-container iframe { max-width: 100%; }
+
+.of-contents-heading { display: flex; align-items: center; gap: 8px; padding: 14px 14px 12px; color: #536079; font-size: 11px; font-weight: 500; }
+.of-section-count { margin-left: auto; padding: 1px 6px; border: 1px solid #e4e4ef; border-radius: 4px; background: #fff; color: #726184; font-size: 10px; }
+.of-reading-progress { height: 2px; margin: 0 14px 6px; overflow: hidden; border-radius: 2px; background: #e6e5ef; }
+.of-reading-progress > span { display: block; height: 100%; background: linear-gradient(90deg, #8b69dd, #52a6d6); transform: scaleX(0); transform-origin: left; }
+.of-back-top { display: flex; align-items: center; gap: 8px; width: calc(100% - 28px); margin: 7px 14px 0; padding: 11px 0 13px; border: 0; border-top: 1px solid #e5e7f0; background: transparent; color: #637089; font: inherit; font-size: 11px; text-align: left; cursor: pointer; }
+.of-back-top:hover { color: var(--of-accent); }
+.of-notebook-label { display: flex; align-items: center; gap: 7px; margin-bottom: 12px; color: #75609f; font-size: 10px; font-weight: 500; letter-spacing: .08em; text-transform: uppercase; }
+.of-contents-heading svg, .of-back-top svg, .of-notebook-label svg, .of-code-bar svg { width: 14px; height: 14px; flex: 0 0 14px; fill: none; stroke: currentColor; stroke-width: 1.25; stroke-linecap: round; stroke-linejoin: round; }
+.of-code-panel { max-width: 100%; min-width: 0; margin: 16px 0 24px; overflow: hidden; border: 1px solid #e2e6ef; border-radius: 10px; background: #f7f8fc; box-shadow: 0 2px 4px #24335d03; }
+.of-code-bar { display: flex; align-items: center; gap: 10px; min-height: 38px; padding: 5px 13px; border-bottom: 1px solid #e5e8f0; background: #eef1f8; color: #727d94; }
+.of-code-label { display: inline-flex; align-items: center; gap: 7px; min-width: 0; color: inherit; font-size: 11px; font-weight: 500; }
+.of-code-label > svg { color: #8e7ab5; }
+.of-code-panel .of-code-bar > .of-copy { margin-left: auto; }
+.of-copy { display: inline-flex; align-items: center; gap: 5px; padding: 3px 5px; border: 1px solid transparent; border-radius: 4px; background: transparent; color: inherit; font-family: inherit; font-size: 10px; cursor: pointer; }
+.of-copy:hover { border-color: #cdd2e1; background: #ffffff80; color: #55459b; }
+.of-copy-buffer { position: fixed; left: -9999px; top: 0; }
+.main-container .of-code-panel pre { margin: 0; padding: 16px 18px; border: 0; border-radius: 0; background: transparent; font-size: 12px; }
+.main-container .of-code-panel pre[hidden], .main-container .of-parameter-view[hidden] { display: none !important; }
+/* Neutral graphite with mist-blue strings, lavender keywords and warm numeric accents.
+   References: Vitesse Dark Soft surfaces and GitHub Dark Dimmed string colors;
+   adapted for the existing report syntax classes and readable text contrast. */
+.of-code-panel--source {
+  --of-code-bg: #2b2b30;
+  --of-code-bar: #303035;
+  --of-code-line: #45454d;
+  --of-code-ink: #dedee3;
+  --of-code-muted: #aaaab4;
+  --of-code-purple: #c8b5e6;
+  --of-code-string: #b8cfe5;
+  --of-code-orange: #e3bd96;
+  --of-code-blue: #a6c5e8;
+  --of-code-rose: #d6adb9;
+  --of-code-selection: #4c495e;
+  color-scheme: dark;
+  border-color: var(--of-code-line);
+  background: var(--of-code-bg);
+  box-shadow: 0 4px 14px #2025300d;
+}
+.of-code-panel--source .of-code-bar { border-color: var(--of-code-line); background: var(--of-code-bar); color: var(--of-code-muted); }
+.of-code-panel--source .of-code-label > svg { color: var(--of-code-purple); }
+.main-container .of-code-panel--source pre, .main-container .of-code-panel--source pre code { color: var(--of-code-ink); background: transparent; }
+.main-container .of-code-panel--source pre span { color: inherit; background: transparent; font-weight: 400; }
+.main-container .of-code-panel--source pre { scrollbar-width: thin; scrollbar-color: #666670 transparent; }
+.of-code-panel--source .of-copy:hover { border-color: #666670; background: #ffffff0d; color: #eeeef2; }
+.of-code-panel--source .of-copy:focus-visible { outline-color: var(--of-code-blue); }
+.main-container .of-code-panel--source pre::selection,
+.main-container .of-code-panel--source pre ::selection { color: #fff; background: var(--of-code-selection); }
+.main-container .of-code-panel--source .hljs-keyword,
+.main-container .of-code-panel--source .hljs-literal,
+.main-container .of-code-panel--source .hljs-type,
+.main-container .of-code-panel--source .hljs-doctag,
+.main-container .of-code-panel--source .kw,
+.main-container .of-code-panel--source .cf,
+.main-container .of-code-panel--source .ot { color: var(--of-code-purple); }
+.main-container .of-code-panel--source .hljs-string,
+.main-container .of-code-panel--source .hljs-regexp,
+.main-container .of-code-panel--source .st,
+.main-container .of-code-panel--source .ch { color: var(--of-code-string); }
+.main-container .of-code-panel--source .hljs-number,
+.main-container .of-code-panel--source .hljs-symbol,
+.main-container .of-code-panel--source .dv,
+.main-container .of-code-panel--source .bn,
+.main-container .of-code-panel--source .fl,
+.main-container .of-code-panel--source .cn { color: var(--of-code-orange); }
+.main-container .of-code-panel--source .hljs-comment,
+.main-container .of-code-panel--source .hljs-quote,
+.main-container .of-code-panel--source .co { color: var(--of-code-muted); font-style: italic; }
+.main-container .of-code-panel--source .hljs-built_in,
+.main-container .of-code-panel--source .hljs-title,
+.main-container .of-code-panel--source .hljs-section,
+.main-container .of-code-panel--source .fu { color: var(--of-code-blue); }
+.main-container .of-code-panel--source .hljs-attr,
+.main-container .of-code-panel--source .hljs-attribute,
+.main-container .of-code-panel--source .at,
+.main-container .of-code-panel--source .va { color: var(--of-code-rose); }
+.main-container .of-code-panel--source .hljs-subst,
+.main-container .of-code-panel--source .hljs-punctuation,
+.main-container .of-code-panel--source .hljs-operator,
+.main-container .of-code-panel--source .op { color: var(--of-code-ink); }
+.main-container .of-code-panel--source .hljs-addition { color: #aecea1; background: #344437; }
+.main-container .of-code-panel--source .hljs-deletion { color: #e6a6ac; background: #4b3139; }
+.main-container .of-code-panel--source .hljs-strong { font-weight: 500; }
+.of-parameter-panel { background: #fff; border-color: #e0ddef; }
+.of-parameter-panel .of-code-bar { background: #f5f3fc; border-color: #e7e3f4; color: #756791; }
+.of-row-count { padding: 1px 6px; border: 1px solid #e6e0f3; border-radius: 4px; background: #fff; color: #766687; font-size: 10px; font-weight: 400; white-space: nowrap; }
+.of-view-toggle { display: inline-flex; gap: 2px; margin-left: auto; padding: 2px; border: 1px solid #e3deee; border-radius: 6px; background: #ece8f6; }
+.of-view-toggle button { padding: 3px 8px; border: 0; border-radius: 4px; background: transparent; color: #71627e; font-family: inherit; font-size: 10px; line-height: 1.5; cursor: pointer; white-space: nowrap; }
+.of-view-toggle button[aria-pressed="true"] { background: #fff; color: #69519d; box-shadow: 0 1px 3px #35216c10; }
+.of-parameter-panel .of-code-bar > .of-copy { margin-left: 0; }
+.main-container .of-parameter-panel .of-report-table { margin: 0; border: 0; border-radius: 0; }
+.main-container table.of-parameter-table { min-width: 490px; border: 0; background: #fff; font-size: 12px; }
+.main-container .of-parameter-table thead th { padding: 9px 16px; background: #faf9fd; color: #78648e; font-size: 10px; font-weight: 500; letter-spacing: .04em; text-align: left; text-transform: uppercase; white-space: nowrap; }
+.main-container .of-parameter-table tr > :first-child { min-width: 168px; }
+.main-container .of-parameter-table tr > :nth-child(2) { min-width: 112px; }
+.main-container .of-parameter-table tr > :nth-child(n+3) { min-width: 220px; }
+.main-container .of-parameter-table tbody th, .main-container .of-parameter-table tbody td { padding: 8px 16px; background: transparent; border-color: #eeeef5; text-align: left; vertical-align: middle; font-weight: 400; }
+.main-container .of-parameter-table tr:last-child > * { border-bottom: 0; }
+.main-container .of-parameter-table .of-parameter-name { padding: 2px 5px; border-radius: 4px; background: #f4f0fb; color: #7257a5; font-size: 11px; }
+.of-parameter-table tbody td:nth-child(2) { font-family: ui-monospace, "SFMono-Regular", Consolas, monospace; color: #52627f; font-size: 11px; }
+.of-value { display: inline-flex; padding: 1px 6px; border: 1px solid #e1e5ee; border-radius: 4px; background: #f2f4f8; color: #657189; font-size: 10px; white-space: nowrap; }
+.of-value--true { border-color: #cce8df; background: #eef9f4; color: #28715c; }
+.of-color-value { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
+.of-color-swatch { display: inline-block; width: 13px; height: 13px; flex: 0 0 13px; border: 1px solid #00000018; border-radius: 4px; box-shadow: inset 0 0 0 1px #ffffff55; }
+.of-sr-only { position: absolute; width: 1px; height: 1px; padding: 0 !important; margin: -1px !important; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+
+@media (max-width: 1000px) {
+  body .container-fluid.main-container { padding: 22px 22px 40px !important; }
+  body .container-fluid.main-container > .row { grid-template-columns: 202px minmax(0, 1fr); gap: 24px; }
+  .main-container .flex-container, .main-container .summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 760px) {
+  body .container-fluid.main-container { padding: 16px 18px 32px !important; }
+  body .container-fluid.main-container > .row { display: block !important; }
+  body .container-fluid.main-container > .row > .col-xs-12.col-sm-4.col-md-3 { position: static; margin-bottom: 20px; }
+  .of-report-contents > summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 12px;
+    border: 0;
+    border-radius: 10px;
+    background: #f5f3fc;
+    color: #546172;
+    font-size: 12px;
+    font-weight: 400;
+    cursor: pointer;
+    list-style: none;
+  }
+  .of-report-contents > summary::after { content: "+"; font-size: 17px; line-height: 1; }
+  .of-report-contents[open] > summary::after { content: "−"; }
+  .of-report-contents > summary::-webkit-details-marker { display: none; }
+  body #TOC { max-height: 260px !important; padding: 10px 0 0; }
+  .of-contents-heading, .of-reading-progress, .of-back-top { display: none; }
+  .main-container #header { padding: 17px 16px; }
+  .of-code-bar { gap: 6px; flex-wrap: wrap; padding: 7px 10px; }
+  .of-parameter-panel .of-code-bar > .of-copy { margin-left: auto; }
+  .of-row-count { display: none; }
+  .of-parameter-panel .of-copy > span { display: none; }
+  .main-container .of-code-panel pre { padding: 13px; }
+  #TOC::before { display: none; }
+  .main-container #header .title { font-size: 21px; }
+  .main-container h1 { font-size: 19px; }
+  .main-container h2 { font-size: 17px; }
+  .main-container table { font-size: 12px; }
+  .main-container table th, .main-container table td { padding: 8px; }
+}
+@media print {
+  body .container-fluid.main-container > .row { display: block !important; }
+  body .container-fluid.main-container > .row > .col-xs-12.col-sm-4.col-md-3 { display: none !important; }
+  .main-container pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .of-copy, .of-view-toggle { display: none; }
+  .of-code-panel--source {
+    --of-code-bg: #f7f8fc;
+    --of-code-bar: #eef1f8;
+    --of-code-line: #e2e6ef;
+    --of-code-ink: #29334a;
+    --of-code-muted: #596273;
+    --of-code-purple: #7d49a2;
+    --of-code-string: #2b7a68;
+    --of-code-orange: #a15d2b;
+    --of-code-blue: #3269b8;
+    --of-code-rose: #9b4b57;
+    color-scheme: light;
+    box-shadow: none;
+  }
+  .main-container .of-code-panel--source .hljs-addition { color: #216e4e; background: #e9f2ed; }
+  .main-container .of-code-panel--source .hljs-deletion { color: #ad3249; background: #f9edef; }
+}
+
+</style>
+<script data-locale="en" id="omicsforge-report-reading-behavior">
+/* Only enhance unambiguous numbered R parameter data frames; retain every raw block. */
+const omicsforgeParseParameterTable = text => {
+  const lines = text.trimEnd().split(/\r?\n/);
+  if (lines.length < 2 || lines.length > 1000 || lines.some(line => !/^##(?: |$)/.test(line))) return null;
+  const input = lines.map(line => line.replace(/^## ?/, '')).filter(line => line.trim());
+  // Console alignment is measured in display columns. Do not guess at wide Unicode or tabs.
+  if (input.some(line => /[^\x20-\x7e]/.test(line))) return null;
+  const allowed = new Set(['parameter', 'default', 'value', 'allowed', 'meaning', 'description', 'note', 'notes']);
+  const columns = [], rows = [];
+  let cursor = 0;
+  while (cursor < input.length) {
+    const fields = [...input[cursor++].matchAll(/\S+/g)].map(match => ({name: match[0], end: match.index + match[0].length}));
+    if (!fields.length || fields.some(field => !allowed.has(field.name) || columns.includes(field.name))) return null;
+    if (new Set(fields.map(field => field.name)).size !== fields.length) return null;
+    if (!columns.length && fields[0].name !== 'parameter') return null;
+    if (columns.length && fields.some(field => field.name === 'parameter')) return null;
+    const block = [];
+    while (cursor < input.length && /^\s*\d+\s/.test(input[cursor])) {
+      const line = input[cursor++], prefix = line.match(/^\s*(\d+)\s/);
+      if (Number(prefix[1]) !== block.length + 1) return null;
+      if (line.slice(fields.at(-1).end).trim()) return null;
+      if (fields.slice(0, -1).some(field => line[field.end] !== ' ')) return null;
+      const values = fields.map((field, index) => line.slice(index ? fields[index - 1].end + 1 : prefix[0].length, field.end).trim());
+      if (values.some(value => !value)) return null;
+      if (!columns.length && !/^[A-Za-z_][\w.-]*$/.test(values[0])) return null;
+      block.push(values);
+    }
+    if (!block.length || (rows.length && rows.length !== block.length)) return null;
+    if (!rows.length) rows.push(...block);
+    else block.forEach((values, index) => rows[index].push(...values));
+    columns.push(...fields.map(field => field.name));
+  }
+  if (columns.length < 2 || new Set(rows.map(row => row[0])).size !== rows.length) return null;
+  return {columns, rows};
+};
+
+(() => {
+  if (typeof document === 'undefined') return;
+  const locale = document.currentScript?.dataset.locale || document.documentElement.lang || 'en';
+  const zh = locale.startsWith('zh');
+  const words = zh ? {
+    contents: '本页目录', notebook: '分析手册', parameters: '参数', table: '表格', raw: '原始输出',
+    output: '输出', code: '代码', copy: '复制', copied: '已复制', failed: '请选择文本复制', top: '返回顶部', progress: '阅读进度',
+  } : {
+    contents: 'On this page', notebook: 'Analysis notebook', parameters: 'Parameters', table: 'Table', raw: 'Raw output',
+    output: 'Output', code: 'Code', copy: 'Copy', copied: 'Copied', failed: 'Select text to copy', top: 'Back to top', progress: 'Reading progress',
+  };
+  const element = (tag, className, text) => {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  };
+  const icon = name => {
+    const paths = {
+      code: 'm6 4-4 4 4 4m4-8 4 4-4 4', output: 'm3 4 4 4-4 4m6 0h4',
+      table: 'M2 3h12v10H2zM2 6h12M6 6v7', copy: 'M6 6h7v8H6zM10 6V2H2v8h4',
+      book: 'M3 2h10v12H3zM6 2v12M8 5h3M8 8h3', up: 'm4 7 4-4 4 4M8 3v10',
+    };
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 16 16'); svg.setAttribute('aria-hidden', 'true');
+    const path = document.createElementNS(svg.namespaceURI, 'path'); path.setAttribute('d', paths[name]);
+    svg.append(path); return svg;
+  };
+  // Tocify 1.9 uses the event overload removed by jQuery 3. Preserve AJAX load(url).
+  const jquery = window.jQuery;
+  if (jquery?.fn.tocify && /^3\./.test(jquery.fn.jquery)) {
+    const load = jquery.fn.load;
+    jquery.fn.load = function (url, ...args) {
+      if (this[0] === window && typeof url === 'function') return this.on('load', url);
+      return load.call(this, url, ...args);
+    };
+  }
+  const initialize = () => {
+    const content = document.querySelector('.toc-content');
+    if (!content || content.dataset.ofReading) return;
+    content.dataset.ofReading = '2';
+    const wrapTable = table => {
+      if (table.closest('.of-report-table, .pagedtable-wrapper')) return;
+      const wrapper = element('div', 'of-report-table'); table.before(wrapper); wrapper.append(table);
+      const resize = () => {
+        const overflow = wrapper.scrollWidth > wrapper.clientWidth + 1;
+        wrapper.tabIndex = overflow ? 0 : -1;
+        if (overflow) {
+          wrapper.setAttribute('role', 'region');
+          wrapper.setAttribute('aria-label', table.caption?.textContent.trim() || (zh ? '数据表格' : 'Data table'));
+        } else { wrapper.removeAttribute('role'); wrapper.removeAttribute('aria-label'); }
+      };
+      new ResizeObserver(resize).observe(wrapper); resize();
+    };
+    const copyButton = text => {
+      const button = element('button', 'of-copy'); button.type = 'button';
+      const label = element('span', '', words.copy); button.append(icon('copy'), label);
+      button.setAttribute('aria-label', words.copy);
+      button.addEventListener('click', async () => {
+        let copied = false;
+        try { await navigator.clipboard.writeText(text); copied = true; } catch (_) {
+          const active = document.activeElement, input = element('textarea', 'of-copy-buffer');
+          input.value = text; document.body.append(input); input.select();
+          try { copied = document.execCommand('copy'); } catch (_) { /* Original text stays selectable. */ }
+          input.remove(); active?.focus({preventScroll: true});
+        }
+        label.textContent = copied ? words.copied : words.failed;
+        button.setAttribute('aria-label', label.textContent);
+        window.setTimeout(() => { label.textContent = words.copy; button.setAttribute('aria-label', words.copy); }, 1800);
+      });
+      return button;
+    };
+    content.querySelectorAll('pre').forEach(pre => {
+      if (pre.closest('.of-code-panel')) return;
+      const raw = pre.textContent, data = omicsforgeParseParameterTable(raw);
+      const language = (`${pre.className} ${pre.querySelector('code')?.className || ''}`).match(/(?:^|\s)(?:language-)?(r|python|bash|sh|shell|javascript|json)(?:\s|$)/i)?.[1];
+      const source = Boolean(language || pre.classList.contains('sourceCode'));
+      const panel = element('div', `of-code-panel ${data ? 'of-parameter-panel' : source ? 'of-code-panel--source' : 'of-code-panel--output'}`);
+      const bar = element('div', 'of-code-bar'), title = element('span', 'of-code-label');
+      title.append(icon(data ? 'table' : source ? 'code' : 'output'), element('span', '', data ? words.parameters : language ? language.toUpperCase() : source ? words.code : words.output));
+      bar.append(title); pre.before(panel); panel.append(bar, pre);
+      if (data) {
+        title.append(element('span', 'of-row-count', zh ? `${data.rows.length} 项` : `${data.rows.length} rows`));
+        const table = element('table', 'of-parameter-table');
+        const caption = element('caption', 'of-sr-only', pre.closest('.section')?.querySelector('h1,h2,h3')?.textContent.trim() || words.parameters);
+        const thead = element('thead'), header = element('tr'), tbody = element('tbody');
+        data.columns.forEach(name => { const cell = element('th', '', name); cell.scope = 'col'; header.append(cell); });
+        thead.append(header);
+        data.rows.forEach(values => {
+          const row = element('tr');
+          values.forEach((value, index) => {
+            const cell = element(index ? 'td' : 'th');
+            if (!index) { cell.scope = 'row'; cell.append(element('code', 'of-parameter-name', value)); }
+            else if (/^(TRUE|FALSE)$/.test(value)) cell.append(element('span', `of-value of-value--${value.toLowerCase()}`, value));
+            else if (/^#(?:[\da-f]{3}|[\da-f]{4}|[\da-f]{6}|[\da-f]{8})$/i.test(value)) {
+              const swatch = element('span', 'of-color-swatch'); swatch.style.backgroundColor = value; swatch.setAttribute('aria-hidden', 'true');
+              const label = element('span', 'of-color-value'); label.append(swatch, document.createTextNode(value)); cell.append(label);
+            } else cell.textContent = value;
+            row.append(cell);
+          });
+          tbody.append(row);
+        });
+        table.append(caption, thead, tbody);
+        const view = element('div', 'of-parameter-view'); view.append(table); panel.insertBefore(view, pre); pre.hidden = true;
+        const toggle = element('div', 'of-view-toggle'); toggle.setAttribute('role', 'group'); toggle.setAttribute('aria-label', words.parameters);
+        [words.table, words.raw].forEach((label, index) => {
+          const button = element('button', '', label); button.type = 'button'; button.setAttribute('aria-pressed', String(!index));
+          button.addEventListener('click', () => {
+            pre.hidden = !index; view.hidden = Boolean(index);
+            [...toggle.children].forEach((child, position) => child.setAttribute('aria-pressed', String(position === index)));
+          });
+          toggle.append(button);
+        });
+        bar.append(toggle);
+      }
+      bar.append(copyButton(raw));
+    });
+    content.querySelectorAll('table').forEach(wrapTable);
+    new MutationObserver(mutations => {
+      for (const mutation of mutations) for (const node of mutation.addedNodes) {
+        if (node.nodeType !== Node.ELEMENT_NODE) continue;
+        if (node.matches('table')) wrapTable(node); else node.querySelectorAll('table').forEach(wrapTable);
+      }
+    }).observe(content, {childList: true, subtree: true});
+    const header = content.querySelector('#header');
+    if (header) { const label = element('div', 'of-notebook-label'); label.append(icon('book'), document.createTextNode(words.notebook)); header.prepend(label); }
+    const toc = document.getElementById('TOC'); if (!toc) return;
+    const details = element('details', 'of-report-contents'), summary = element('summary', '', words.contents);
+    const navHeader = element('div', 'of-contents-heading'), count = element('span', 'of-section-count');
+    navHeader.append(icon('book'), element('span', '', words.contents), count);
+    const progress = element('div', 'of-reading-progress'), fill = element('span'); progress.append(fill);
+    progress.setAttribute('role', 'progressbar'); progress.setAttribute('aria-label', words.progress);
+    progress.setAttribute('aria-valuemin', '0'); progress.setAttribute('aria-valuemax', '100');
+    const top = element('button', 'of-back-top'); top.type = 'button'; top.append(icon('up'), document.createTextNode(words.top));
+    top.addEventListener('click', () => window.scrollTo({top: 0, behavior: 'auto'}));
+    toc.before(details); details.append(summary, navHeader, progress, toc, top);
+    const mobile = window.matchMedia('(max-width: 760px)'), update = () => { details.open = !mobile.matches; };
+    update(); mobile.addEventListener('change', update);
+    let items = [], points = [], scheduled = false, lastCurrent = null;
+    const paint = () => {
+      scheduled = false;
+      const scrollable = document.documentElement.scrollHeight - innerHeight;
+      const fraction = scrollable > 0 ? Math.min(1, Math.max(0, scrollY / scrollable)) : 0;
+      fill.style.transform = `scaleX(${fraction})`; progress.setAttribute('aria-valuenow', String(Math.round(fraction * 100)));
+      let current = points[0]?.item;
+      for (const point of points) { if (point.top > scrollY + 80) break; current = point.item; }
+      if (!current || current === lastCurrent) return;
+      lastCurrent = current; items.forEach(item => item.removeAttribute('aria-current'));
+      toc.querySelectorAll('.of-toc-branch').forEach(node => node.classList.remove('of-toc-branch'));
+      current.setAttribute('aria-current', 'location');
+      for (let parent = current.parentElement; parent && parent !== toc; parent = parent.parentElement) parent.classList.add('of-toc-branch');
+      if (details.open) {
+        const row = current.getBoundingClientRect(), bounds = toc.getBoundingClientRect();
+        if (row.bottom > bounds.bottom - 8) toc.scrollTop += row.bottom - bounds.bottom + 8;
+        else if (row.top < bounds.top + 8) toc.scrollTop += row.top - bounds.top - 8;
+      }
+    };
+    const schedule = () => { if (!scheduled) { scheduled = true; requestAnimationFrame(paint); } };
+    const measure = () => {
+      points = items.map(item => {
+        const key = item.dataset.unique || (item.hash ? decodeURIComponent(item.hash.slice(1)) : '');
+        const target = document.getElementsByName(key)[0] || document.getElementById(key);
+        return target ? {item, top: target.getBoundingClientRect().top + scrollY} : null;
+      }).filter(Boolean).sort((a, b) => a.top - b.top);
+      schedule();
+    };
+    const prepareNavigation = () => {
+      items = [...toc.querySelectorAll('.tocify-item')];
+      items.forEach(item => {
+        item.tabIndex = 0; item.setAttribute('role', 'link');
+        if (!item.querySelector('.of-toc-text')) {
+          const text = element('span', 'of-toc-text');
+          [...item.childNodes].filter(node => !(node.nodeType === 1 && node.classList.contains('header-section-number'))).forEach(node => text.append(node));
+          item.append(text);
+        }
+      });
+      count.textContent = String(items.filter(item => !item.closest('.tocify-subheader')).length); measure();
+    };
+    prepareNavigation(); new MutationObserver(prepareNavigation).observe(toc, {childList: true, subtree: true});
+    new ResizeObserver(measure).observe(content);
+    window.addEventListener('scroll', schedule, {passive: true}); window.addEventListener('resize', measure, {passive: true});
+    window.addEventListener('load', measure, {once: true});
+    toc.addEventListener('keydown', event => {
+      const item = event.target.closest('.tocify-item');
+      if (item && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); item.click(); }
+    });
+    toc.addEventListener('click', event => { if (mobile.matches && event.target.closest('.tocify-item')) details.open = false; }, true);
+  };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initialize, {once: true}); else initialize();
+})();
+
+</script>

@@ -1,0 +1,67 @@
+{
+  "total": 12,
+  "passed": 12,
+  "failed": 0,
+  "results": [
+    {
+      "name": "s1.incomplete",
+      "pass": true,
+      "detail": "BASELINE_SEMANTIC_INCOMPLETE"
+    },
+    {
+      "name": "s1.missing_colour",
+      "pass": true,
+      "detail": "[\"colour_mapping\"]"
+    },
+    {
+      "name": "s2.incomplete",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "s2.missing_regression",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "s3.incomplete",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "s3.missing_stat",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "s4.complete",
+      "pass": true,
+      "detail": "BASELINE_SEMANTIC_COMPLETE"
+    },
+    {
+      "name": "s4.no_missing",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "s5.complete",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "s5.colour_not_required",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "s6.complete",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "s6.regression_not_required",
+      "pass": true,
+      "detail": ""
+    }
+  ]
+}

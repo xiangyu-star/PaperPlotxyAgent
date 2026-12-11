@@ -1,0 +1,23 @@
+{
+  "repository": "https://github.com/mock/mock-figure",
+  "commit": "abc1234",
+  "script_path": "source/author_code/fig1_plot.R",
+  "function": "plot_figure1",
+  "mapping_level": "A-",
+  "confidence": 0.8,
+  "input_references": [
+    {
+      "path": "needed.h5ad",
+      "role": "figure_ready",
+      "format": "h5ad"
+    }
+  ],
+  "known_sources": [
+    {
+      "name": "internal-store",
+      "url": "gs://internal/needed.h5ad",
+      "role": "figure_ready",
+      "type": "public"
+    }
+  ]
+}

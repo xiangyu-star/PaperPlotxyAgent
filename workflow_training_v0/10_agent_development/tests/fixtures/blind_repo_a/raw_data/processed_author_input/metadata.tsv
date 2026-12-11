@@ -1,0 +1,4 @@
+sample	group	condition
+S1	ctrl	base
+S2	treated	stim
+S3	ctrl	base

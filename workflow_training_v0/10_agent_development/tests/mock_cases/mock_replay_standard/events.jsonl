@@ -1,0 +1,1 @@
+{"seq": 1, "ts": "2026-08-04T12:00:00+08:00", "event": "phase_changed", "phase": "pending_human_baseline_review", "data": {"from": "baseline_rendered", "to": "pending_human_baseline_review"}, "evidence_path": "baseline_review/review_v001", "updated_by": "agent"}

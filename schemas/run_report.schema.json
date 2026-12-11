@@ -1,0 +1,23 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "RunReport",
+  "type": "object",
+  "properties": {
+    "success": { "type": "boolean" },
+    "exit_code": { "type": "integer" },
+    "command": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "working_directory": { "type": "string" },
+    "stdout_path": { "type": "string" },
+    "stderr_path": { "type": "string" },
+    "generated_files": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "duration_seconds": { "type": "number" },
+    "error": { "type": ["string", "null"] }
+  },
+  "required": ["success", "exit_code", "command", "working_directory", "duration_seconds"]
+}

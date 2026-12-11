@@ -1,0 +1,277 @@
+{
+  "total": 54,
+  "passed": 54,
+  "failed": 0,
+  "results": [
+    {
+      "name": "run.ok",
+      "pass": true,
+      "detail": "{\"command\": \"D:\\\\develop\\\\python\\\\python.exe -c print('hello stdout')\", \"exit_code\": 0, \"timed_out\": false, \"runtime_seconds\": 0.095, \"stdout_path\": \"C:\\\\Users\\\\C\\\\AppData\\\\Local\\\\Temp\\\\tools_run_mbaug16c\\\\s1.stdout.log\", \"stderr_path\": \"C:\\\\Users\\\\C\\\\AppData\\\\Local\\\\Temp\\\\tools_run_mbaug16c\\\\s1.stderr.log\", \"evidence_paths\": [\"C:\\\\Users\\\\C\\\\AppData\\\\Local\\\\Temp\\\\tools_run_mbaug16c\\\\s1.stdout.log\", \"C:\\\\Users\\\\C\\\\AppData\\\\Local\\\\Temp\\\\tools_run_mbaug16c\\\\s1.stderr.log\", \"C:\\\\Users\\\\C\\\\AppData\\\\Local\\\\Temp\\\\tools_run_mbaug16c\\\\s1.run.json\"], \"ok\": true, \"failed_reason\": \"\", \"stderr_tail\": \"\"}"
+    },
+    {
+      "name": "run.exit0",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "run.notimeout",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "run.runtime",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "run.stdout_ev",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "run.run_json",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "run.evidence_paths",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "run.stdout_content",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "run.json_has_exit",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "run.json_has_runtime",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "fail.ok_false",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "fail.exit3",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "fail.reason",
+      "pass": true,
+      "detail": "exit_code=3"
+    },
+    {
+      "name": "fail.stderr_ev",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "fail.stderr_content",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "timeout.timed_out",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "timeout.ok_false",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "timeout.reason",
+      "pass": true,
+      "detail": "timeout after 1 seconds"
+    },
+    {
+      "name": "nf.ok_false",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "nf.reason",
+      "pass": true,
+      "detail": "OSError: [WinError 2] 系统找不到指定的文件。"
+    },
+    {
+      "name": "hash.exists",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "hash.size",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "hash.sha_len",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "hash.sha_value",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "hash.evidence_file",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "hash.deterministic",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "hash.evidence_fields",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "hash_miss.exists_false",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "hash_miss.sha_empty",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "dl.ok",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "dl.not_single",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "dl.not_total",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "dl.evidence",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "dl.log",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "dlbig.exceeds_single",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "dlbig.ask_human",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "dlbig.reason",
+      "pass": true,
+      "detail": "single file 6.0 GB > threshold 5.0 GB"
+    },
+    {
+      "name": "dltotal.exceeds_total",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "dltotal.ask_human",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "dltotal.not_single",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "dlrec.provenance",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "dlrec.logged",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "dlrec.entry_url",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "pyenv.version",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "pyenv.executable",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "pyenv.platform",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "pyenv.packages_dict",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "pyenv.evidence",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "pyenv.has_stdlib",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "renv_data.evidence",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "renv_data.version",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "renv_data.packages",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "renv_miss.available_false",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "renv_miss.evidence",
+      "pass": true,
+      "detail": ""
+    }
+  ]
+}

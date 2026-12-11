@@ -1,0 +1,162 @@
+{
+  "total": 31,
+  "passed": 31,
+  "failed": 0,
+  "results": [
+    {
+      "name": "std.determination",
+      "pass": true,
+      "detail": "STANDARD"
+    },
+    {
+      "name": "std.phase",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "std.gate",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "std.next_human_gate",
+      "pass": true,
+      "detail": "[{\"kind\": \"human_gate\", \"gate\": \"G2\", \"phase\": \"pending_human_baseline_review\", \"options\": [\"visual_approved\", \"rendering_refinement\"]}]"
+    },
+    {
+      "name": "std.source_unchanged",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "std.hash_mtime_unchanged",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "std.evidence_files",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "std.report_outside_case",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "std.report_in_repdir",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "leg1.determination",
+      "pass": true,
+      "detail": "DERIVED"
+    },
+    {
+      "name": "leg1.phase",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "leg1.gate",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "leg1.derived_from",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "leg1.no_guess",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "leg1.source_unchanged",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "osdr.determination",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "osdr.paused",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "osdr.resume_gate",
+      "pass": true,
+      "detail": "[{\"kind\": \"paused\", \"phase\": \"paused\", \"resume_gate\": \"human_figure3d_baseline_review\"}]"
+    },
+    {
+      "name": "unres.determination",
+      "pass": true,
+      "detail": "UNRESOLVED"
+    },
+    {
+      "name": "unres.phase_none",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "unres.source_unchanged",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "guard.tick_raised",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "guard.run_raised",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "guard.bootstrap_raised",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "guard.submit_raised",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "guard.read_ok",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "guard.source_unchanged",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "sidefx.no_new_files",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "sidefx.no_env",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "sidefx.no_baseline_run",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "repdir.path",
+      "pass": true,
+      "detail": "D:\\PaperPlotxyAgent\\workflow_training_v0\\10_agent_development\\replay_reports"
+    }
+  ]
+}

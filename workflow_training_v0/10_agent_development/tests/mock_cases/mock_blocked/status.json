@@ -1,0 +1,49 @@
+{
+  "case_identity": {
+    "case_name": "mock",
+    "job_id": "mock",
+    "package_name": "mock_pkg"
+  },
+  "paper": {
+    "title": "Mock Paper",
+    "journal": "Mock",
+    "year": 2026,
+    "doi": "10.0000/mock"
+  },
+  "figure": {
+    "figure_id": "Figure 1",
+    "panel": "a",
+    "target_scope": "panel a only"
+  },
+  "original_figure": {
+    "path": "figure_ref/original_figure.png",
+    "sha256": ""
+  },
+  "current": {
+    "workflow_phase": "blocked",
+    "stage_hint": ""
+  },
+  "code_mapping": {},
+  "input": {
+    "input_classification": "APPROXIMATE_OR_UNRESOLVED",
+    "required_input_verified": false
+  },
+  "download": {},
+  "environment": {},
+  "execution": {
+    "retry_count": 0
+  },
+  "baseline": {},
+  "human_review": {},
+  "package": {},
+  "release": {},
+  "lifecycle": {
+    "paused": false,
+    "resume_gate": "",
+    "blocked": true,
+    "abandoned": false,
+    "failed_root_cause": "",
+    "completed": false
+  },
+  "evidence": {}
+}

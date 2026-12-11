@@ -1,0 +1,37 @@
+# Secrets & local environment
+.env
+.env.*
+!.env.example
+
+# Python caches & virtual environments
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+*.log
+.pytest_cache/
+
+# Local runtimes, cloned repos, large archives, and validation dumps
+jobs/
+archives/
+phase2f_validation/
+snapshots/
+discovery/
+references/
+database/
+figures/
+project_checkpoint_manifest.json
+BLOCKED.md
+.agents/skills_candidates/
+
+# Exclude bulky historical training snapshots & raw extracts (keep core agent + tests)
+workflow_training_v0/*
+!workflow_training_v0/10_agent_development/
+workflow_training_v0/10_agent_development/*
+!workflow_training_v0/10_agent_development/agent/
+!workflow_training_v0/10_agent_development/tests/
+!workflow_training_v0/10_agent_development/tools/
+!workflow_training_v0/10_agent_development/normalization/
+!workflow_training_v0/10_agent_development/ARCHITECTURE.md
+!workflow_training_v0/10_agent_development/README.md
+workflow_training_v0/10_agent_development/tests/**/tmp_*

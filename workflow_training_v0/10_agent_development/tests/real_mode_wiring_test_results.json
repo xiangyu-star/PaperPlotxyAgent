@@ -1,0 +1,427 @@
+{
+  "total": 84,
+  "passed": 84,
+  "failed": 0,
+  "results": [
+    {
+      "name": "em.modes",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "em.bad_rejected",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "em.origins",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "em.real_no_synthetic",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "em.real_no_replay",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "em.real_ok_author",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "em.mock_ok",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "pr.status",
+      "pass": true,
+      "detail": "RESOLVED"
+    },
+    {
+      "name": "pr.figure_to_article",
+      "pass": true,
+      "detail": "https://example.com/article"
+    },
+    {
+      "name": "pr.title",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "pr.doi",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "pr.journal",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "pr.code_link",
+      "pass": true,
+      "detail": "[{\"url\": \"https://github.com/synth/repo\", \"host\": \"github.com\", \"discovery_source\": \"article_link\", \"anchor_text\": \"github.com/synth/repo\", \"surrounding_evidence\": \"github.com/synth/repo\", \"relation_to_paper\": \"code_link\", \"repository_type\": \"GIT_REPOSITORY\", \"confidence\": 0.7}, {\"url\": \"https://zenodo.org/record/123\", \"host\": \"zenodo.org\", \"discovery_source\": \"article_link\", \"anchor_text\": \"zenodo\", \"surrounding_evidence\": \"Zenodo\", \"relation_to_paper\": \"code_link\", \"repository_type\": \"CODE_ARCHIVE\", \"confidence\": 0.7}]"
+    },
+    {
+      "name": "pr.zenodo_data",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "pr.no_title_guess",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "prf.status",
+      "pass": true,
+      "detail": "FETCH_FAILED"
+    },
+    {
+      "name": "prf.unresolved",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rd.ambiguous_multi",
+      "pass": true,
+      "detail": "{\"candidates\": [{\"url\": \"https://github.com/a/one\", \"host\": \"github.com\", \"discovery_source\": \"code_link\", \"confidence\": 0.8, \"priority\": 1}, {\"url\": \"https://github.com/a/two\", \"host\": \"github.com\", \"discovery_source\": \"code_link\", \"confidence\": 0.8, \"priority\": 1}], \"ambiguous\": true, \"candidate_count\": 2, \"strong_candidate_count\": 2, \"note\": \"multiple strong candidates; G1 needed\"}"
+    },
+    {
+      "name": "rd.priority",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rd.single",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "acq.local_ok",
+      "pass": true,
+      "detail": "{\"ok\": true, \"path\": \"C:\\\\Users\\\\C\\\\AppData\\\\Local\\\\Temp\\\\real_3t04a5zz\\\\case\\\\source\\\\author_code\", \"evidence\": {\"remote_url\": \"C:\\\\Users\\\\C\\\\AppData\\\\Local\\\\Temp\\\\src_nz9kjdwb\", \"branch\": \"\", \"HEAD_commit\": \"d0da27492aa8c532a7688ad963644e9bf7602847\", \"acquisition_time\": \"2026-08-08T17:42:33+0800\", \"acquisition_method\": \"LOCAL_COPY\", \"dirty_status\": true, \"file_count\": 3, \"commit_status\": \"AVAILABLE\", \"note\": \"local repo provided; copied read-only into case workspace\"}}"
+    },
+    {
+      "name": "acq.commit_captured",
+      "pass": true,
+      "detail": "{\"remote_url\": \"C:\\\\Users\\\\C\\\\AppData\\\\Local\\\\Temp\\\\src_nz9kjdwb\", \"branch\": \"\", \"HEAD_commit\": \"d0da27492aa8c532a7688ad963644e9bf7602847\", \"acquisition_time\": \"2026-08-08T17:42:33+0800\", \"acquisition_method\": \"LOCAL_COPY\", \"dirty_status\": true, \"file_count\": 3, \"commit_status\": \"AVAILABLE\", \"note\": \"local repo provided; copied read-only into case workspace\"}"
+    },
+    {
+      "name": "acq.in_case_workspace",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "acq.fail_honest",
+      "pass": true,
+      "detail": "{\"ok\": false, \"error\": \"git clone failed and archive fallback disabled\"}"
+    },
+    {
+      "name": "acq.fallback_no_fetcher",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "ds.classify_geo",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "ds.classify_sra",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "ds.classify_zenodo",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "ds.classify_scp",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "ds.classify_http",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "ds.classify_release",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "ds.manifest",
+      "pass": true,
+      "detail": "{\"schema\": \"real_data_source_manifest.v1\", \"generated_at\": \"2026-08-08T17:43:01+0800\", \"sources\": [{\"logical_relation\": \"data\", \"url\": \"https://zenodo.org/record/9\", \"provider\": \"zenodo.org\", \"public_restricted\": \"UNKNOWN\", \"expected_artifact\": \"Data\", \"expected_size_bytes\": null, \"acquisition_method\": \"ZENODO\", \"license_access_note\": \"\", \"evidence\": {\"discovery_source\": \"paper_data_link\", \"anchor_text\": \"Data\"}, \"data_source_type\": \"ZENODO\", \"adapter_status\": \"ADAPTER_UNAVAILABLE\", \"obtained\": false}], \"unresolved_items\": []}"
+    },
+    {
+      "name": "ds.not_faked_downloaded",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "env.language",
+      "pass": true,
+      "detail": "PYTHON"
+    },
+    {
+      "name": "env.files",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "env.isolated",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "env.r",
+      "pass": true,
+      "detail": "R"
+    },
+    {
+      "name": "exe.r_command",
+      "pass": true,
+      "detail": "{\"language\": \"R\", \"entry_script_or_notebook\": \"plot_fig1.R\", \"target_function\": \"plot_figure1\", \"working_directory\": \"C:\\\\Users\\\\C\\\\AppData\\\\Local\\\\Temp\\\\exe_wcvhksrl\", \"input_bindings\": [], \"environment\": {\"isolated\": true}, \"command\": [\"Rscript\", \"plot_fig1.R\"], \"command_safe\": true, \"expected_outputs\": [{\"path\": \"fig1.png\", \"kind\": \"figure_output\"}], \"timeout_seconds\": 600, \"memory_policy\": {\"warn_fraction\": 0.5, \"pause_fraction\": 0.7}, \"cache_policy\": \"cache referenced not copied\", \"evidence\": {\"source\": \"figure_code_map.json\"}, \"unresolved_items\": []}"
+    },
+    {
+      "name": "exe.safe",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "exe.expected_output",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "exe.unknown_unsafe",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "bl.rendered",
+      "pass": true,
+      "detail": "{\"status\": \"rendered\", \"command\": \"D:\\\\develop\\\\python\\\\python.exe make_fig.py\", \"exit_code\": 0, \"timed_out\": false, \"runtime_seconds\": 0.172, \"stdout_path\": \"C:\\\\Users\\\\C\\\\AppData\\\\Local\\\\Temp\\\\bl_2wdpk5kj\\\\evidence\\\\real_baseline.stdout.log\", \"stderr_path\": \"C:\\\\Users\\\\C\\\\AppData\\\\Local\\\\Temp\\\\bl_2wdpk5kj\\\\evidence\\\\real_baseline.stderr.log\", \"finished\": \"2026-08-08T17:43:01+0800\", \"root_cause\": \"\", \"environment_snapshot\": {}, \"input_hashes\": {}, \"execution_mode\": \"REAL\", \"output_artifacts\": [{\"path\": \"fig1.png\", \"size_bytes\": 69, \"sha256\": \"2c34dfc8733014b9a40742725976a4d20af18fcc3d82406f5b26e3e3094ce3f4\", \"readable\": true, \"note\": \"magic ok\"}]}"
+    },
+    {
+      "name": "bl.artifacts",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "bl.hash",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "bl.real_mode",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "bl2.failed_exit0",
+      "pass": true,
+      "detail": "{\"status\": \"failed\", \"command\": \"D:\\\\develop\\\\python\\\\python.exe nothing.py\", \"exit_code\": 0, \"timed_out\": false, \"runtime_seconds\": 0.102, \"stdout_path\": \"\", \"stderr_path\": \"\", \"finished\": \"2026-08-08T17:43:02+0800\", \"root_cause\": \"\", \"environment_snapshot\": {}, \"input_hashes\": {}, \"execution_mode\": \"REAL\", \"output_artifacts\": [], \"validation_error\": \"exit 0 but no figure artifact produced\"}"
+    },
+    {
+      "name": "bl2.validation_error",
+      "pass": true,
+      "detail": "exit 0 but no figure artifact produced"
+    },
+    {
+      "name": "bl3.failed",
+      "pass": true,
+      "detail": "{\"status\": \"failed\", \"command\": \"D:\\\\develop\\\\python\\\\python.exe boom.py\", \"exit_code\": 7, \"timed_out\": false, \"runtime_seconds\": 0.081, \"stdout_path\": \"\", \"stderr_path\": \"\", \"finished\": \"2026-08-08T17:43:02+0800\", \"root_cause\": \"exit_code=7\", \"environment_snapshot\": {}, \"input_hashes\": {}, \"execution_mode\": \"REAL\", \"output_artifacts\": [], \"validation_error\": \"exit_code=7\"}"
+    },
+    {
+      "name": "bl4.g1",
+      "pass": true,
+      "detail": "{\"status\": \"G1\", \"reason\": \"execution command not safely determinable\", \"unresolved_items\": []}"
+    },
+    {
+      "name": "of.placeholder",
+      "pass": true,
+      "detail": "{\"status\": \"MISSING_REQUIRED_USER_INPUT\", \"reason\": \"original_figure_path is a placeholder, not a real file path\"}"
+    },
+    {
+      "name": "of.not_found",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "of.empty",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "of.valid",
+      "pass": true,
+      "detail": "{\"status\": \"VALID\", \"path\": \"C:\\\\Users\\\\C\\\\AppData\\\\Local\\\\Temp\\\\tmpi0vfyoik\\\\fig.png\", \"size_bytes\": 69, \"sha256\": \"2c34dfc8733014b9a40742725976a4d20af18fcc3d82406f5b26e3e3094ce3f4\", \"dimensions\": [1, 1], \"format\": \"PNG\", \"reference_scope\": \"FULL_FIGURE\"}"
+    },
+    {
+      "name": "of.hash",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "of.scope",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rp.placeholder_blocked",
+      "pass": true,
+      "detail": "{\"stopped_at\": \"blocked\", \"reason\": \"original_figure_path is a placeholder, not a real file path\", \"phase\": \"intake_complete\"}"
+    },
+    {
+      "name": "rp.placeholder_reason",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rp.bootstrapped",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rp.mode",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rp.steps_nonempty",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rp.stop_honest",
+      "pass": true,
+      "detail": "blocked"
+    },
+    {
+      "name": "rp.no_fixture",
+      "pass": true,
+      "detail": "paper resolution failed: [\"article fetch failed: GET error: HTTPSConnectionPool(host='synthetic.example', port=443): Max retries exceeded with url: /real-pipeline (Caused by SSLError(SSLEOFError(8, '[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1032)')))\"]"
+    },
+    {
+      "name": "rp.no_mock_render",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "neg1.unreachable",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "neg2.no_code",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "neg3.multi",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "neg4.clone_fail",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "neg5.archive_fallback",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "neg6.restricted",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "neg7.size_threshold",
+      "pass": true,
+      "detail": "single file 6.0 GB > threshold 5.0 GB"
+    },
+    {
+      "name": "neg8.dynamic_path",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "neg9.fig_missing",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "neg10.verifier_unavailable",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "neg11.env_unknown",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "neg12.cmd_unsafe",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "neg13.cmd_failed",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "neg14.exit0_no_figure",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "neg15.real_no_synthetic",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "smoke.https_fetch",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "smoke.git_clone",
+      "pass": true,
+      "detail": "SKIPPED (network unavailable): network to github unavailable: timed out"
+    },
+    {
+      "name": "smoke.commit_captured",
+      "pass": true,
+      "detail": "SKIPPED"
+    },
+    {
+      "name": "smoke.commit_status",
+      "pass": true,
+      "detail": "SKIPPED"
+    },
+    {
+      "name": "smoke.no_synthetic",
+      "pass": true,
+      "detail": "SKIPPED"
+    },
+    {
+      "name": "smoke.classify",
+      "pass": true,
+      "detail": ""
+    }
+  ]
+}

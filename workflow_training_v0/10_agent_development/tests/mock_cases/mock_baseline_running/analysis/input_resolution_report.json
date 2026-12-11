@@ -1,0 +1,15 @@
+{
+  "required_files": ["raw_counts.tsv"],
+  "required_formats": ["tsv"],
+  "source_candidates": [
+    {"path": "source/author_code/raw_counts.tsv", "source_type": "author_repo_file", "role": "raw"}
+  ],
+  "source_type": "author_repo_file",
+  "input_classification": "DIRECT_AUTHOR_INPUT",
+  "identified_status": true,
+  "obtained_status": true,
+  "verified_status": true,
+  "blockers": [],
+  "evidence_paths": ["source/author_code/raw_counts.tsv"],
+  "confidence": 0.85
+}

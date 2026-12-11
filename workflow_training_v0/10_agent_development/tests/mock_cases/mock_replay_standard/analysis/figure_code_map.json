@@ -1,0 +1,8 @@
+{
+  "repository": "https://github.com/mock/mock-figure",
+  "commit": "abc1234",
+  "script_path": "source/author_code/fig1_plot.R",
+  "function": "plot_figure1",
+  "mapping_level": "B",
+  "confidence": 0.6
+}

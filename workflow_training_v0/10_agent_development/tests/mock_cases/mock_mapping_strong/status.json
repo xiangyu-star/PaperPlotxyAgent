@@ -1,0 +1,55 @@
+{
+  "case_identity": {
+    "case_name": "mock",
+    "job_id": "mock",
+    "package_name": "mock_pkg"
+  },
+  "paper": {
+    "title": "Mock Paper",
+    "journal": "Mock",
+    "year": 2026,
+    "doi": "10.0000/mock",
+    "url": "https://doi.org/10.0000/mock"
+  },
+  "figure": {
+    "figure_id": "Figure 1",
+    "panel": "a",
+    "target_scope": "panel a only"
+  },
+  "original_figure": {
+    "path": "figure_ref/original_figure.png",
+    "sha256": ""
+  },
+  "current": {
+    "workflow_phase": "code_mapping_complete",
+    "stage_hint": ""
+  },
+  "code_mapping": {
+    "repo_url": "https://github.com/mock/mock-figure",
+    "commit": "abc1234",
+    "mapping_level": "A-",
+    "confidence": 0.8,
+    "script_path": "source/author_code/fig1_plot.R",
+    "function": "plot_figure1"
+  },
+  "input": {},
+  "download": {},
+  "environment": {},
+  "execution": {
+    "retry_count": 0
+  },
+  "baseline": {},
+  "human_review": {},
+  "package": {},
+  "release": {},
+  "lifecycle": {
+    "paused": false,
+    "resume_gate": "",
+    "blocked": false,
+    "abandoned": false,
+    "failed_root_cause": "",
+    "completed": false
+  },
+  "blockers": {},
+  "evidence": {}
+}

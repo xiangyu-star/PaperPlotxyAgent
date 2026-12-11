@@ -1,0 +1,117 @@
+{
+  "total": 22,
+  "passed": 22,
+  "failed": 0,
+  "results": [
+    {
+      "name": "s1.role_repro",
+      "pass": true,
+      "detail": "FIGURE_REPRODUCTION_REPOSITORY"
+    },
+    {
+      "name": "s1.exact",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "s1.strategy",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "s1.exact_flag",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "s2.role_method",
+      "pass": true,
+      "detail": "METHOD_IMPLEMENTATION_REPOSITORY"
+    },
+    {
+      "name": "s2.notebook_count",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "s3.no_exact_figure",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "s3.source_status",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "s3.strategy",
+      "pass": true,
+      "detail": "AUTHOR_METHOD_CODE_PLUS_SOURCE_DATA"
+    },
+    {
+      "name": "s3.level",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "s4.panel_c",
+      "pass": true,
+      "detail": "panel_c"
+    },
+    {
+      "name": "s4.conf",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "s5.ambiguous",
+      "pass": true,
+      "detail": "unknown"
+    },
+    {
+      "name": "s5.low_conf",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "s6.pass",
+      "pass": true,
+      "detail": "{\"caption_source\": \"paper_figure_page\", \"reported_n\": 312, \"source_data_rows\": 312, \"reported_test\": \"regression\", \"semantic_checks\": [{\"check\": \"reported_n_vs_target_panel_rows\", \"ok\": true, \"reported\": 312, \"observed\": 312, \"panel\": \"c\"}, {\"check\": \"reported_test_present\", \"ok\": true, \"reported_test\": \"regression\"}], \"result\": \"PASS\", \"unresolved_items\": []}"
+    },
+    {
+      "name": "s6.n_match",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "s7.fail",
+      "pass": true,
+      "detail": "{\"caption_source\": \"paper_figure_page\", \"reported_n\": 312, \"source_data_rows\": 500, \"reported_test\": \"regression\", \"semantic_checks\": [{\"check\": \"reported_n_vs_target_panel_rows\", \"ok\": false, \"reported\": 312, \"observed\": 500, \"panel\": \"c\"}, {\"check\": \"reported_test_present\", \"ok\": true, \"reported_test\": \"regression\"}], \"result\": \"FAIL\", \"unresolved_items\": []}"
+    },
+    {
+      "name": "s8.method_status",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "s8.no_source",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "s8.human",
+      "pass": true,
+      "detail": "HUMAN_MAPPING_REQUIRED"
+    },
+    {
+      "name": "s9.plot_file_present",
+      "pass": true,
+      "detail": "[\"src\\\\pkg\\\\plot_fig2.py\"]"
+    },
+    {
+      "name": "s10.role",
+      "pass": true,
+      "detail": "UNRESOLVED"
+    }
+  ]
+}

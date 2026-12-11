@@ -1,0 +1,147 @@
+{
+  "total": 28,
+  "passed": 28,
+  "failed": 0,
+  "results": [
+    {
+      "name": "full.kinds_ok",
+      "pass": true,
+      "detail": "[\"state_only\", \"skill_ok\", \"state_only\", \"state_only\", \"state_only\", \"state_only\", \"state_only\", \"state_only\", \"skill_ok\", \"human_gate\"]"
+    },
+    {
+      "name": "full.baseline_output",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "full.review_pack",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "full.baseline_png",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "full.phase_g2",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "full.last_human_gate",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "full.g2_not_auto",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "full.no_visual_approved",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "full.no_release_ready",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "full.not_completed",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "full.events_transitions",
+      "pass": true,
+      "detail": "[\"code_mapping_complete\", \"input_resolution_in_progress\", \"input_identified\", \"input_obtained\", \"input_verified\", \"environment_setup_in_progress\", \"environment_ready\", \"workload_preflight_complete\", \"baseline_running\", \"baseline_rendered\", \"pending_human_baseline_review\"]"
+    },
+    {
+      "name": "full.events_every_step",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "full.evidence_bound",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "full.evidence_in_status",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "full.recontinue_no_rebootstrap",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "full.recontinue_no_new_files",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "full.recontinue_still_gate",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "boot.bootstrap_ok",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "boot.steps_covered",
+      "pass": true,
+      "detail": "[\"state_only\", \"state_only\", \"skill_ok\", \"state_only\", \"skill_ok\", \"state_only\", \"input_blocked\"]"
+    },
+    {
+      "name": "boot.stops_honest",
+      "pass": true,
+      "detail": "{\"kind\": \"input_blocked\", \"phase\": \"input_blocked\", \"options\": [\"blocked\", \"abandoned\"], \"note\": \"nearest sufficient input unavailable; await human decision\"}"
+    },
+    {
+      "name": "boot.mapping_done",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "boot.input_resolution_attempted",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "boot.phase_input_blocked",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "boot.no_guess_verified",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "sem.not_paused",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "sem.not_blocked",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "sem.not_failed",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "sem.at_gate",
+      "pass": true,
+      "detail": ""
+    }
+  ]
+}

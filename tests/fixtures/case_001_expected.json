@@ -1,0 +1,8 @@
+{
+  "expected_repository_url": "https://github.com/BernsteinLab/Myeloid-Glioma",
+  "expected_repository_area": "Figure 1 Visualizations",
+  "expected_data_source_type": "Broad Single Cell Portal",
+  "expected_data_study_id": "SCP2389",
+  "expected_plot_family": "custom quadrant plot with per-cell pie glyphs",
+  "expected_panel": "Figure 1e"
+}

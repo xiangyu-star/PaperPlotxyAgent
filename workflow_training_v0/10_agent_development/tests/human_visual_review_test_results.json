@@ -1,0 +1,272 @@
+{
+  "total": 53,
+  "passed": 53,
+  "failed": 0,
+  "results": [
+    {
+      "name": "orch.kind",
+      "pass": true,
+      "detail": "{\"kind\": \"human_gate\", \"gate\": \"G2\", \"phase\": \"pending_human_baseline_review\", \"options\": [\"visual_approved\", \"rendering_refinement\"], \"note\": \"baseline rendered; awaiting human visual review\"}"
+    },
+    {
+      "name": "orch.gate",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "orch.phase",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "orch.phase_status",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "orch.awaiting",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "orch.pack_dir",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "orch.preview",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "orch.orig_copy",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "orch.metadata",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "orch.params",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "orch.summary",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "orch.evidence_index",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "orch.event_pack",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "orch.evidence",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "direct.ok",
+      "pass": true,
+      "detail": "{\"review_id\": \"review_v001\", \"review_pack_path\": \"baseline_review\\\\review_v001\", \"figure_preview\": \"baseline_review\\\\review_v001\\\\figure_preview.png\", \"original_figure_copy\": \"baseline_review\\\\review_v001\\\\original_figure.png\", \"metadata_path\": \"baseline_review\\\\review_v001\\\\metadata.json\", \"parameters_path\": \"baseline_review\\\\review_v001\\\\parameters.json\", \"review_summary_path\": \"baseline_review\\\\review_v001\\\\review_summary.md\", \"evidence_index_path\": \"baseline_review\\\\review_v001\\\\evidence_index.json\", \"awaiting\": \"user_feedback\"}"
+    },
+    {
+      "name": "direct.target",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "direct.evidence_paths",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "direct.preview",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "direct.orig",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "direct.metadata",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "direct.params",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "direct.summary",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "direct.evidence_index",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "direct.metadata_fields",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "direct.params_fields",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "direct.evidence_index_fields",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "direct.summary_has_options",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "approve.kind",
+      "pass": true,
+      "detail": "{\"kind\": \"review_decision\", \"decision\": \"visual_approved\", \"to\": \"visual_approved\", \"phase\": \"visual_approved\", \"mapping\": {\"decision\": \"visual_approved\", \"note\": \"looks good\", \"feedback_items\": []}}"
+    },
+    {
+      "name": "approve.phase",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "approve.decision",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "approve.event",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "approve.event_gate",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "approve.summary",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "refine.kind",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "refine.phase",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "refine.decision",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "reject.kind",
+      "pass": true,
+      "detail": "{\"kind\": \"review_decision\", \"decision\": \"rejected\", \"to\": \"pending_human_baseline_review\", \"phase\": \"pending_human_baseline_review\", \"mapping\": {\"decision\": \"rejected\", \"note\": \"wrong figure\", \"awaiting\": \"user_feedback\", \"note2\": \"rejected/blocked recorded; frozen G2 defines no transition, case remains awaiting\"}}"
+    },
+    {
+      "name": "reject.stays_g2",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "reject.decision",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "reject.event",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "reject.summary",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "block.kind",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "block.stays_g2",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "block.decision",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "block.event",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "miss.status",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "miss.reason",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "miss.evidence",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "phase.status",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "phase.evidence",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "unknown.kind",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "unknown.reason",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "unknown.evidence",
+      "pass": true,
+      "detail": ""
+    }
+  ]
+}

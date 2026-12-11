@@ -1,0 +1,345 @@
+/* Polished report style for the rendered R Markdown examples. */
+
+:root {
+  --ink: #1f2933;
+  --muted: #5b6777;
+  --line: #d9e2ec;
+  --paper: #ffffff;
+  --soft: #f6f8fb;
+  --accent: #0072b5;
+  --accent-dark: #005b92;
+  --accent-soft: #e7f3fb;
+  --warm: #ff9933;
+}
+
+body {
+  color: var(--ink);
+  background: #f3f6fa;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", "Helvetica Neue", Arial, "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-size: 15.5px;
+  line-height: 1.68;
+}
+
+.main-container {
+  max-width: 1360px;
+  margin: 0 auto 56px;
+  padding: 16px 46px 44px;
+  background: var(--paper);
+  border: 1px solid rgba(31, 41, 51, 0.08);
+  border-radius: 10px;
+  box-shadow: 0 18px 42px rgba(15, 23, 42, 0.08);
+}
+
+.title {
+  margin-top: 0;
+  margin-bottom: 8px;
+  color: var(--accent-dark);
+  font-size: 30px;
+  line-height: 1.2;
+  font-weight: 650;
+  letter-spacing: 0;
+}
+
+.subtitle {
+  margin-top: 0;
+  color: var(--muted);
+  font-size: 16px;
+  line-height: 1.45;
+  font-weight: 400;
+}
+
+.author,
+.date {
+  color: var(--muted);
+  font-size: 13px;
+  margin: 2px 0;
+}
+
+h1, h2, h3, h4 {
+  color: var(--ink);
+  letter-spacing: 0;
+  font-weight: 650;
+}
+
+h1 {
+  margin-top: 36px;
+  padding-top: 18px;
+  padding-bottom: 10px;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  font-size: 23px;
+}
+
+h1:first-of-type {
+  margin-top: 22px;
+}
+
+h2 {
+  margin-top: 28px;
+  font-size: 19px;
+}
+
+h3 {
+  margin-top: 22px;
+  color: var(--accent-dark);
+  font-size: 16.5px;
+}
+
+p {
+  margin: 0 0 12px;
+}
+
+a {
+  color: var(--accent-dark);
+}
+
+ul, ol {
+  padding-left: 1.35em;
+}
+
+li {
+  margin-bottom: 4px;
+}
+
+blockquote {
+  margin: 14px 0;
+  padding: 10px 16px;
+  color: var(--ink);
+  background: var(--accent-soft);
+  border-left: 4px solid var(--accent);
+  border-radius: 0 6px 6px 0;
+}
+
+pre {
+  margin: 12px 0 18px;
+  padding: 13px 15px;
+  background: #f7f3ed;
+  color: #334155;
+  border: 1px solid #e7ded2;
+  border-radius: 8px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  overflow-x: auto;
+}
+
+/* R console output blocks: clear, but softer than a dark terminal. */
+pre:not([class]) {
+  background: #eef4f8;
+  color: #263747;
+  border-color: #d6e3ec;
+}
+
+pre:not([class]) code {
+  color: #263747;
+}
+
+pre code {
+  color: inherit;
+  background: transparent;
+  white-space: pre;
+}
+
+/* Pandoc/rmarkdown syntax highlighting, tuned for a low-contrast light theme. */
+pre.sourceCode,
+pre.r,
+pre.bash,
+pre.json {
+  background: #f8f5ef;
+  color: #334155;
+  border-color: #e7ded2;
+}
+
+code.sourceCode,
+pre.sourceCode code {
+  color: #334155;
+}
+
+.sourceCode .kw,
+.sourceCode .cf {
+  color: #5c6f9c;
+  font-weight: 650;
+}
+
+.sourceCode .st,
+.sourceCode .ch {
+  color: #8a5a22;
+}
+
+.sourceCode .dv,
+.sourceCode .fl,
+.sourceCode .bn {
+  color: #3f7f73;
+}
+
+.sourceCode .co {
+  color: #6b7280;
+  font-style: italic;
+}
+
+.sourceCode .fu {
+  color: #2f6f8f;
+}
+
+.sourceCode .ot,
+.sourceCode .dt {
+  color: #7a5c9e;
+}
+
+.sourceCode .op {
+  color: #52616f;
+}
+
+code {
+  color: #7a4b16;
+  background: #fff6e8;
+  border-radius: 4px;
+  padding: 1px 4px;
+  font-size: 90%;
+}
+
+table {
+  width: 100%;
+  margin: 14px 0 22px;
+  border-collapse: separate;
+  border-spacing: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+  font-size: 13.5px;
+}
+
+thead th {
+  color: #102a43;
+  background: #eef5fb;
+  border-bottom: 1px solid var(--line);
+  font-weight: 650;
+}
+
+th, td {
+  padding: 8px 10px !important;
+  vertical-align: top !important;
+  border-top: 1px solid #edf2f7 !important;
+}
+
+tbody tr:nth-child(even) {
+  background: #fbfdff;
+}
+
+img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 18px auto 24px;
+  border-radius: 8px;
+}
+
+#TOC {
+  top: 22px;
+  padding: 14px 12px;
+  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.08);
+  font-size: 13px;
+}
+
+#TOC .tocify-header {
+  text-indent: 0;
+  font-weight: 600;
+}
+
+#TOC .tocify-subheader {
+  text-indent: 10px;
+  font-size: 12px;
+}
+
+#TOC a {
+  color: #334e68;
+  text-decoration: none;
+}
+
+#TOC .active > a,
+#TOC .tocify-focus > a {
+  color: var(--accent-dark);
+  background: var(--accent-soft);
+  border-radius: 6px;
+}
+
+.section.level1 > p:first-of-type {
+  color: #334e68;
+}
+
+.hero-note {
+  margin: 18px 0 22px;
+  padding: 15px 18px;
+  color: #17324d;
+  background: linear-gradient(135deg, #e7f3fb 0%, #fff7ed 100%);
+  border: 1px solid #d6e9f7;
+  border-radius: 10px;
+}
+
+.summary-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin: 18px 0 26px;
+}
+
+.summary-card {
+  padding: 14px 15px;
+  background: #fbfdff;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.summary-card .label {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.summary-card .value {
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 650;
+}
+
+.caption {
+  color: var(--muted);
+  font-size: 13px;
+  text-align: center;
+}
+
+hr {
+  border-top: 1px solid var(--line);
+}
+
+@media (max-width: 980px) {
+  .main-container {
+    margin: 0;
+    padding: 24px 20px 36px;
+    border-radius: 0;
+  }
+
+  .title {
+    font-size: 25px;
+  }
+
+  h1 {
+    font-size: 21px;
+  }
+
+  .summary-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 560px) {
+  .summary-grid {
+    grid-template-columns: 1fr;
+  }
+}

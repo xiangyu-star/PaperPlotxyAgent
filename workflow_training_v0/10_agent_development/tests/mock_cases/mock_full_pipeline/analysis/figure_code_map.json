@@ -1,0 +1,12 @@
+{
+  "repository": "https://github.com/mock/mock-figure",
+  "commit": "abc1234",
+  "script_path": "source/author_code/fig1_plot.R",
+  "function": "plot_figure1",
+  "mapping_level": "B",
+  "confidence": 0.6,
+  "input_references": [
+    {"path": "raw_counts.tsv", "role": "figure_ready", "format": "tsv",
+     "required_columns": ["X", "Y"]}
+  ]
+}

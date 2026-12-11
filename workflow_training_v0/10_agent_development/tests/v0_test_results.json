@@ -1,0 +1,262 @@
+{
+  "total": 51,
+  "passed": 51,
+  "failed": 0,
+  "results": [
+    {
+      "name": "identify[mock_initialized]=initialized",
+      "pass": true,
+      "detail": "got=initialized"
+    },
+    {
+      "name": "identify[mock_at_gate]=pending_human_baseline_review",
+      "pass": true,
+      "detail": "got=pending_human_baseline_review"
+    },
+    {
+      "name": "identify[mock_paused]=pending_human_baseline_review",
+      "pass": true,
+      "detail": "got=pending_human_baseline_review"
+    },
+    {
+      "name": "identify[mock_blocked]=blocked",
+      "pass": true,
+      "detail": "got=blocked"
+    },
+    {
+      "name": "identify[mock_failed]=failed",
+      "pass": true,
+      "detail": "got=failed"
+    },
+    {
+      "name": "identify[mock_release_ready]=release_ready",
+      "pass": true,
+      "detail": "got=release_ready"
+    },
+    {
+      "name": "next[initialized].kind=auto",
+      "pass": true,
+      "detail": "{\"kind\": \"auto\", \"phase\": \"initialized\", \"to\": \"intake_complete\"}"
+    },
+    {
+      "name": "next[initialized].to=intake_complete",
+      "pass": true,
+      "detail": "{\"kind\": \"auto\", \"phase\": \"initialized\", \"to\": \"intake_complete\"}"
+    },
+    {
+      "name": "next[release_ready].to=completed",
+      "pass": true,
+      "detail": "{\"kind\": \"auto\", \"phase\": \"release_ready\", \"to\": \"completed\"}"
+    },
+    {
+      "name": "gate[G2].kind=human_gate",
+      "pass": true,
+      "detail": "{\"kind\": \"human_gate\", \"phase\": \"pending_human_baseline_review\", \"gate\": \"G2\", \"options\": [\"visual_approved\", \"rendering_refinement\"], \"note\": \"agent must stop and wait for user feedback; must not auto-advance\"}"
+    },
+    {
+      "name": "gate[G2].gate=G2",
+      "pass": true,
+      "detail": "{\"kind\": \"human_gate\", \"phase\": \"pending_human_baseline_review\", \"gate\": \"G2\", \"options\": [\"visual_approved\", \"rendering_refinement\"], \"note\": \"agent must stop and wait for user feedback; must not auto-advance\"}"
+    },
+    {
+      "name": "gate[G2].options",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "gate[G2].not_auto",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "gate[G2].human_transition_rejected_without_confirm",
+      "pass": true,
+      "detail": "require_transition raised"
+    },
+    {
+      "name": "gate[G2].human_transition_ok_with_confirm",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "paused.kind=paused",
+      "pass": true,
+      "detail": "{\"kind\": \"paused\", \"phase\": \"pending_human_baseline_review\", \"resume_gate\": \"pending_human_baseline_review\", \"note\": \"paused is a state; resume is an action that returns to resume_gate\"}"
+    },
+    {
+      "name": "paused.resume_gate",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "paused.not_failed",
+      "pass": true,
+      "detail": "paused != failed"
+    },
+    {
+      "name": "paused.is_paused",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "resume.returns_resume_gate",
+      "pass": true,
+      "detail": "got=pending_human_baseline_review"
+    },
+    {
+      "name": "resume.not_initialized",
+      "pass": true,
+      "detail": "resume must not restart to initialized"
+    },
+    {
+      "name": "resume.paused_cleared",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "auto:initialized->intake_complete",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "human:G2->visual_approved",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "illegal:visual_approved->initialized",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "illegal:completed->release_ready",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "require:auto_ok",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "require:human_needs_confirm",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "evidence.attached",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "event.recorded",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "event.has_evidence",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "skill[case-bootstrap].exists",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "skill[case-bootstrap].input_schema",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "skill[case-bootstrap].output_schema",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "skill[case-bootstrap].allowed_transitions",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "skill[case-bootstrap].failure_states",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "skill[case-bootstrap].required_evidence",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "skill[figure-code-mapping].exists",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "skill[figure-code-mapping].input_schema",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "skill[figure-code-mapping].output_schema",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "skill[figure-code-mapping].allowed_transitions",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "skill[figure-code-mapping].failure_states",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "skill[figure-code-mapping].required_evidence",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "skill[human-visual-review-handoff].exists",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "skill[human-visual-review-handoff].input_schema",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "skill[human-visual-review-handoff].output_schema",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "skill[human-visual-review-handoff].allowed_transitions",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "skill[human-visual-review-handoff].failure_states",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "skill[human-visual-review-handoff].required_evidence",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "summary.paused",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "summary.gate_G2",
+      "pass": true,
+      "detail": ""
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "name": "environment_snapshot",
+  "python_version": "3.13",
+  "executable": "mock",
+  "platform": "win32",
+  "packages": {},
+  "env_dir": "execution_environment"
+}

@@ -1,0 +1,23 @@
+{
+  "job_id": "mock_legacy_case001",
+  "created_at": "2026-07-24T16:40:12+00:00",
+  "updated_at": "2026-07-25T17:30:00+00:00",
+  "config": {
+    "case_id": "case_001",
+    "paper_url": "https://www.nature.com/articles/s41586-025-08633-8",
+    "figure_id": "Figure 1e",
+    "target_panel": "e"
+  },
+  "status": "pending_human_complete_figure_review",
+  "current_node": "",
+  "completed_nodes": ["config_update", "panel_extraction", "repo_download", "repo_scan",
+                      "code_mapping", "full_baseline_render_completed_ragg_150dpi",
+                      "golden_package_reconstruction_completed"],
+  "failed_nodes": [],
+  "blocked_nodes": [],
+  "pending_human_reviews": ["complete_figure_visual_review"],
+  "resume_from_node": "human_complete_figure_review",
+  "visual_approved": false,
+  "package_structure_verified": true,
+  "full_150dpi_package_render_successful": true
+}

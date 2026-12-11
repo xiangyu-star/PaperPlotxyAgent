@@ -1,0 +1,1 @@
+{"seq": 1, "ts": "2026-08-04T10:00:00+08:00", "event": "phase_changed", "phase": "baseline_rendered", "data": {"from": "baseline_running", "to": "baseline_rendered"}, "evidence_path": "baseline/baseline_render.json", "updated_by": "agent"}

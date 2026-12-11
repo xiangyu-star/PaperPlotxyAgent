@@ -1,0 +1,18 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "JobConfig",
+  "type": "object",
+  "properties": {
+    "paper_title": { "type": "string" },
+    "doi": { "type": "string" },
+    "journal": { "type": "string" },
+    "year": { "type": ["integer", "null"] },
+    "figure_id": { "type": "string" },
+    "reference_figure": { "type": "string" },
+    "caption_file": { "type": "string" },
+    "methods_file": { "type": "string" },
+    "repository_url": { "type": "string" },
+    "data_path": { "type": "string" }
+  },
+  "required": ["figure_id"]
+}

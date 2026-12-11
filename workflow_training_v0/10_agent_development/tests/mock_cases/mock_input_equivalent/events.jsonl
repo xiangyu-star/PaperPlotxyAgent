@@ -1,0 +1,1 @@
+{"seq": 1, "ts": "2026-08-02T00:00:00+08:00", "event": "case_created", "phase": "input_resolution_in_progress", "data": {"case_name": "mock"}, "evidence_path": null, "updated_by": "agent"}

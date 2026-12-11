@@ -1,0 +1,247 @@
+{
+  "total": 48,
+  "passed": 48,
+  "failed": 0,
+  "results": [
+    {
+      "name": "full.kinds",
+      "pass": true,
+      "detail": "[\"skill_ok\", \"human_gate\"]"
+    },
+    {
+      "name": "full.gate",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "full.phase",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "full.render_json",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "full.rendered_png",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "full.evidence_index",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "full.review_pack",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "full.status_rendered",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "direct.ok",
+      "pass": true,
+      "detail": "{\"status\": \"rendered\", \"command\": \"D:\\\\develop\\\\python\\\\python.exe -c print('mock baseline rendered')\", \"exit_code\": 0, \"timed_out\": false, \"runtime_seconds\": 0.084, \"finished\": \"2026-08-08T20:58:06+0800\", \"root_cause\": \"\", \"figure_outputs\": {\"output_paths\": [\"baseline/baseline_rendered.png\"], \"preview_path\": \"baseline/baseline_rendered.png\", \"hash\": {\"baseline_rendered.png\": {\"sha256\": \"bf780d1105e7cbb81732af82d45fa3c8a359a130cb5cc6083abdf296e1445e2a\", \"size_bytes\": 70}}}}"
+    },
+    {
+      "name": "direct.target",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "direct.evidence_paths",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "direct.render_json",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "direct.rendered_png",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "direct.render_hash",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "direct.stdout_log",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "direct.run_json",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "direct.env_snapshot",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "direct.evidence_index",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "direct.render_status",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "direct.render_exit0",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "direct.render_fig_outputs",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "direct.stdout",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "direct.env_snapshot",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "direct.evidence_list",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "direct.evidence_recorded",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "prebaseline.status",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "prebaseline.evidence",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "prebaseline.phase_unchanged",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "route.kinds",
+      "pass": true,
+      "detail": "[\"state_only\", \"state_only\", \"state_only\", \"state_only\", \"skill_ok\", \"human_gate\"]"
+    },
+    {
+      "name": "route.gate",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "route.phase",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "route.baseline_rendered",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "route.review_pack",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "miss.status",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "miss.reason",
+      "pass": true,
+      "detail": "missing required evidence"
+    },
+    {
+      "name": "miss.evidence",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "fail.kind",
+      "pass": true,
+      "detail": "{\"kind\": \"skill_failed\", \"skill\": \"author-baseline-runner\", \"to\": \"baseline_failed\", \"reason\": \"exit_code=2\"}"
+    },
+    {
+      "name": "fail.to",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "fail.phase",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "fail.render_status",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "fail.exit_code",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "fail.root_cause",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "fail.no_output",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "dfail.status",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "dfail.target",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "dfail.reason",
+      "pass": true,
+      "detail": "exit_code=1"
+    },
+    {
+      "name": "phase.status",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "phase.evidence",
+      "pass": true,
+      "detail": ""
+    }
+  ]
+}

@@ -1,0 +1,6 @@
+{
+  "applicability": "NOT_APPLICABLE",
+  "mode": "NO_RMD",
+  "note": "Python-only package or no Rmd present; rmd-html-normalization not applicable. No fake Rmd generated. No failure reported.",
+  "recorded_at": "2026-08-06T22:20:28+0800"
+}

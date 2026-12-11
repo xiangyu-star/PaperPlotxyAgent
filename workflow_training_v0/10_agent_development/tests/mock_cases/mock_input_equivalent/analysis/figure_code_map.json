@@ -1,0 +1,25 @@
+{
+  "repository": "https://github.com/mock/mock-figure",
+  "commit": "abc1234",
+  "script_path": "source/author_code/fig1_plot.R",
+  "function": "plot_figure1",
+  "mapping_level": "A-",
+  "confidence": 0.8,
+  "input_references": [
+    {
+      "path": "matrix.tsv",
+      "role": "figure_ready",
+      "format": "tsv",
+      "required_columns": [
+        "X",
+        "Y",
+        "cell_type"
+      ]
+    }
+  ],
+  "equivalent_source": {
+    "path": "raw_data/quadrant.tsv",
+    "conversion": "recovery/convert.py",
+    "produces": "matrix.tsv"
+  }
+}

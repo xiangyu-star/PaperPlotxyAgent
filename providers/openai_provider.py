@@ -1,0 +1,445 @@
+import json
+import os
+import re
+from pathlib import Path
+
+import requests
+from dotenv import load_dotenv
+
+from .kimi_vision import FIGURE_ANALYSIS_SYSTEM_PROMPT
+from .llm_provider import LLMProvider, ConfigurationError, APIError
+
+
+class OpenAIProvider(LLMProvider):
+    """OpenAI / GPT provider supporting both text chat and vision figure analysis.
+
+    Supports official OpenAI endpoints as well as any OpenAI-compatible proxy
+    via OPENAI_BASE_URL. Respects system proxy settings unless OPENAI_DISABLE_PROXY=1.
+    """
+
+    def __init__(
+        self,
+        api_key: str | None = None,
+        model: str | None = None,
+        base_url: str | None = None,
+        reasoning_effort: str | None = None,
+    ):
+        load_dotenv()
+        self.api_key = (api_key or os.environ.get("OPENAI_API_KEY", "")).strip()
+        if not self.api_key:
+            raise ConfigurationError(
+                "OPENAI_API_KEY not set. Provide api_key or set OPENAI_API_KEY environment variable."
+            )
+        self.model = (model or os.environ.get("OPENAI_MODEL", "gpt-6.2-sol")).strip()
+        self.reasoning_effort = (
+            reasoning_effort
+            if reasoning_effort is not None
+            else os.environ.get("OPENAI_REASONING_EFFORT", "high")
+        ).strip()
+        self.base_url = (
+            base_url or os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1")
+        ).strip().rstrip("/")
+        self.disable_proxy = os.environ.get("OPENAI_DISABLE_PROXY", "").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+        )
+
+    def _uses_max_completion_tokens(self) -> bool:
+        m = self.model.lower()
+        return m.startswith(("o1", "o3", "o4", "gpt-5", "gpt-6"))
+
+    def _supports_reasoning_effort(self) -> bool:
+        m = self.model.lower()
+        return m.startswith(("o1", "o3", "o4", "gpt-5", "gpt-6"))
+
+    def _should_use_responses_api(self, has_tools: bool) -> bool:
+        m = self.model.lower()
+        return (
+            has_tools
+            and self._supports_reasoning_effort()
+            and bool(self.reasoning_effort)
+            and self.reasoning_effort.lower() != "none"
+            and m.startswith(("gpt-5", "gpt-6"))
+        )
+
+    def _chat_with_tools_responses(
+        self,
+        messages: list[dict],
+        tools: list[dict] | None,
+        tool_choice: str | dict,
+        max_tokens: int,
+        timeout: int,
+    ) -> dict:
+        """Use OpenAI /v1/responses so gpt-6.2-sol supports reasoning_effort=high + function tools."""
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+        }
+        instructions_parts: list[str] = []
+        input_items: list[dict] = []
+
+        for msg in messages:
+            role = msg.get("role")
+            if role == "system":
+                if msg.get("content"):
+                    instructions_parts.append(str(msg["content"]))
+            elif role == "user":
+                input_items.append({"role": "user", "content": msg.get("content", "")})
+            elif role == "assistant":
+                raw_items = msg.get("_responses_output")
+                if raw_items:
+                    input_items.extend(raw_items)
+                else:
+                    if msg.get("content"):
+                        input_items.append({"role": "assistant", "content": msg["content"]})
+                    for tc in msg.get("tool_calls") or []:
+                        input_items.append(
+                            {
+                                "type": "function_call",
+                                "call_id": tc["id"],
+                                "name": tc["function"]["name"],
+                                "arguments": tc["function"].get("arguments") or "{}",
+                            }
+                        )
+            elif role == "tool":
+                input_items.append(
+                    {
+                        "type": "function_call_output",
+                        "call_id": msg["tool_call_id"],
+                        "output": str(msg.get("content", "")),
+                    }
+                )
+
+        resp_tools = []
+        for t in tools or []:
+            if t.get("type") == "function" and "function" in t:
+                fn = t["function"]
+                resp_tools.append(
+                    {
+                        "type": "function",
+                        "name": fn["name"],
+                        "description": fn.get("description", ""),
+                        "parameters": fn.get("parameters", {"type": "object", "properties": {}}),
+                    }
+                )
+            else:
+                resp_tools.append(t)
+
+        payload: dict = {
+            "model": self.model,
+            "input": input_items,
+            "max_output_tokens": max_tokens,
+            "reasoning": {"effort": self.reasoning_effort},
+        }
+        if instructions_parts:
+            payload["instructions"] = "\n\n".join(instructions_parts)
+        if resp_tools:
+            payload["tools"] = resp_tools
+            payload["tool_choice"] = tool_choice
+
+        base = self.base_url
+        if base.endswith("/chat/completions"):
+            endpoint = base[: -len("/chat/completions")] + "/responses"
+        elif base.endswith("/responses"):
+            endpoint = base
+        else:
+            endpoint = f"{base}/responses"
+
+        req_kwargs: dict = {
+            "headers": headers,
+            "json": payload,
+            "timeout": timeout,
+        }
+        if self.disable_proxy:
+            req_kwargs["proxies"] = {"http": "", "https": ""}
+
+        try:
+            resp = requests.post(endpoint, **req_kwargs)
+            resp.raise_for_status()
+            data = resp.json()
+        except requests.exceptions.Timeout:
+            raise APIError("OpenAI Responses API request timed out")
+        except requests.exceptions.HTTPError as e:
+            status = e.response.status_code if e.response is not None else "unknown"
+            body = e.response.text[:600] if e.response is not None else ""
+            raise APIError(f"OpenAI Responses API HTTP error {status}: {body}")
+        except requests.exceptions.RequestException as e:
+            raise APIError(f"OpenAI Responses API request failed: {e}")
+
+        output_items = data.get("output") or []
+        text_parts: list[str] = []
+        tool_calls: list[dict] = []
+
+        for item in output_items:
+            itype = item.get("type")
+            if itype == "function_call":
+                tool_calls.append(
+                    {
+                        "id": item.get("call_id") or item.get("id"),
+                        "type": "function",
+                        "function": {
+                            "name": item.get("name", ""),
+                            "arguments": item.get("arguments") or "{}",
+                        },
+                    }
+                )
+            elif itype == "message":
+                for part in item.get("content") or []:
+                    if part.get("type") in ("output_text", "text") and part.get("text"):
+                        text_parts.append(part["text"])
+
+        result_msg: dict = {
+            "role": "assistant",
+            "content": "\n".join(text_parts).strip(),
+            "_responses_output": output_items,
+        }
+        if tool_calls:
+            result_msg["tool_calls"] = tool_calls
+        return result_msg
+
+    def _resize_image_if_large(self, path: Path, max_pixels: int = 1600) -> Path:
+        try:
+            from PIL import Image
+
+            img = Image.open(path)
+            w, h = img.size
+            if max(w, h) > max_pixels:
+                ratio = max_pixels / max(w, h)
+                new_size = (int(w * ratio), int(h * ratio))
+                resample = getattr(Image, "Resampling", Image).LANCZOS
+                img = img.resize(new_size, resample)
+                cache_dir = path.parent / ".cache"
+                cache_dir.mkdir(parents=True, exist_ok=True)
+                resized = cache_dir / f"{path.stem}_resized{path.suffix}"
+                img.save(resized, optimize=True, quality=90)
+                return resized
+        except Exception:
+            pass
+        return path
+
+    def _parse_json_response(self, text: str) -> dict:
+        cleaned = text.strip()
+        fence = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", cleaned, re.DOTALL)
+        if fence:
+            cleaned = fence.group(1)
+        return json.loads(cleaned)
+
+    def analyze_figure(
+        self,
+        image_path: str | Path,
+        caption_path: str | Path | None = None,
+        methods_path: str | Path | None = None,
+        output_path: str | Path | None = None,
+        extra_images: list[str | Path] | None = None,
+    ) -> dict:
+        from tools.image_utils import encode_image_base64, get_image_mime_type
+
+        def _make_image_part(path: str | Path) -> dict:
+            p = Path(path).resolve()
+            p = self._resize_image_if_large(p)
+            b64 = encode_image_base64(p)
+            mime = get_image_mime_type(p)
+            return {
+                "type": "image_url",
+                "image_url": {"url": f"data:{mime};base64,{b64}", "detail": "high"},
+            }
+
+        image_path = Path(image_path).resolve()
+        if not image_path.exists():
+            raise FileNotFoundError(f"Image not found: {image_path}")
+
+        caption_text = ""
+        if caption_path and Path(caption_path).exists():
+            caption_text = Path(caption_path).read_text(encoding="utf-8")
+
+        methods_text = ""
+        if methods_path and Path(methods_path).exists():
+            methods_text = Path(methods_path).read_text(encoding="utf-8")
+
+        user_content: list[dict] = [_make_image_part(image_path)]
+        if extra_images:
+            for img in extra_images:
+                if Path(img).exists():
+                    user_content.append(_make_image_part(img))
+
+        user_content.append(
+            {
+                "type": "text",
+                "text": (
+                    "Analyze the panel shown in the cropped image (the last image if multiple were provided) "
+                    "in the context of the full figure. Return a structured JSON analysis following the schema."
+                ),
+            }
+        )
+        if caption_text:
+            user_content.append({"type": "text", "text": f"Figure caption:\n{caption_text}"})
+        if methods_text:
+            user_content.append({"type": "text", "text": f"Methods section:\n{methods_text}"})
+
+        messages = [
+            {"role": "system", "content": FIGURE_ANALYSIS_SYSTEM_PROMPT},
+            {"role": "user", "content": user_content},
+        ]
+        response_text = self._call_api(messages, max_tokens=4096)
+
+        try:
+            result = self._parse_json_response(response_text)
+        except json.JSONDecodeError:
+            result = {
+                "figure_id": "",
+                "overall_purpose": "",
+                "panel_count": 1,
+                "panels": [],
+                "raw_response": response_text,
+                "parse_error": True,
+            }
+
+        if output_path:
+            out = Path(output_path)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            with open(out, "w", encoding="utf-8") as f:
+                json.dump(result, f, indent=2, ensure_ascii=False)
+
+        return result
+
+    def chat(self, messages: list[dict], **kwargs) -> str:
+        return self._call_api(messages, **kwargs)
+
+    def chat_with_tools(
+        self,
+        messages: list[dict],
+        tools: list[dict] | None = None,
+        tool_choice: str | dict = "auto",
+        temperature: float = 0.1,
+        max_tokens: int = 8192,
+        timeout: int = 180,
+    ) -> dict:
+        """Call OpenAI Chat Completions (or Responses API for reasoning models + tools).
+
+        Returns the assistant message dict, e.g.:
+        {"role": "assistant", "content": "...", "tool_calls": [...]}
+        """
+        if self._should_use_responses_api(has_tools=bool(tools)):
+            return self._chat_with_tools_responses(
+                messages=messages,
+                tools=tools,
+                tool_choice=tool_choice,
+                max_tokens=max_tokens,
+                timeout=timeout,
+            )
+
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+        }
+        payload: dict = {
+            "model": self.model,
+            "messages": messages,
+        }
+        if tools:
+            payload["tools"] = tools
+            payload["tool_choice"] = tool_choice
+        if self._uses_max_completion_tokens():
+            payload["max_completion_tokens"] = max_tokens
+            if self._supports_reasoning_effort() and self.reasoning_effort:
+                payload["reasoning_effort"] = self.reasoning_effort
+        else:
+            payload["max_tokens"] = max_tokens
+            payload["temperature"] = temperature
+
+        endpoint = (
+            self.base_url
+            if self.base_url.endswith("/chat/completions")
+            else f"{self.base_url}/chat/completions"
+        )
+        req_kwargs: dict = {
+            "headers": headers,
+            "json": payload,
+            "timeout": timeout,
+        }
+        if self.disable_proxy:
+            req_kwargs["proxies"] = {"http": "", "https": ""}
+
+        try:
+            resp = requests.post(endpoint, **req_kwargs)
+            resp.raise_for_status()
+            data = resp.json()
+            choices = data.get("choices", [])
+            if not choices:
+                raise APIError("No choices in OpenAI API response")
+            return choices[0]["message"]
+        except requests.exceptions.Timeout:
+            raise APIError("OpenAI API request timed out")
+        except requests.exceptions.HTTPError as e:
+            status = e.response.status_code if e.response is not None else "unknown"
+            body = e.response.text[:500] if e.response is not None else ""
+            raise APIError(f"OpenAI API HTTP error {status}: {body}")
+        except requests.exceptions.RequestException as e:
+            raise APIError(f"OpenAI API request failed: {e}")
+
+    def _call_api(
+        self,
+        messages: list[dict],
+        temperature: float = 0.1,
+        max_tokens: int = 8192,
+        timeout: int = 180,
+    ) -> str:
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+        }
+        payload: dict = {
+            "model": self.model,
+            "messages": messages,
+        }
+        if self._uses_max_completion_tokens():
+            payload["max_completion_tokens"] = max_tokens
+            if self._supports_reasoning_effort() and self.reasoning_effort:
+                payload["reasoning_effort"] = self.reasoning_effort
+        else:
+            payload["max_tokens"] = max_tokens
+            payload["temperature"] = temperature
+
+        endpoint = (
+            self.base_url
+            if self.base_url.endswith("/chat/completions")
+            else f"{self.base_url}/chat/completions"
+        )
+        req_kwargs: dict = {
+            "headers": headers,
+            "json": payload,
+            "timeout": timeout,
+        }
+        if self.disable_proxy:
+            req_kwargs["proxies"] = {"http": "", "https": ""}
+
+        try:
+            resp = requests.post(endpoint, **req_kwargs)
+            resp.raise_for_status()
+            data = resp.json()
+            choices = data.get("choices", [])
+            if not choices:
+                raise APIError("No choices in OpenAI API response")
+            content = choices[0]["message"].get("content", "")
+            if isinstance(content, list):
+                content = "".join(
+                    part.get("text", "") for part in content if isinstance(part, dict)
+                )
+            return content
+        except requests.exceptions.Timeout:
+            raise APIError("OpenAI API request timed out")
+        except requests.exceptions.HTTPError as e:
+            status = e.response.status_code if e.response is not None else "unknown"
+            body = e.response.text[:500] if e.response is not None else ""
+            if status == 401:
+                raise APIError(f"OpenAI API authentication failed (401): {body}")
+            if status == 403:
+                raise APIError(f"OpenAI API permission denied (403): {body}")
+            if status == 429:
+                raise APIError(f"OpenAI API rate limited or quota exhausted (429): {body}")
+            if isinstance(status, int) and status >= 500:
+                raise APIError(f"OpenAI API server error ({status}): {body}")
+            raise APIError(f"OpenAI API HTTP error {status}: {body}")
+        except requests.exceptions.RequestException as e:
+            raise APIError(f"OpenAI API request failed: {e}")

@@ -1,0 +1,106 @@
+# PaperPlotxyAgent
+
+面向顶刊科研图表复现的大模型工具调用智能体（ReAct Tool-Calling Agent）。输入论文标题或 DOI 与目标图号（如 `Figure 7A`），智能体自动完成文献元数据解析、全文/图注与代码数据线索提取、GitHub 官方仓库检索与克隆扫描、复现工程脚手架生成及静态规范审计，并输出标准化接口契约（`backend_contract.json`）衔接 [PlotXY](https://plot.xylab.cpu.edu.cn/) 交互式网页工具开发。
+
+## 核心特点
+
+- **动态工具调用（ReAct + OpenAI Responses / Chat Completions API）**：默认接入 OpenAI `gpt-6.2-sol`（`reasoning_effort=high`，自动路由 `/v1/responses` 以支持高强度推理与 Function Calling），同时兼容 DeepSeek / Kimi Vision。
+- **单轮执行与多轮对话双模式**：支持命令行单次执行（`react-run`）与终端多轮有状态交互对话（`react-chat`）。
+- **领域 Skill 规范驱动**：集成 [`paper-figure-reproduction-backend`](https://github.com/xiangyu-star/paper-figure-reproduction-backend) Skill，要求源码与数据来源可追溯，遇到缺数据或付费墙时如实报告状态而非编造结果。
+- **状态机与回归测试**：内置编排与状态引擎测试套件（`test_orchestrator.py` 49 项 + `test_state_engine.py` 51 项）。
+
+## 内置工具列表（`agent/react_tool_agent.py`）
+
+| 工具名 | 功能说明 |
+| :--- | :--- |
+| `resolve_paper_metadata` | 通过 Europe PMC / Crossref 解析论文标题或 DOI，获取期刊、年份、DOI、PMID、PMCID |
+| `extract_paper_sources` | 抽取 Europe PMC 开放全文 XML（或网页回退）中的目标图注、代码链接、GEO/GSA 数据号 |
+| `search_github_repos` | 检索 GitHub 公开仓库以核验作者官方代码仓 |
+| `clone_github_repo` | 浅克隆（`--depth 1`）已核验仓库至 `jobs/<job_id>/repo/` |
+| `scan_local_repo` | 扫描本地仓库脚本、图号关键词匹配与绘图导出函数 |
+| `read_local_file` | 受限于项目工作区内的安全代码/文档片段读取 |
+| `get_skill_guidance` | 按阶段读取 `paper-figure-reproduction-backend` Skill 规则与参考规范 |
+| `scaffold_backend_case` | 调用 Skill `scripts/new_case.py` 生成标准复现工程骨架与 `backend_contract.json` |
+| `audit_backend_package` | 调用 Skill `scripts/audit_package.py` 执行静态合规与防泄漏检查 |
+| `list_jobs` | 查看 `jobs/` 下已有任务状态 |
+
+## 目录结构
+
+```text
+PaperPlotxyAgent/
+├── main.py                      # CLI 统一入口（react-chat / react-run / provider-check / skill-*）
+├── agent/
+│   └── react_tool_agent.py      # ToolRegistry 与 ReActToolAgent（单轮 + 多轮对话）
+├── providers/
+│   ├── openai_provider.py       # OpenAI /v1/responses & /v1/chat/completions（文本 + 视觉 + 工具调用）
+│   ├── deepseek_provider.py     # DeepSeek 文本接口
+│   └── kimi_vision.py           # Kimi 视觉分析接口
+├── tools/
+│   ├── literature_resolver.py   # Europe PMC / Crossref / GitHub 文献与代码发现
+│   ├── repo_manager.py          # Git 仓库克隆管理
+│   ├── repo_scanner.py          # 仓库脚本与图号扫描
+│   ├── r_runner.py              # Rscript 执行封装
+│   └── package_validator.py     # 输出包校验
+├── skills_runtime/
+│   └── backend_skill_bridge.py  # Skill 规则加载与脚手架/审计脚本桥接
+├── workflows/
+│   └── single_figure_pipeline.py
+├── .agents/skills/paper-figure-reproduction-backend/
+└── workflow_training_v0/10_agent_development/   # 状态机引擎、编排器与 100 项单元测试
+```
+
+## 快速开始
+
+### 1. 安装依赖与配置环境变量
+
+```bash
+pip install -r requirements.txt
+cp .env.example .env
+```
+
+在 `.env` 中填入你的 `OPENAI_API_KEY`（切勿提交 `.env` 到 Git）：
+
+```env
+DEFAULT_LLM_PROVIDER=openai
+OPENAI_API_KEY=your_api_key_here
+OPENAI_BASE_URL=https://api.openai.com/v1
+OPENAI_MODEL=gpt-6.2-sol
+OPENAI_REASONING_EFFORT=high
+```
+
+### 2. 检查模型连通性
+
+```bash
+python main.py provider-check --provider openai
+```
+
+### 3. 启动多轮交互对话（推荐）
+
+```bash
+python main.py react-chat
+```
+
+出现 `你>` 后直接输入自然语言指令，例如：
+
+```text
+请解析论文 <Paper Title 或 DOI> 的 Figure 7A：查找官方代码仓库与数据来源，克隆到本地并定位绘图脚本。
+```
+
+### 4. 单次命令模式
+
+```bash
+python main.py react-run "请列出当前 jobs 目录下的任务，并总结 visual_release 阶段的交付检查项"
+```
+
+### 5. 运行编排与状态引擎单元测试
+
+```bash
+python workflow_training_v0/10_agent_development/tests/test_orchestrator.py
+python workflow_training_v0/10_agent_development/tests/test_state_engine.py
+```
+
+## 持续迭代计划
+
+- 补齐步数上限自动总结、通用 `fetch_url`（修复部分学术 JSON API 的 `Accept` 兼容问题）及本地合法 PDF 解析工具；
+- 接入工作区受限的代码写入与 R/Python 运行自修循环；
+- 集成自动化视觉并排对照与结构化验收报告生成。

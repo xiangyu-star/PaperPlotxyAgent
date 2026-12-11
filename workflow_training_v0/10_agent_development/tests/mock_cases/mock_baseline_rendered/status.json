@@ -1,0 +1,61 @@
+{
+  "case_identity": {
+    "case_name": "mock_baseline_rendered",
+    "job_id": "job_mock_baseline_0001",
+    "package_name": "mock_package_1.0.0"
+  },
+  "paper": {
+    "url": "https://github.com/mock/mock-figure"
+  },
+  "figure": {
+    "figure_id": "Fig1",
+    "panel": "e",
+    "figure_path": "original_figure.png"
+  },
+  "original_figure": {
+    "path": "original_figure.png"
+  },
+  "current": {
+    "workflow_phase": "baseline_rendered",
+    "stage_hint": ""
+  },
+  "code_mapping": {},
+  "input": {
+    "input_classification": "DIRECT_AUTHOR_INPUT",
+    "identified_status": true,
+    "obtained_status": true,
+    "verified_status": true,
+    "required_input_verified": true
+  },
+  "download": {},
+  "environment": {},
+  "execution": {},
+  "baseline": {
+    "output_path": "baseline_preview.png",
+    "preview_path": "baseline_preview.png",
+    "metadata": {
+      "case_name": "mock_baseline_rendered",
+      "figure_id": "Fig1e",
+      "baseline": {"renderer": "mock", "dpi": 150}
+    },
+    "parameters": {
+      "seed": 2025,
+      "device": "ragg::agg_png"
+    },
+    "evidence": ["baseline_preview.png", "analysis/figure_code_map.json"],
+    "review_id": "review_v001"
+  },
+  "human_review": {},
+  "package": {},
+  "release": {},
+  "lifecycle": {
+    "paused": false,
+    "resume_gate": "",
+    "blocked": false,
+    "abandoned": false,
+    "failed_root_cause": "",
+    "completed": false
+  },
+  "blockers": {},
+  "evidence": {}
+}

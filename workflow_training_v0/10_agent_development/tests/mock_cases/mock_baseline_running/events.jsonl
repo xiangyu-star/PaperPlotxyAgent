@@ -1,0 +1,1 @@
+{"seq": 1, "ts": "2026-08-04T11:00:00+08:00", "event": "phase_changed", "phase": "baseline_running", "data": {"from": "workload_preflight_complete", "to": "baseline_running"}, "evidence_path": "", "updated_by": "agent"}

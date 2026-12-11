@@ -1,0 +1,252 @@
+{
+  "total": 49,
+  "passed": 49,
+  "failed": 0,
+  "results": [
+    {
+      "name": "loop.steps",
+      "pass": true,
+      "detail": "[\"state_only\", \"state_only\", \"skill_ok\", \"state_only\", \"skill_ok\", \"state_only\", \"input_blocked\"]"
+    },
+    {
+      "name": "loop.initialized->intake",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "loop.intake->mapping",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "loop.skill_ok",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "loop.continues_to_input",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "loop.stop_honest",
+      "pass": true,
+      "detail": "[\"state_only\", \"state_only\", \"skill_ok\", \"state_only\", \"skill_ok\", \"state_only\", \"input_blocked\"]"
+    },
+    {
+      "name": "state.phase",
+      "pass": true,
+      "detail": "got=input_blocked"
+    },
+    {
+      "name": "mapping.repository",
+      "pass": true,
+      "detail": "{\"repo_url\": \"https://github.com/mock/mock-figure\", \"commit\": \"abc1234\", \"repository\": \"https://github.com/mock/mock-figure\", \"script_path\": \"source\\\\author_code\\\\fig1_plot.R\", \"function\": \"plot_figure1\", \"mapping_level\": \"B\", \"evidence_paths\": [\"source\\\\author_code\\\\fig1_plot.R\"], \"confidence\": 0.6, \"input_references\": []}"
+    },
+    {
+      "name": "mapping.script_path",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "mapping.function",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "mapping.level_in_range",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "mapping.confidence",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "mapping.evidence",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "evidence.recorded",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "artifact.figure_code_map",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "blocked.kind",
+      "pass": true,
+      "detail": "{\"kind\": \"blocked\", \"phase\": \"blocked\", \"reason\": \"no author repository evidence\", \"evidence_needed\": [\"author repository clone\", \"repository_scan.json\", \"figure_code_map.json\"], \"from_phase\": \"code_mapping_in_progress\"}"
+    },
+    {
+      "name": "blocked.reason",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "blocked.evidence_needed",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "blocked.phase",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "blocked.lifecycle",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "blocked.blockers",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "missing_input.kind",
+      "pass": true,
+      "detail": "{\"kind\": \"blocked\", \"phase\": \"blocked\", \"reason\": \"missing required input\", \"evidence_needed\": [\"paper.url\"], \"from_phase\": \"code_mapping_in_progress\"}"
+    },
+    {
+      "name": "missing_input.reason",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "gate.kind",
+      "pass": true,
+      "detail": "{\"kind\": \"human_gate\", \"phase\": \"pending_human_baseline_review\", \"gate\": \"G2\", \"options\": [\"visual_approved\", \"rendering_refinement\"], \"note\": \"agent must stop and wait for user feedback; must not auto-advance\"}"
+    },
+    {
+      "name": "gate.id",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "gate.no_auto",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "gate.phase_unchanged",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "events.case_created",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "events.phase_changed",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "events.field_updated",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "events.chain",
+      "pass": true,
+      "detail": "[\"intake_complete\", \"code_mapping_in_progress\", \"code_mapping_complete\", \"input_resolution_in_progress\", \"input_identified\", \"input_blocked\"]"
+    },
+    {
+      "name": "events.monotonic_seq",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "events.evidence_present",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "failed.kind",
+      "pass": true,
+      "detail": "{\"kind\": \"skill_failed\", \"skill\": \"figure-code-mapping\", \"to\": \"code_mapping_failed\", \"reason\": \"execution error: boom\"}"
+    },
+    {
+      "name": "failed.to",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "failed.reason",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "failed.phase",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "weak.kind",
+      "pass": true,
+      "detail": "{\"kind\": \"human_gate\", \"gate\": \"G1\", \"phase\": \"pending_author_code_and_input_review\", \"options\": [\"environment_setup_in_progress\", \"code_mapping_in_progress\", \"input_resolution_in_progress\"], \"note\": \"mapping quality below threshold; awaiting human code/input review\"}"
+    },
+    {
+      "name": "weak.gate",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "weak.phase",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "strong.kind",
+      "pass": true,
+      "detail": "{\"kind\": \"state_only\", \"from\": \"code_mapping_complete\", \"to\": \"input_resolution_in_progress\"}"
+    },
+    {
+      "name": "strong.to",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "unblock.blocked_first",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "unblock.records_from_phase",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "unblock.kind",
+      "pass": true,
+      "detail": "{\"kind\": \"unblocked\", \"to\": \"code_mapping_in_progress\"}"
+    },
+    {
+      "name": "unblock.to",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "unblock.phase",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "unblock.lifecycle",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "unblock.blockers_kept",
+      "pass": true,
+      "detail": ""
+    }
+  ]
+}

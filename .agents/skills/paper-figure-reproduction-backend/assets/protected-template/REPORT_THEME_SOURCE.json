@@ -1,0 +1,11 @@
+{
+  "source_zip": "pathway-gene-expression-heatmap-analysis-example.zip",
+  "source_sha256": "8460b39d05b0d4936181d97687bed888d8001d2a001fb8373ee3fff12c2a65ac",
+  "date": "2026-11-12",
+  "layers": [
+    "report_style.css",
+    "Report_cn.Rmd.template inline theme",
+    "Report_en.Rmd.template inline theme"
+  ],
+  "note": "Theme CSS and behavior retained inline in existing Rmd; no additional runtime theme files."
+}

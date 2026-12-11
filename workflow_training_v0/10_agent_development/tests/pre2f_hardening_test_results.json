@@ -1,0 +1,465 @@
+{
+  "total": 75,
+  "passed": 75,
+  "failed": 0,
+  "results": [
+    {
+      "name": "ext.present",
+      "pass": true,
+      "detail": "[{\"reference_id\": \"ir_0001\", \"logical_name\": \"cells_annotated\", \"source_script\": \"source\\\\author_code\\\\fig1_plot.R\", \"source_function\": \"plot_figure1\", \"source_line\": 6, \"code_span\": {\"start\": 6, \"end\": 6}, \"access_expression\": \"cells <- read_tsv(\\\"cells_annotated.tsv\\\")            # required processed input 1\", \"referenced_path_or_object\": \"source\\\\author_code\\\\cells_annotated.tsv\", \"reference_type\": \"FILE_PATH\", \"required_or_optional\": \"required\", \"construction_function\": \"read_tsv\", \"upstream_reference_ids\": [], \"downstream_consumer\": \"plot_figure1\", \"evidence_path\": \"source\\\\author_code\\\\fig1_plot.R\", \"confidence\": 1.0, \"unresolved_reason\": \"\", \"path\": \"source\\\\author_code\\\\cells_annotated.tsv\", \"role\": \"raw\", \"format\": \"tsv\", \"required_columns\": []}, {\"reference_id\": \"ir_0002\", \"logical_name\": \"metadata\", \"source_script\": \"source\\\\author_code\\\\fig1_plot.R\", \"source_function\": \"plot_figure1\", \"source_line\": 7, \"code_span\": {\"start\": 7, \"end\": 7}, \"access_expression\": \"meta  <- read.delim(\\\"metadata.tsv\\\")                 # required processed input 2\", \"referenced_path_or_object\": \"source\\\\author_code\\\\metadata.tsv\", \"reference_type\": \"FILE_PATH\", \"required_or_optional\": \"required\", \"construction_function\": \"read.delim\", \"upstream_reference_ids\": [], \"downstream_consumer\": \"plot_figure1\", \"evidence_path\": \"source\\\\author_code\\\\fig1_plot.R\", \"confidence\": 1.0, \"unresolved_reason\": \"\", \"path\": \"source\\\\author_code\\\\metadata.tsv\", \"role\": \"raw\", \"format\": \"tsv\", \"required_columns\": []}, {\"reference_id\": \"ir_0003\", \"logical_name\": \"final_matrix\", \"source_script\": \"source\\\\author_code\\\\fig1_plot.R\", \"source_function\": \"plot_figure1\", \"source_line\": 8, \"code_span\": {\"start\": 8, \"end\": 8}, \"access_expression\": \"matrix <- read.table(\\\"final_matrix.tsv\\\", header = TRUE)  # required, produced by recovery/build_matrix.R\", \"referenced_path_or_object\": \"source\\\\author_code\\\\final_matrix.tsv\", \"reference_type\": \"FILE_PATH\", \"required_or_optional\": \"required\", \"construction_function\": \"read.table\", \"upstream_reference_ids\": [], \"downstream_consumer\": \"plot_figure1\", \"evidence_path\": \"source\\\\author_code\\\\fig1_plot.R\", \"confidence\": 1.0, \"unresolved_reason\": \"\", \"path\": \"source\\\\author_code\\\\final_matrix.tsv\", \"role\": \"raw\", \"format\": \"tsv\", \"required_columns\": []}, {\"reference_id\": \"ir_0004\", \"logical_name\": \"optional_genes\", \"source_script\": \"source\\\\author_code\\\\fig1_plot.R\", \"source_function\": \"plot_figure1\", \"source_line\": 9, \"code_span\": {\"start\": 9, \"end\": 9}, \"access_expression\": \"if (file.exists(\\\"optional_genes.txt\\\")) {            # optional input (guarded)\", \"referenced_path_or_object\": \"source\\\\author_code\\\\optional_genes.txt\", \"reference_type\": \"OBJECT\", \"required_or_optional\": \"optional\", \"construction_function\": \"file.exists\", \"upstream_reference_ids\": [], \"downstream_consumer\": \"plot_figure1\", \"evidence_path\": \"source\\\\author_code\\\\fig1_plot.R\", \"confidence\": 1.0, \"unresolved_reason\": \"\", \"path\": \"source\\\\author_code\\\\optional_genes.txt\", \"role\": \"\", \"format\": \"txt\", \"required_columns\": []}, {\"reference_id\": \"ir_0005\", \"logical_name\": \"optional_genes\", \"source_script\": \"source\\\\author_code\\\\fig1_plot.R\", \"source_function\": \"plot_figure1\", \"source_line\": 10, \"code_span\": {\"start\": 10, \"end\": 10}, \"access_expression\": \"genes <- read.delim(\\\"optional_genes.txt\\\")\", \"referenced_path_or_object\": \"source\\\\author_code\\\\optional_genes.txt\", \"reference_type\": \"FILE_PATH\", \"required_or_optional\": \"optional\", \"construction_function\": \"read.delim\", \"upstream_reference_ids\": [], \"downstream_consumer\": \"plot_figure1\", \"evidence_path\": \"source\\\\author_code\\\\fig1_plot.R\", \"confidence\": 1.0, \"unresolved_reason\": \"\", \"path\": \"source\\\\author_code\\\\optional_genes.txt\", \"role\": \"raw\", \"format\": \"txt\", \"required_columns\": []}, {\"reference_id\": \"ir_0006\", \"logical_name\": \"cells_annotated_v1\", \"source_script\": \"source\\\\author_code\\\\fig1_preprocess.R\", \"source_function\": \"preprocess_cells\", \"source_line\": 5, \"code_span\": {\"start\": 5, \"end\": 5}, \"access_expression\": \"wrong <- read_tsv(\\\"cells_annotated_v1.tsv\\\")\", \"referenced_path_or_object\": \"source\\\\author_code\\\\cells_annotated_v1.tsv\", \"reference_type\": \"FILE_PATH\", \"required_or_optional\": \"required\", \"construction_function\": \"read_tsv\", \"upstream_reference_ids\": [], \"downstream_consumer\": \"preprocess_cells\", \"evidence_path\": \"source\\\\author_code\\\\fig1_preprocess.R\", \"confidence\": 1.0, \"unresolved_reason\": \"\", \"path\": \"source\\\\author_code\\\\cells_annotated_v1.tsv\", \"role\": \"raw\", \"format\": \"tsv\", \"required_columns\": []}]"
+    },
+    {
+      "name": "ext.required_fields",
+      "pass": true,
+      "detail": "{\"reference_id\": \"ir_0001\", \"logical_name\": \"cells_annotated\", \"source_script\": \"source\\\\author_code\\\\fig1_plot.R\", \"source_function\": \"plot_figure1\", \"source_line\": 6, \"code_span\": {\"start\": 6, \"end\": 6}, \"access_expression\": \"cells <- read_tsv(\\\"cells_annotated.tsv\\\")            # required processed input 1\", \"referenced_path_or_object\": \"source\\\\author_code\\\\cells_annotated.tsv\", \"reference_type\": \"FILE_PATH\", \"required_or_optional\": \"required\", \"construction_function\": \"read_tsv\", \"upstream_reference_ids\": [], \"downstream_consumer\": \"plot_figure1\", \"evidence_path\": \"source\\\\author_code\\\\fig1_plot.R\", \"confidence\": 1.0, \"unresolved_reason\": \"\", \"path\": \"source\\\\author_code\\\\cells_annotated.tsv\", \"role\": \"raw\", \"format\": \"tsv\", \"required_columns\": []}"
+    },
+    {
+      "name": "ext.source_script",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "ext.function",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "ext.construction",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "ext.reference_type",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "ext.backward_compat_path",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "ext.optional_detected",
+      "pass": true,
+      "detail": "[{\"reference_id\": \"ir_0001\", \"logical_name\": \"cells_annotated\", \"source_script\": \"source\\\\author_code\\\\fig1_plot.R\", \"source_function\": \"plot_figure1\", \"source_line\": 6, \"code_span\": {\"start\": 6, \"end\": 6}, \"access_expression\": \"cells <- read_tsv(\\\"cells_annotated.tsv\\\")            # required processed input 1\", \"referenced_path_or_object\": \"source\\\\author_code\\\\cells_annotated.tsv\", \"reference_type\": \"FILE_PATH\", \"required_or_optional\": \"required\", \"construction_function\": \"read_tsv\", \"upstream_reference_ids\": [], \"downstream_consumer\": \"plot_figure1\", \"evidence_path\": \"source\\\\author_code\\\\fig1_plot.R\", \"confidence\": 1.0, \"unresolved_reason\": \"\", \"path\": \"source\\\\author_code\\\\cells_annotated.tsv\", \"role\": \"raw\", \"format\": \"tsv\", \"required_columns\": []}, {\"reference_id\": \"ir_0002\", \"logical_name\": \"metadata\", \"source_script\": \"source\\\\author_code\\\\fig1_plot.R\", \"source_function\": \"plot_figure1\", \"source_line\": 7, \"code_span\": {\"start\": 7, \"end\": 7}, \"access_expression\": \"meta  <- read.delim(\\\"metadata.tsv\\\")                 # required processed input 2\", \"referenced_path_or_object\": \"source\\\\author_code\\\\metadata.tsv\", \"reference_type\": \"FILE_PATH\", \"required_or_optional\": \"required\", \"construction_function\": \"read.delim\", \"upstream_reference_ids\": [], \"downstream_consumer\": \"plot_figure1\", \"evidence_path\": \"source\\\\author_code\\\\fig1_plot.R\", \"confidence\": 1.0, \"unresolved_reason\": \"\", \"path\": \"source\\\\author_code\\\\metadata.tsv\", \"role\": \"raw\", \"format\": \"tsv\", \"required_columns\": []}, {\"reference_id\": \"ir_0003\", \"logical_name\": \"final_matrix\", \"source_script\": \"source\\\\author_code\\\\fig1_plot.R\", \"source_function\": \"plot_figure1\", \"source_line\": 8, \"code_span\": {\"start\": 8, \"end\": 8}, \"access_expression\": \"matrix <- read.table(\\\"final_matrix.tsv\\\", header = TRUE)  # required, produced by recovery/build_matrix.R\", \"referenced_path_or_object\": \"source\\\\author_code\\\\final_matrix.tsv\", \"reference_type\": \"FILE_PATH\", \"required_or_optional\": \"required\", \"construction_function\": \"read.table\", \"upstream_reference_ids\": [], \"downstream_consumer\": \"plot_figure1\", \"evidence_path\": \"source\\\\author_code\\\\fig1_plot.R\", \"confidence\": 1.0, \"unresolved_reason\": \"\", \"path\": \"source\\\\author_code\\\\final_matrix.tsv\", \"role\": \"raw\", \"format\": \"tsv\", \"required_columns\": []}, {\"reference_id\": \"ir_0004\", \"logical_name\": \"optional_genes\", \"source_script\": \"source\\\\author_code\\\\fig1_plot.R\", \"source_function\": \"plot_figure1\", \"source_line\": 9, \"code_span\": {\"start\": 9, \"end\": 9}, \"access_expression\": \"if (file.exists(\\\"optional_genes.txt\\\")) {            # optional input (guarded)\", \"referenced_path_or_object\": \"source\\\\author_code\\\\optional_genes.txt\", \"reference_type\": \"OBJECT\", \"required_or_optional\": \"optional\", \"construction_function\": \"file.exists\", \"upstream_reference_ids\": [], \"downstream_consumer\": \"plot_figure1\", \"evidence_path\": \"source\\\\author_code\\\\fig1_plot.R\", \"confidence\": 1.0, \"unresolved_reason\": \"\", \"path\": \"source\\\\author_code\\\\optional_genes.txt\", \"role\": \"\", \"format\": \"txt\", \"required_columns\": []}, {\"reference_id\": \"ir_0005\", \"logical_name\": \"optional_genes\", \"source_script\": \"source\\\\author_code\\\\fig1_plot.R\", \"source_function\": \"plot_figure1\", \"source_line\": 10, \"code_span\": {\"start\": 10, \"end\": 10}, \"access_expression\": \"genes <- read.delim(\\\"optional_genes.txt\\\")\", \"referenced_path_or_object\": \"source\\\\author_code\\\\optional_genes.txt\", \"reference_type\": \"FILE_PATH\", \"required_or_optional\": \"optional\", \"construction_function\": \"read.delim\", \"upstream_reference_ids\": [], \"downstream_consumer\": \"plot_figure1\", \"evidence_path\": \"source\\\\author_code\\\\fig1_plot.R\", \"confidence\": 1.0, \"unresolved_reason\": \"\", \"path\": \"source\\\\author_code\\\\optional_genes.txt\", \"role\": \"raw\", \"format\": \"txt\", \"required_columns\": []}, {\"reference_id\": \"ir_0006\", \"logical_name\": \"cells_annotated_v1\", \"source_script\": \"source\\\\author_code\\\\fig1_preprocess.R\", \"source_function\": \"preprocess_cells\", \"source_line\": 5, \"code_span\": {\"start\": 5, \"end\": 5}, \"access_expression\": \"wrong <- read_tsv(\\\"cells_annotated_v1.tsv\\\")\", \"referenced_path_or_object\": \"source\\\\author_code\\\\cells_annotated_v1.tsv\", \"reference_type\": \"FILE_PATH\", \"required_or_optional\": \"required\", \"construction_function\": \"read_tsv\", \"upstream_reference_ids\": [], \"downstream_consumer\": \"preprocess_cells\", \"evidence_path\": \"source\\\\author_code\\\\fig1_preprocess.R\", \"confidence\": 1.0, \"unresolved_reason\": \"\", \"path\": \"source\\\\author_code\\\\cells_annotated_v1.tsv\", \"role\": \"raw\", \"format\": \"tsv\", \"required_columns\": []}]"
+    },
+    {
+      "name": "ext.unresolved",
+      "pass": true,
+      "detail": "[{\"reference_id\": \"ir_0001\", \"logical_name\": \"\", \"source_script\": \"scripts\\\\fig3_plot.R\", \"source_function\": \"fig3\", \"source_line\": 3, \"code_span\": {\"start\": 3, \"end\": 3}, \"access_expression\": \"x <- read.csv(p)\", \"referenced_path_or_object\": \"p\", \"reference_type\": \"UNRESOLVED\", \"required_or_optional\": \"required\", \"construction_function\": \"read.csv\", \"upstream_reference_ids\": [], \"downstream_consumer\": \"fig3\", \"evidence_path\": \"scripts\\\\fig3_plot.R\", \"confidence\": 0.0, \"unresolved_reason\": \"variable 'p' built by dynamic path constructor\", \"path\": \"p\", \"role\": \"\", \"format\": \"\", \"required_columns\": []}]"
+    },
+    {
+      "name": "li.records",
+      "pass": true,
+      "detail": "[{\"logical_name\": \"cells_annotated\", \"required_by\": \"plot_figure1\", \"input_reference_id\": \"ir_0001\", \"required_or_optional\": \"required\", \"optional\": false, \"candidate_sources\": [{\"path\": \"C:\\\\Users\\\\C\\\\AppData\\\\Local\\\\Temp\\\\pre2f_9t2ajxmw\\\\case\\\\raw_data\\\\processed_author_input\\\\cells_annotated.tsv\", \"source_type\": \"author_processed_input\", \"provenance_rank\": 0.85, \"rank\": {\"code_reference_match\": 1.0, \"basename_match\": 1.0, \"path_similarity\": 1.0, \"provenance_match\": 0.85, \"basename_verified\": false, \"note\": \"basename match is a discovery signal, not verification\", \"score\": 0.955}, \"structural_verification\": {\"status\": \"VERIFIED\", \"verifier\": \"delimited_text\", \"size_bytes\": 44, \"sha256\": \"23e59774b99f074a9e9cb3c8e17ae421b8a3087e8d7cbb2adcfa55fcfa7d6825\", \"detail\": {\"delimiter\": \"\\t\", \"columns\": [\"X\", \"Y\", \"cell_type\"], \"row_count\": 4, \"column_count\": 3, \"expected_columns\": []}, \"expected_format\": \"tsv\"}, \"basename\": \"cells_annotated.tsv\", \"size\": 44, \"sha256\": \"23e59774b99f074a9e9cb3c8e17ae421b8a3087e8d7cbb2adcfa55fcfa7d6825\", \"relation_to_author_reference\": 1.0, \"verification_status\": \"VERIFIED\"}, {\"path\": \"C:\\\\Users\\\\C\\\\AppData\\\\Local\\\\Temp\\\\pre2f_9t2ajxmw\\\\case\\\\source\\\\author_code\\\\cells_annotated_v1.tsv\", \"source_type\": \"equivalent_source\", \"provenance_rank\": 0.6, \"rank\": {\"code_reference_match\": 0.0, \"basename_match\": 0.0, \"path_similarity\": 0.0, \"provenance_match\": 0.6, \"basename_verified\": false, \"note\": \"basename match is a discovery signal, not verification\", \"score\": 0.18}, \"structural_verification\": {\"status\": \"VERIFIED\", \"verifier\": \"delimited_text\", \"size_bytes\": 21, \"sha256\": \"0eda27a1cfa09eda794af8047e1831cc28d34d5d3f46e102cc5ad0e369a7f84f\", \"detail\": {\"delimiter\": \"\\t\", \"columns\": [\"gene\", \"count\"], \"row_count\": 2, \"column_count\": 2, \"expected_columns\": []}, \"expected_format\": \"tsv\"}, \"basename\": \"cells_annotated_v1.tsv\", \"size\": 21, \"sha256\": \"0eda27a1cfa09eda794af8047e1831cc28d34d5d3f46e102cc5ad0e369a7f84f\", \"relation_to_author_reference\": 0.0, \"verification_status\": \"VERIFIED\"}], \"selected_candidate\": \"C:\\\\Users\\\\C\\\\AppData\\\\Local\\\\Temp\\\\pre2f_9t2ajxmw\\\\case\\\\raw_data\\\\processed_author_input\\\\cells_annotated.tsv\", \"identified_status\": true, \"identified_evidence\": \"analysis/figure_code_map.json\", \"obtained_status\": true, \"obtained_evidence\": \"raw_data\\\\processed_author_input\\\\cells_annotated.tsv\", \"verified_status\": true, \"verified_evidence\": \"raw_data\\\\processed_author_input\\\\cells_annotated.tsv\", \"verifier\": \"delimited_text\", \"size\": 44, \"sha256\": \"23e59774b99f074a9e9cb3c8e17ae421b8a3087e8d7cbb2adcfa55fcfa7d6825\", \"classification\": \"DIRECT_AUTHOR_INPUT\", \"confidence\": 0.85, \"dependencies\": [], \"blockers\": [], \"unresolved_items\": [], \"ambiguous\": false}, {\"logical_name\": \"metadata\", \"required_by\": \"plot_figure1\", \"input_reference_id\": \"ir_0002\", \"required_or_optional\": \"required\", \"optional\": false, \"candidate_sources\": [{\"path\": \"C:\\\\Users\\\\C\\\\AppData\\\\Local\\\\Temp\\\\pre2f_9t2ajxmw\\\\case\\\\raw_data\\\\processed_author_input\\\\metadata.tsv\", \"source_type\": \"author_processed_input\", \"provenance_rank\": 0.85, \"rank\": {\"code_reference_match\": 1.0, \"basename_match\": 1.0, \"path_similarity\": 1.0, \"provenance_match\": 0.85, \"basename_verified\": false, \"note\": \"basename match is a discovery signal, not verification\", \"score\": 0.955}, \"structural_verification\": {\"status\": \"VERIFIED\", \"verifier\": \"delimited_text\", \"size_bytes\": 65, \"sha256\": \"fd209442a1ca743b5a3d535db44f266d56fb0acfa0d070eabfd507a894f6a849\", \"detail\": {\"delimiter\": \"\\t\", \"columns\": [\"sample\", \"group\", \"condition\"], \"row_count\": 3, \"column_count\": 3, \"expected_columns\": []}, \"expected_format\": \"tsv\"}, \"basename\": \"metadata.tsv\", \"size\": 65, \"sha256\": \"fd209442a1ca743b5a3d535db44f266d56fb0acfa0d070eabfd507a894f6a849\", \"relation_to_author_reference\": 1.0, \"verification_status\": \"VERIFIED\"}], \"selected_candidate\": \"C:\\\\Users\\\\C\\\\AppData\\\\Local\\\\Temp\\\\pre2f_9t2ajxmw\\\\case\\\\raw_data\\\\processed_author_input\\\\metadata.tsv\", \"identified_status\": true, \"identified_evidence\": \"analysis/figure_code_map.json\", \"obtained_status\": true, \"obtained_evidence\": \"raw_data\\\\processed_author_input\\\\metadata.tsv\", \"verified_status\": true, \"verified_evidence\": \"raw_data\\\\processed_author_input\\\\metadata.tsv\", \"verifier\": \"delimited_text\", \"size\": 65, \"sha256\": \"fd209442a1ca743b5a3d535db44f266d56fb0acfa0d070eabfd507a894f6a849\", \"classification\": \"DIRECT_AUTHOR_INPUT\", \"confidence\": 0.85, \"dependencies\": [], \"blockers\": [], \"unresolved_items\": [], \"ambiguous\": false}, {\"logical_name\": \"final_matrix\", \"required_by\": \"plot_figure1\", \"input_reference_id\": \"ir_0003\", \"required_or_optional\": \"required\", \"optional\": false, \"candidate_sources\": [{\"path\": \"C:\\\\Users\\\\C\\\\AppData\\\\Local\\\\Temp\\\\pre2f_9t2ajxmw\\\\case\\\\reconstruction\\\\recovery\\\\raw_matrix.tsv\", \"source_type\": \"equivalent_source\", \"provenance_rank\": 0.6, \"rank\": {\"code_reference_match\": 0.0, \"basename_match\": 0.0, \"path_similarity\": 0.0, \"provenance_match\": 0.6, \"basename_verified\": false, \"note\": \"basename match is a discovery signal, not verification\", \"score\": 0.18}, \"structural_verification\": {\"status\": \"VERIFIED\", \"verifier\": \"delimited_text\", \"size_bytes\": 58, \"sha256\": \"9c9e648d4dc5d5005dbe05e5a217ad541c700d6e24798181a27b1a76d7129243\", \"detail\": {\"delimiter\": \"\\t\", \"columns\": [\"X\", \"Y\", \"cell_type\", \"extra\"], \"row_count\": 4, \"column_count\": 4, \"expected_columns\": []}, \"expected_format\": \"tsv\"}, \"basename\": \"raw_matrix.tsv\", \"size\": 58, \"sha256\": \"9c9e648d4dc5d5005dbe05e5a217ad541c700d6e24798181a27b1a76d7129243\", \"relation_to_author_reference\": 0.0, \"verification_status\": \"VERIFIED\"}], \"selected_candidate\": \"C:\\\\Users\\\\C\\\\AppData\\\\Local\\\\Temp\\\\pre2f_9t2ajxmw\\\\case\\\\reconstruction\\\\recovery\\\\raw_matrix.tsv\", \"identified_status\": true, \"identified_evidence\": \"analysis/figure_code_map.json\", \"obtained_status\": true, \"obtained_evidence\": \"reconstruction\\\\recovery\\\\raw_matrix.tsv\", \"verified_status\": true, \"verified_evidence\": \"\", \"verifier\": \"delimited_text\", \"size\": 58, \"sha256\": \"9c9e648d4dc5d5005dbe05e5a217ad541c700d6e24798181a27b1a76d7129243\", \"classification\": \"EQUIVALENT_AUTHOR_PROCESSED_INPUT\", \"confidence\": 0.9, \"dependencies\": [], \"blockers\": [], \"unresolved_items\": [], \"ambiguous\": false}, {\"logical_name\": \"optional_genes\", \"required_by\": \"plot_figure1\", \"input_reference_id\": \"ir_0004\", \"required_or_optional\": \"optional\", \"optional\": true, \"candidate_sources\": [], \"selected_candidate\": null, \"identified_status\": false, \"identified_evidence\": \"analysis/figure_code_map.json\", \"obtained_status\": false, \"obtained_evidence\": \"\", \"verified_status\": false, \"verified_evidence\": \"\", \"verifier\": \"\", \"size\": 0, \"sha256\": \"\", \"classification\": \"APPROXIMATE_OR_UNRESOLVED\", \"confidence\": 0.0, \"dependencies\": [], \"blockers\": [{\"reason\": \"no source candidate found for required input optional_genes\", \"evidence_needed\": [\"author repository\", \"processed input\", \"public source\"]}], \"unresolved_items\": [], \"ambiguous\": false}, {\"logical_name\": \"optional_genes\", \"required_by\": \"plot_figure1\", \"input_reference_id\": \"ir_0005\", \"required_or_optional\": \"optional\", \"optional\": true, \"candidate_sources\": [], \"selected_candidate\": null, \"identified_status\": false, \"identified_evidence\": \"analysis/figure_code_map.json\", \"obtained_status\": false, \"obtained_evidence\": \"\", \"verified_status\": false, \"verified_evidence\": \"\", \"verifier\": \"\", \"size\": 0, \"sha256\": \"\", \"classification\": \"APPROXIMATE_OR_UNRESOLVED\", \"confidence\": 0.0, \"dependencies\": [], \"blockers\": [{\"reason\": \"no source candidate found for required input optional_genes\", \"evidence_needed\": [\"author repository\", \"processed input\", \"public source\"]}], \"unresolved_items\": [], \"ambiguous\": false}, {\"logical_name\": \"cells_annotated_v1\", \"required_by\": \"preprocess_cells\", \"input_reference_id\": \"ir_0006\", \"required_or_optional\": \"required\", \"optional\": false, \"candidate_sources\": [{\"path\": \"C:\\\\Users\\\\C\\\\AppData\\\\Local\\\\Temp\\\\pre2f_9t2ajxmw\\\\case\\\\source\\\\author_code\\\\cells_annotated_v1.tsv\", \"source_type\": \"author_repo_file\", \"provenance_rank\": 0.9, \"rank\": {\"code_reference_match\": 1.0, \"basename_match\": 1.0, \"path_similarity\": 1.0, \"provenance_match\": 0.9, \"basename_verified\": false, \"note\": \"basename match is a discovery signal, not verification\", \"score\": 0.97}, \"structural_verification\": {\"status\": \"VERIFIED\", \"verifier\": \"delimited_text\", \"size_bytes\": 21, \"sha256\": \"0eda27a1cfa09eda794af8047e1831cc28d34d5d3f46e102cc5ad0e369a7f84f\", \"detail\": {\"delimiter\": \"\\t\", \"columns\": [\"gene\", \"count\"], \"row_count\": 2, \"column_count\": 2, \"expected_columns\": []}, \"expected_format\": \"tsv\"}, \"basename\": \"cells_annotated_v1.tsv\", \"size\": 21, \"sha256\": \"0eda27a1cfa09eda794af8047e1831cc28d34d5d3f46e102cc5ad0e369a7f84f\", \"relation_to_author_reference\": 1.0, \"verification_status\": \"VERIFIED\"}], \"selected_candidate\": \"C:\\\\Users\\\\C\\\\AppData\\\\Local\\\\Temp\\\\pre2f_9t2ajxmw\\\\case\\\\source\\\\author_code\\\\cells_annotated_v1.tsv\", \"identified_status\": true, \"identified_evidence\": \"analysis/figure_code_map.json\", \"obtained_status\": true, \"obtained_evidence\": \"source\\\\author_code\\\\cells_annotated_v1.tsv\", \"verified_status\": true, \"verified_evidence\": \"source\\\\author_code\\\\cells_annotated_v1.tsv\", \"verifier\": \"delimited_text\", \"size\": 21, \"sha256\": \"0eda27a1cfa09eda794af8047e1831cc28d34d5d3f46e102cc5ad0e369a7f84f\", \"classification\": \"DIRECT_AUTHOR_INPUT\", \"confidence\": 0.85, \"dependencies\": [], \"blockers\": [], \"unresolved_items\": [], \"ambiguous\": false}]"
+    },
+    {
+      "name": "li.required_count",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "li.optional_count",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "li.aggregate_derived",
+      "pass": true,
+      "detail": "{\"required_input_count\": 4, \"optional_input_count\": 2, \"all_required_identified\": true, \"all_required_obtained\": true, \"all_required_verified\": true, \"identified_status\": true, \"obtained_status\": true, \"verified_status\": true, \"ambiguities\": []}"
+    },
+    {
+      "name": "li.optional_not_blocking",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "li.rec_fields",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "li.rec_verified",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "li.rec_sha",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "li.rec_verifier",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "mc.candidates_gathered",
+      "pass": true,
+      "detail": "[{\"path\": \"C:\\\\Users\\\\C\\\\AppData\\\\Local\\\\Temp\\\\pre2f_y02c1_kf\\\\case\\\\raw_data\\\\processed_author_input\\\\cells_annotated.tsv\", \"source_type\": \"author_processed_input\", \"provenance_rank\": 0.85, \"rank\": {\"code_reference_match\": 1.0, \"basename_match\": 1.0, \"path_similarity\": 1.0, \"provenance_match\": 0.85, \"basename_verified\": false, \"note\": \"basename match is a discovery signal, not verification\", \"score\": 0.955}, \"structural_verification\": {\"status\": \"VERIFIED\", \"verifier\": \"delimited_text\", \"size_bytes\": 44, \"sha256\": \"23e59774b99f074a9e9cb3c8e17ae421b8a3087e8d7cbb2adcfa55fcfa7d6825\", \"detail\": {\"delimiter\": \"\\t\", \"columns\": [\"X\", \"Y\", \"cell_type\"], \"row_count\": 4, \"column_count\": 3, \"expected_columns\": [\"X\", \"Y\", \"cell_type\"]}, \"expected_format\": \"tsv\"}, \"basename\": \"cells_annotated.tsv\", \"size\": 44, \"sha256\": \"23e59774b99f074a9e9cb3c8e17ae421b8a3087e8d7cbb2adcfa55fcfa7d6825\", \"relation_to_author_reference\": 1.0, \"verification_status\": \"VERIFIED\"}, {\"path\": \"C:\\\\Users\\\\C\\\\AppData\\\\Local\\\\Temp\\\\pre2f_y02c1_kf\\\\case\\\\source\\\\author_code\\\\cells_annotated_v1.tsv\", \"source_type\": \"equivalent_source\", \"provenance_rank\": 0.6, \"rank\": {\"code_reference_match\": 0.0, \"basename_match\": 0.0, \"path_similarity\": 0.0, \"provenance_match\": 0.6, \"basename_verified\": false, \"note\": \"basename match is a discovery signal, not verification\", \"score\": 0.18}, \"structural_verification\": {\"status\": \"VERIFY_FAILED\", \"verifier\": \"delimited_text\", \"size_bytes\": 21, \"sha256\": \"0eda27a1cfa09eda794af8047e1831cc28d34d5d3f46e102cc5ad0e369a7f84f\", \"detail\": {\"delimiter\": \"\\t\", \"columns\": [\"gene\", \"count\"], \"row_count\": 2, \"column_count\": 2, \"missing_columns\": [\"X\", \"Y\", \"cell_type\"], \"expected_columns\": [\"X\", \"Y\", \"cell_type\"]}, \"expected_format\": \"tsv\"}, \"basename\": \"cells_annotated_v1.tsv\", \"size\": 21, \"sha256\": \"0eda27a1cfa09eda794af8047e1831cc28d34d5d3f46e102cc5ad0e369a7f84f\", \"relation_to_author_reference\": 0.0, \"verification_status\": \"VERIFY_FAILED\"}]"
+    },
+    {
+      "name": "mc.unique_selected",
+      "pass": true,
+      "detail": "{\"logical_name\": \"cells_annotated\", \"required_by\": \"figure\", \"input_reference_id\": \"ref_001\", \"required_or_optional\": \"required\", \"optional\": false, \"candidate_sources\": [{\"path\": \"C:\\\\Users\\\\C\\\\AppData\\\\Local\\\\Temp\\\\pre2f_y02c1_kf\\\\case\\\\raw_data\\\\processed_author_input\\\\cells_annotated.tsv\", \"source_type\": \"author_processed_input\", \"provenance_rank\": 0.85, \"rank\": {\"code_reference_match\": 1.0, \"basename_match\": 1.0, \"path_similarity\": 1.0, \"provenance_match\": 0.85, \"basename_verified\": false, \"note\": \"basename match is a discovery signal, not verification\", \"score\": 0.955}, \"structural_verification\": {\"status\": \"VERIFIED\", \"verifier\": \"delimited_text\", \"size_bytes\": 44, \"sha256\": \"23e59774b99f074a9e9cb3c8e17ae421b8a3087e8d7cbb2adcfa55fcfa7d6825\", \"detail\": {\"delimiter\": \"\\t\", \"columns\": [\"X\", \"Y\", \"cell_type\"], \"row_count\": 4, \"column_count\": 3, \"expected_columns\": [\"X\", \"Y\", \"cell_type\"]}, \"expected_format\": \"tsv\"}, \"basename\": \"cells_annotated.tsv\", \"size\": 44, \"sha256\": \"23e59774b99f074a9e9cb3c8e17ae421b8a3087e8d7cbb2adcfa55fcfa7d6825\", \"relation_to_author_reference\": 1.0, \"verification_status\": \"VERIFIED\"}, {\"path\": \"C:\\\\Users\\\\C\\\\AppData\\\\Local\\\\Temp\\\\pre2f_y02c1_kf\\\\case\\\\source\\\\author_code\\\\cells_annotated_v1.tsv\", \"source_type\": \"equivalent_source\", \"provenance_rank\": 0.6, \"rank\": {\"code_reference_match\": 0.0, \"basename_match\": 0.0, \"path_similarity\": 0.0, \"provenance_match\": 0.6, \"basename_verified\": false, \"note\": \"basename match is a discovery signal, not verification\", \"score\": 0.18}, \"structural_verification\": {\"status\": \"VERIFY_FAILED\", \"verifier\": \"delimited_text\", \"size_bytes\": 21, \"sha256\": \"0eda27a1cfa09eda794af8047e1831cc28d34d5d3f46e102cc5ad0e369a7f84f\", \"detail\": {\"delimiter\": \"\\t\", \"columns\": [\"gene\", \"count\"], \"row_count\": 2, \"column_count\": 2, \"missing_columns\": [\"X\", \"Y\", \"cell_type\"], \"expected_columns\": [\"X\", \"Y\", \"cell_type\"]}, \"expected_format\": \"tsv\"}, \"basename\": \"cells_annotated_v1.tsv\", \"size\": 21, \"sha256\": \"0eda27a1cfa09eda794af8047e1831cc28d34d5d3f46e102cc5ad0e369a7f84f\", \"relation_to_author_reference\": 0.0, \"verification_status\": \"VERIFY_FAILED\"}], \"selected_candidate\": \"C:\\\\Users\\\\C\\\\AppData\\\\Local\\\\Temp\\\\pre2f_y02c1_kf\\\\case\\\\raw_data\\\\processed_author_input\\\\cells_annotated.tsv\", \"identified_status\": true, \"identified_evidence\": \"analysis/figure_code_map.json\", \"obtained_status\": true, \"obtained_evidence\": \"raw_data\\\\processed_author_input\\\\cells_annotated.tsv\", \"verified_status\": true, \"verified_evidence\": \"raw_data\\\\processed_author_input\\\\cells_annotated.tsv\", \"verifier\": \"delimited_text\", \"size\": 44, \"sha256\": \"23e59774b99f074a9e9cb3c8e17ae421b8a3087e8d7cbb2adcfa55fcfa7d6825\", \"classification\": \"DIRECT_AUTHOR_PROCESSED_INPUT\", \"confidence\": 0.9, \"dependencies\": [], \"blockers\": [], \"unresolved_items\": [], \"ambiguous\": false}"
+    },
+    {
+      "name": "mc.selected_has_columns",
+      "pass": true,
+      "detail": "C:\\Users\\C\\AppData\\Local\\Temp\\pre2f_y02c1_kf\\case\\raw_data\\processed_author_input\\cells_annotated.tsv"
+    },
+    {
+      "name": "eq.classified",
+      "pass": true,
+      "detail": "{\"logical_name\": \"final_matrix\", \"required_by\": \"figure\", \"input_reference_id\": \"ref_001\", \"required_or_optional\": \"required\", \"optional\": false, \"candidate_sources\": [{\"path\": \"C:\\\\Users\\\\C\\\\AppData\\\\Local\\\\Temp\\\\pre2f_bww94wkx\\\\case\\\\reconstruction\\\\recovery\\\\raw_matrix.tsv\", \"source_type\": \"equivalent_source\", \"provenance_rank\": 0.6, \"rank\": {\"code_reference_match\": 0.0, \"basename_match\": 0.0, \"path_similarity\": 0.0, \"provenance_match\": 0.6, \"basename_verified\": false, \"note\": \"basename match is a discovery signal, not verification\", \"score\": 0.18}, \"structural_verification\": {\"status\": \"VERIFIED\", \"verifier\": \"delimited_text\", \"size_bytes\": 58, \"sha256\": \"9c9e648d4dc5d5005dbe05e5a217ad541c700d6e24798181a27b1a76d7129243\", \"detail\": {\"delimiter\": \"\\t\", \"columns\": [\"X\", \"Y\", \"cell_type\", \"extra\"], \"row_count\": 4, \"column_count\": 4, \"expected_columns\": [\"X\", \"Y\", \"cell_type\"]}, \"expected_format\": \"tsv\"}, \"basename\": \"raw_matrix.tsv\", \"size\": 58, \"sha256\": \"9c9e648d4dc5d5005dbe05e5a217ad541c700d6e24798181a27b1a76d7129243\", \"relation_to_author_reference\": 0.0, \"verification_status\": \"VERIFIED\"}], \"selected_candidate\": \"C:\\\\Users\\\\C\\\\AppData\\\\Local\\\\Temp\\\\pre2f_bww94wkx\\\\case\\\\reconstruction\\\\recovery\\\\raw_matrix.tsv\", \"identified_status\": true, \"identified_evidence\": \"analysis/figure_code_map.json\", \"obtained_status\": true, \"obtained_evidence\": \"reconstruction\\\\recovery\\\\raw_matrix.tsv\", \"verified_status\": true, \"verified_evidence\": \"\", \"verifier\": \"delimited_text\", \"size\": 58, \"sha256\": \"9c9e648d4dc5d5005dbe05e5a217ad541c700d6e24798181a27b1a76d7129243\", \"classification\": \"EQUIVALENT_AUTHOR_PROCESSED_INPUT\", \"confidence\": 0.9, \"dependencies\": [], \"blockers\": [], \"unresolved_items\": [], \"ambiguous\": false}"
+    },
+    {
+      "name": "eq.verified",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "eq.assessment_file",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "eq.decision",
+      "pass": true,
+      "detail": "{\"target_author_input\": {\"path\": \"final_matrix.tsv\", \"logical_name\": \"\"}, \"replacement_source\": {\"path\": \"reconstruction\\\\recovery\\\\raw_matrix.tsv\", \"exists\": true, \"size_bytes\": 58, \"sha256\": \"9c9e648d4dc5d5005dbe05e5a217ad541c700d6e24798181a27b1a76d7129243\"}, \"deterministic_transform\": true, \"transform_evidence\": [{\"declared\": \"reconstruction\\\\recovery\\\\build_matrix.R\", \"exists\": true}], \"structural_equivalence\": {\"consumer\": \"delimited_table\", \"required_columns\": [\"X\", \"Y\", \"cell_type\"], \"observed_columns\": [\"X\", \"Y\", \"cell_type\", \"extra\"], \"missing_columns\": []}, \"invariant_checks\": {\"non_empty\": true, \"required_columns_present\": true}, \"semantic_assumptions\": {\"key_fields_preserved\": true, \"key_fields\": [\"X\", \"Y\", \"cell_type\"]}, \"unresolved_items\": [], \"checks\": {\"A_target_author_input_in_code\": true, \"B_original_not_locally_available\": true, \"C_replacement_traceable\": true, \"D_transform_deterministic\": true, \"E_transform_evidence\": true, \"F_structure_satisfies_consumer\": true, \"G_invariant_verifiable\": true, \"H_no_key_field_change\": true, \"I_unresolved_recorded\": true}, \"confidence\": 0.9, \"decision\": \"ACCEPT\"}"
+    },
+    {
+      "name": "eq.checks_a_i",
+      "pass": true,
+      "detail": "{\"A_target_author_input_in_code\": true, \"B_original_not_locally_available\": true, \"C_replacement_traceable\": true, \"D_transform_deterministic\": true, \"E_transform_evidence\": true, \"F_structure_satisfies_consumer\": true, \"G_invariant_verifiable\": true, \"H_no_key_field_change\": true, \"I_unresolved_recorded\": true}"
+    },
+    {
+      "name": "eqhr.not_auto_verified",
+      "pass": true,
+      "detail": "{\"logical_name\": \"final_matrix\", \"required_by\": \"figure\", \"input_reference_id\": \"ref_001\", \"required_or_optional\": \"required\", \"optional\": false, \"candidate_sources\": [{\"path\": \"C:\\\\Users\\\\C\\\\AppData\\\\Local\\\\Temp\\\\pre2f_7z8j60w5\\\\case\\\\reconstruction\\\\recovery\\\\raw_matrix.tsv\", \"source_type\": \"equivalent_source\", \"provenance_rank\": 0.6, \"rank\": {\"code_reference_match\": 0.0, \"basename_match\": 0.0, \"path_similarity\": 0.0, \"provenance_match\": 0.6, \"basename_verified\": false, \"note\": \"basename match is a discovery signal, not verification\", \"score\": 0.18}, \"structural_verification\": {\"status\": \"VERIFY_FAILED\", \"verifier\": \"delimited_text\", \"size_bytes\": 58, \"sha256\": \"9c9e648d4dc5d5005dbe05e5a217ad541c700d6e24798181a27b1a76d7129243\", \"detail\": {\"delimiter\": \"\\t\", \"columns\": [\"X\", \"Y\", \"cell_type\", \"extra\"], \"row_count\": 4, \"column_count\": 4, \"missing_columns\": [\"MISSING_COL\"], \"expected_columns\": [\"MISSING_COL\"]}, \"expected_format\": \"tsv\"}, \"basename\": \"raw_matrix.tsv\", \"size\": 58, \"sha256\": \"9c9e648d4dc5d5005dbe05e5a217ad541c700d6e24798181a27b1a76d7129243\", \"relation_to_author_reference\": 0.0, \"verification_status\": \"VERIFY_FAILED\"}], \"selected_candidate\": \"C:\\\\Users\\\\C\\\\AppData\\\\Local\\\\Temp\\\\pre2f_7z8j60w5\\\\case\\\\reconstruction\\\\recovery\\\\raw_matrix.tsv\", \"identified_status\": true, \"identified_evidence\": \"analysis/figure_code_map.json\", \"obtained_status\": true, \"obtained_evidence\": \"reconstruction\\\\recovery\\\\raw_matrix.tsv\", \"verified_status\": false, \"verified_evidence\": \"\", \"verifier\": \"delimited_text\", \"size\": 58, \"sha256\": \"9c9e648d4dc5d5005dbe05e5a217ad541c700d6e24798181a27b1a76d7129243\", \"classification\": \"EQUIVALENT_AUTHOR_PROCESSED_INPUT\", \"confidence\": 0.3, \"dependencies\": [], \"blockers\": [{\"reason\": \"equivalence requires human review\", \"decision\": \"HUMAN_REVIEW_REQUIRED\", \"assessment_path\": \"analysis\\\\equivalence_assessment.json\"}], \"unresolved_items\": [\"equivalence assessment decision=HUMAN_REVIEW_REQUIRED\"], \"ambiguous\": true}"
+    },
+    {
+      "name": "eqhr.ambiguous_or_unresolved",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "eqhr.assessment",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "leg.determination",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "leg.phase",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "leg.never_written",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "leg.osdr_paused",
+      "pass": true,
+      "detail": "{\"determination\": \"DERIVED\", \"phase\": \"paused\", \"gate\": null, \"paused\": true, \"resume_gate\": \"human_figure3d_baseline_review\", \"lifecycle\": {}, \"notes\": [\"legacy paused form derived\"], \"source\": \"state.json\", \"explicit_fields\": [], \"derived_fields\": [\"phase\", \"gate\", \"paused\", \"resume_gate\"], \"unresolved_items\": []}"
+    },
+    {
+      "name": "leg.unresolved",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "leg.derived_not_explicit",
+      "pass": true,
+      "detail": "{\"determination\": \"DERIVED\", \"phase\": \"paused\", \"gate\": null, \"paused\": true, \"resume_gate\": \"human_figure3d_baseline_review\", \"lifecycle\": {}, \"notes\": [\"legacy paused form derived\"], \"source\": \"state.json\", \"explicit_fields\": [], \"derived_fields\": [\"phase\", \"gate\", \"paused\", \"resume_gate\"], \"unresolved_items\": []}"
+    },
+    {
+      "name": "ts.schema",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "ts.key_full_hash",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "ts.small_full_hash",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "ts.dir_summary",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "ts.exclusions",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "ts.no_cache_files",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "res.active_pause",
+      "pass": true,
+      "detail": "{\"kind\": \"resume_result\", \"result\": {\"result\": \"NEEDS_HUMAN\", \"resume_gate\": \"pending_human_baseline_review\", \"gate\": \"G2\", \"phase\": \"pending_human_baseline_review\", \"note\": \"restored at gate %s; awaiting human decision, not auto-submitted\"}}"
+    },
+    {
+      "name": "res.gate_g2",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "res.resumed_once",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "resamb.blocked",
+      "pass": true,
+      "detail": "{\"kind\": \"resume_result\", \"result\": {\"result\": \"BLOCKED\", \"reason\": \"multiple pause records match resume_gate 'pending_human_baseline_review'; cannot uniquely determine active pause (pause_ids=['pause_x', 'pause_y'])\"}}"
+    },
+    {
+      "name": "resamb.reason",
+      "pass": true,
+      "detail": "multiple pause records match resume_gate 'pending_human_baseline_review'; cannot uniquely determine active pause (pause_ids=['pause_x', 'pause_y'])"
+    },
+    {
+      "name": "vr.tsv_verified",
+      "pass": true,
+      "detail": {
+        "status": "VERIFIED",
+        "verifier": "delimited_text",
+        "size_bytes": 22,
+        "sha256": "8977a453220feac4f08cc1452f99047f96da7b7bbd8b4a7e11885111c8cac067",
+        "detail": {
+          "delimiter": "\t",
+          "columns": [
+            "X",
+            "Y",
+            "cell_type"
+          ],
+          "row_count": 1,
+          "column_count": 3,
+          "expected_columns": [
+            "X",
+            "Y",
+            "cell_type"
+          ]
+        }
+      }
+    },
+    {
+      "name": "vr.tsv_cols_fail",
+      "pass": true,
+      "detail": {
+        "status": "VERIFY_FAILED",
+        "verifier": "delimited_text",
+        "size_bytes": 22,
+        "sha256": "8977a453220feac4f08cc1452f99047f96da7b7bbd8b4a7e11885111c8cac067",
+        "detail": {
+          "delimiter": "\t",
+          "columns": [
+            "X",
+            "Y",
+            "cell_type"
+          ],
+          "row_count": 1,
+          "column_count": 3,
+          "missing_columns": [
+            "NOPE"
+          ],
+          "expected_columns": [
+            "NOPE"
+          ]
+        }
+      }
+    },
+    {
+      "name": "vr.json_verified",
+      "pass": true,
+      "detail": {
+        "status": "VERIFIED",
+        "verifier": "json",
+        "size_bytes": 16,
+        "sha256": "d8497d9d82770a70729261095aa98f7ef5154d7af499f8037b6ca250296785a6",
+        "detail": {
+          "root_type": "dict",
+          "keys": [
+            "a",
+            "b"
+          ],
+          "required_keys": [
+            "a",
+            "b"
+          ],
+          "missing_keys": []
+        }
+      }
+    },
+    {
+      "name": "vr.png_verified",
+      "pass": true,
+      "detail": {
+        "status": "VERIFIED",
+        "verifier": "image_magic",
+        "size_bytes": 69,
+        "sha256": "2c34dfc8733014b9a40742725976a4d20af18fcc3d82406f5b26e3e3094ce3f4",
+        "detail": {
+          "magic_ok": true,
+          "note": "PIL verify failed; header magic fallback used"
+        }
+      }
+    },
+    {
+      "name": "vr.h5ad_unavailable_not_verified",
+      "pass": true,
+      "detail": {
+        "status": "VERIFIER_UNAVAILABLE",
+        "verifier": "h5ad",
+        "size_bytes": 32,
+        "sha256": "",
+        "detail": {
+          "reason": "anndata dependency missing; metadata-level verification skipped"
+        }
+      }
+    },
+    {
+      "name": "vr.rds_no_r_script",
+      "pass": true,
+      "detail": {
+        "status": "VERIFIER_UNAVAILABLE",
+        "verifier": "rds_rdata",
+        "size_bytes": 29,
+        "sha256": "",
+        "detail": {
+          "reason": "metadata-level RDS inspection requires controlled Rscript; mock adapter only"
+        }
+      }
+    },
+    {
+      "name": "vr.supported",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "bf.blocked_not_failed",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "bf.blocked_flag",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "bf.failed_phase",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "bf.failed_not_blocked",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "blindA.bootstrapped",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "blindA.phase_g2",
+      "pass": true,
+      "detail": "{\"phase\": \"pending_human_baseline_review\", \"gate\": \"G2\", \"stopped_at\": \"human_gate\"}"
+    },
+    {
+      "name": "blindA.gate_g2",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "blindA.stopped_human",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "blindA.verified",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "blindA.no_manual_fill",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "blindA.inputs_present",
+      "pass": true,
+      "detail": "[{\"logical_name\": \"cells_annotated\", \"required_by\": \"plot_figure1\", \"input_reference_id\": \"ir_0001\", \"required_or_optional\": \"required\", \"optional\": false, \"candidate_sources\": [{\"path\": \"C:\\\\Users\\\\C\\\\AppData\\\\Local\\\\Temp\\\\pre2f_pgex4ehc\\\\case\\\\raw_data\\\\processed_author_input\\\\cells_annotated.tsv\", \"source_type\": \"author_processed_input\", \"provenance_rank\": 0.85, \"rank\": {\"code_reference_match\": 1.0, \"basename_match\": 1.0, \"path_similarity\": 1.0, \"provenance_match\": 0.85, \"basename_verified\": false, \"note\": \"basename match is a discovery signal, not verification\", \"score\": 0.955}, \"structural_verification\": {\"status\": \"VERIFIED\", \"verifier\": \"delimited_text\", \"size_bytes\": 44, \"sha256\": \"23e59774b99f074a9e9cb3c8e17ae421b8a3087e8d7cbb2adcfa55fcfa7d6825\", \"detail\": {\"delimiter\": \"\\t\", \"columns\": [\"X\", \"Y\", \"cell_type\"], \"row_count\": 4, \"column_count\": 3, \"expected_columns\": []}, \"expected_format\": \"tsv\"}, \"basename\": \"cells_annotated.tsv\", \"size\": 44, \"sha256\": \"23e59774b99f074a9e9cb3c8e17ae421b8a3087e8d7cbb2adcfa55fcfa7d6825\", \"relation_to_author_reference\": 1.0, \"verification_status\": \"VERIFIED\"}, {\"path\": \"C:\\\\Users\\\\C\\\\AppData\\\\Local\\\\Temp\\\\pre2f_pgex4ehc\\\\case\\\\source\\\\author_code\\\\cells_annotated_v1.tsv\", \"source_type\": \"equivalent_source\", \"provenance_rank\": 0.6, \"rank\": {\"code_reference_match\": 0.0, \"basename_match\": 0.0, \"path_similarity\": 0.0, \"provenance_match\": 0.6, \"basename_verified\": false, \"note\": \"basename match is a discovery signal, not verification\", \"score\": 0.18}, \"structural_verification\": {\"status\": \"VERIFIED\", \"verifier\": \"delimited_text\", \"size_bytes\": 21, \"sha256\": \"0eda27a1cfa09eda794af8047e1831cc28d34d5d3f46e102cc5ad0e369a7f84f\", \"detail\": {\"delimiter\": \"\\t\", \"columns\": [\"gene\", \"count\"], \"row_count\": 2, \"column_count\": 2, \"expected_columns\": []}, \"expected_format\": \"tsv\"}, \"basename\": \"cells_annotated_v1.tsv\", \"size\": 21, \"sha256\": \"0eda27a1cfa09eda794af8047e1831cc28d34d5d3f46e102cc5ad0e369a7f84f\", \"relation_to_author_reference\": 0.0, \"verification_status\": \"VERIFIED\"}], \"selected_candidate\": \"C:\\\\Users\\\\C\\\\AppData\\\\Local\\\\Temp\\\\pre2f_pgex4ehc\\\\case\\\\raw_data\\\\processed_author_input\\\\cells_annotated.tsv\", \"identified_status\": true, \"identified_evidence\": \"analysis/figure_code_map.json\", \"obtained_status\": true, \"obtained_evidence\": \"raw_data\\\\processed_author_input\\\\cells_annotated.tsv\", \"verified_status\": true, \"verified_evidence\": \"raw_data\\\\processed_author_input\\\\cells_annotated.tsv\", \"verifier\": \"delimited_text\", \"size\": 44, \"sha256\": \"23e59774b99f074a9e9cb3c8e17ae421b8a3087e8d7cbb2adcfa55fcfa7d6825\", \"classification\": \"DIRECT_AUTHOR_INPUT\", \"confidence\": 0.85, \"dependencies\": [], \"blockers\": [], \"unresolved_items\": [], \"ambiguous\": false}, {\"logical_name\": \"metadata\", \"required_by\": \"plot_figure1\", \"input_reference_id\": \"ir_0002\", \"required_or_optional\": \"required\", \"optional\": false, \"candidate_sources\": [{\"path\": \"C:\\\\Users\\\\C\\\\AppData\\\\Local\\\\Temp\\\\pre2f_pgex4ehc\\\\case\\\\raw_data\\\\processed_author_input\\\\metadata.tsv\", \"source_type\": \"author_processed_input\", \"provenance_rank\": 0.85, \"rank\": {\"code_reference_match\": 1.0, \"basename_match\": 1.0, \"path_similarity\": 1.0, \"provenance_match\": 0.85, \"basename_verified\": false, \"note\": \"basename match is a discovery signal, not verification\", \"score\": 0.955}, \"structural_verification\": {\"status\": \"VERIFIED\", \"verifier\": \"delimited_text\", \"size_bytes\": 65, \"sha256\": \"fd209442a1ca743b5a3d535db44f266d56fb0acfa0d070eabfd507a894f6a849\", \"detail\": {\"delimiter\": \"\\t\", \"columns\": [\"sample\", \"group\", \"condition\"], \"row_count\": 3, \"column_count\": 3, \"expected_columns\": []}, \"expected_format\": \"tsv\"}, \"basename\": \"metadata.tsv\", \"size\": 65, \"sha256\": \"fd209442a1ca743b5a3d535db44f266d56fb0acfa0d070eabfd507a894f6a849\", \"relation_to_author_reference\": 1.0, \"verification_status\": \"VERIFIED\"}], \"selected_candidate\": \"C:\\\\Users\\\\C\\\\AppData\\\\Local\\\\Temp\\\\pre2f_pgex4ehc\\\\case\\\\raw_data\\\\processed_author_input\\\\metadata.tsv\", \"identified_status\": true, \"identified_evidence\": \"analysis/figure_code_map.json\", \"obtained_status\": true, \"obtained_evidence\": \"raw_data\\\\processed_author_input\\\\metadata.tsv\", \"verified_status\": true, \"verified_evidence\": \"raw_data\\\\processed_author_input\\\\metadata.tsv\", \"verifier\": \"delimited_text\", \"size\": 65, \"sha256\": \"fd209442a1ca743b5a3d535db44f266d56fb0acfa0d070eabfd507a894f6a849\", \"classification\": \"DIRECT_AUTHOR_INPUT\", \"confidence\": 0.85, \"dependencies\": [], \"blockers\": [], \"unresolved_items\": [], \"ambiguous\": false}, {\"logical_name\": \"final_matrix\", \"required_by\": \"plot_figure1\", \"input_reference_id\": \"ir_0003\", \"required_or_optional\": \"required\", \"optional\": false, \"candidate_sources\": [{\"path\": \"C:\\\\Users\\\\C\\\\AppData\\\\Local\\\\Temp\\\\pre2f_pgex4ehc\\\\case\\\\reconstruction\\\\recovery\\\\raw_matrix.tsv\", \"source_type\": \"equivalent_source\", \"provenance_rank\": 0.6, \"rank\": {\"code_reference_match\": 0.0, \"basename_match\": 0.0, \"path_similarity\": 0.0, \"provenance_match\": 0.6, \"basename_verified\": false, \"note\": \"basename match is a discovery signal, not verification\", \"score\": 0.18}, \"structural_verification\": {\"status\": \"VERIFIED\", \"verifier\": \"delimited_text\", \"size_bytes\": 58, \"sha256\": \"9c9e648d4dc5d5005dbe05e5a217ad541c700d6e24798181a27b1a76d7129243\", \"detail\": {\"delimiter\": \"\\t\", \"columns\": [\"X\", \"Y\", \"cell_type\", \"extra\"], \"row_count\": 4, \"column_count\": 4, \"expected_columns\": []}, \"expected_format\": \"tsv\"}, \"basename\": \"raw_matrix.tsv\", \"size\": 58, \"sha256\": \"9c9e648d4dc5d5005dbe05e5a217ad541c700d6e24798181a27b1a76d7129243\", \"relation_to_author_reference\": 0.0, \"verification_status\": \"VERIFIED\"}], \"selected_candidate\": \"C:\\\\Users\\\\C\\\\AppData\\\\Local\\\\Temp\\\\pre2f_pgex4ehc\\\\case\\\\reconstruction\\\\recovery\\\\raw_matrix.tsv\", \"identified_status\": true, \"identified_evidence\": \"analysis/figure_code_map.json\", \"obtained_status\": true, \"obtained_evidence\": \"reconstruction\\\\recovery\\\\raw_matrix.tsv\", \"verified_status\": true, \"verified_evidence\": \"\", \"verifier\": \"delimited_text\", \"size\": 58, \"sha256\": \"9c9e648d4dc5d5005dbe05e5a217ad541c700d6e24798181a27b1a76d7129243\", \"classification\": \"EQUIVALENT_AUTHOR_PROCESSED_INPUT\", \"confidence\": 0.9, \"dependencies\": [], \"blockers\": [], \"unresolved_items\": [], \"ambiguous\": false}, {\"logical_name\": \"optional_genes\", \"required_by\": \"plot_figure1\", \"input_reference_id\": \"ir_0004\", \"required_or_optional\": \"optional\", \"optional\": true, \"candidate_sources\": [], \"selected_candidate\": null, \"identified_status\": false, \"identified_evidence\": \"analysis/figure_code_map.json\", \"obtained_status\": false, \"obtained_evidence\": \"\", \"verified_status\": false, \"verified_evidence\": \"\", \"verifier\": \"\", \"size\": 0, \"sha256\": \"\", \"classification\": \"APPROXIMATE_OR_UNRESOLVED\", \"confidence\": 0.0, \"dependencies\": [], \"blockers\": [{\"reason\": \"no source candidate found for required input optional_genes\", \"evidence_needed\": [\"author repository\", \"processed input\", \"public source\"]}], \"unresolved_items\": [], \"ambiguous\": false}, {\"logical_name\": \"optional_genes\", \"required_by\": \"plot_figure1\", \"input_reference_id\": \"ir_0005\", \"required_or_optional\": \"optional\", \"optional\": true, \"candidate_sources\": [], \"selected_candidate\": null, \"identified_status\": false, \"identified_evidence\": \"analysis/figure_code_map.json\", \"obtained_status\": false, \"obtained_evidence\": \"\", \"verified_status\": false, \"verified_evidence\": \"\", \"verifier\": \"\", \"size\": 0, \"sha256\": \"\", \"classification\": \"APPROXIMATE_OR_UNRESOLVED\", \"confidence\": 0.0, \"dependencies\": [], \"blockers\": [{\"reason\": \"no source candidate found for required input optional_genes\", \"evidence_needed\": [\"author repository\", \"processed input\", \"public source\"]}], \"unresolved_items\": [], \"ambiguous\": false}]"
+    },
+    {
+      "name": "blindA.equivalence_present",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "blindA.aggregate_verified",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "blindA.baseline_rendered",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "blindB.not_g2",
+      "pass": true,
+      "detail": "{\"phase\": \"pending_author_code_and_input_review\", \"gate\": \"G1\", \"stopped_at\": \"human_gate\"}"
+    },
+    {
+      "name": "blindB.honest_stop",
+      "pass": true,
+      "detail": "human_gate"
+    },
+    {
+      "name": "blindB.not_verified",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "blindB.not_guessed",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "blindB.ambiguities",
+      "pass": true,
+      "detail": "[{\"logical_name\": \"ambiguous_matrix\", \"reason\": \"multiple verified candidates with equal rank\", \"candidates\": [{\"path\": \"C:\\\\Users\\\\C\\\\AppData\\\\Local\\\\Temp\\\\pre2f_isxln3hw\\\\case\\\\raw_data\\\\processed_author_input\\\\ambiguous_matrix.tsv\", \"score\": 0.955, \"size\": 12, \"sha256\": \"9750ff76d52e\"}, {\"path\": \"C:\\\\Users\\\\C\\\\AppData\\\\Local\\\\Temp\\\\pre2f_isxln3hw\\\\case\\\\reconstruction\\\\processed_input\\\\ambiguous_matrix.tsv\", \"score\": 0.955, \"size\": 14, \"sha256\": \"4df0de580439\"}]}]"
+    },
+    {
+      "name": "blindB.no_verified",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "min.missing_input",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "min.only_user_inputs",
+      "pass": true,
+      "detail": ""
+    }
+  ]
+}

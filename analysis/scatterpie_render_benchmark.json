@@ -1,0 +1,15 @@
+{
+  "benchmark_date": "2026-07-25",
+  "test_system": "Windows 11, Intel Core 5 210H, 12 cores, 32 GB RAM",
+  "r_version": "4.5.3",
+  "results": [
+    {"rows":5000,"dpi":200,"device":"base_png","time_seconds":36.6,"output_bytes":101046},
+    {"rows":5000,"dpi":200,"device":"CairoPNG","time_seconds":34.6,"output_bytes":187609},
+    {"rows":5000,"dpi":200,"device":"ragg_agg_png","time_seconds":32.8,"output_bytes":716867},
+    {"rows":182937,"dpi":150,"device":"ragg_agg_png","time_seconds":2356.2,"output_bytes":1631621,"success":true},
+    {"rows":182937,"dpi":150,"device":"CairoPNG","time_seconds":"TIMEOUT (>1800)","output_bytes":0,"success":false},
+    {"rows":182937,"dpi":72,"device":"base_png","time_seconds":"TIMEOUT (>600)","output_bytes":0,"success":false},
+    {"rows":182937,"dpi":400,"device":"CairoPNG_via_ggsave","time_seconds":"TIMEOUT (>1200)","output_bytes":0,"success":false}
+  ],
+  "conclusion": "Full 182,937 cell scatterpie render requires ~40 minutes at 150 dpi with ragg. Cairo is slower. 400 dpi estimated at >90 minutes."
+}

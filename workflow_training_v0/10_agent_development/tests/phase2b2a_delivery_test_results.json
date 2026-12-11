@@ -1,0 +1,802 @@
+{
+  "total": 159,
+  "passed": 159,
+  "failed": 0,
+  "results": [
+    {
+      "name": "rr1.ok",
+      "pass": true,
+      "detail": "{\"refinement_dir\": \"rendering_refinement\\\\iteration_001\", \"refinement_plan_path\": \"rendering_refinement\\\\iteration_001\\\\refinement_plan.json\", \"parameter_diff_path\": \"rendering_refinement\\\\iteration_001\\\\parameter_diff.json\", \"protected_parameter_check_path\": \"rendering_refinement\\\\iteration_001\\\\protected_parameter_check.json\", \"scientific_cache_check_path\": \"rendering_refinement\\\\iteration_001\\\\scientific_cache_check.json\", \"rendering_command_plan_path\": \"rendering_refinement\\\\iteration_001\\\\rendering_command_plan.json\", \"output_manifest_path\": \"rendering_refinement\\\\iteration_001\\\\output_manifest.json\", \"evidence_index_path\": \"rendering_refinement\\\\iteration_001\\\\evidence_index.json\", \"review_summary_path\": \"rendering_refinement\\\\iteration_001\\\\review_summary.md\", \"review_package_dir\": \"rendering_refinement\\\\iteration_001\\\\review_package\"}"
+    },
+    {
+      "name": "rr1.target",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rr1.plan",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rr1.diff",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rr1.protect",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rr1.cache",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rr1.cmd",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rr1.out",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rr1.idx",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rr1.summary",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rr1.mock",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rr1.mock_rendered",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rr1.applied",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rr1.diff_old_new",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rr1.diff_reason",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rr1.diff_source",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rr1.not_auto_approved",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rr1.review_pack",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rr1.review_preview",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rr2.status",
+      "pass": true,
+      "detail": "{\"s\": \"blocked\", \"r\": \"ambiguous feedback requires human clarification\"}"
+    },
+    {
+      "name": "rr2.reason",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rr2.evidence",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rr3.status_blocked",
+      "pass": true,
+      "detail": "{\"s\": \"blocked\", \"r\": \"request touches protected or unresolved parameters; needs human clarification\"}"
+    },
+    {
+      "name": "rr3.needs_clarification",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rr3.protected_kept",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rr3.protected_blocked",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rr3.protected_respected",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rr3.protected_existence_not_auto_block",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rr3.applied_zero",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rr3.rejected_kept",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rr3.seed_unchanged",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rr3.four_way_fields",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rr4.blocked",
+      "pass": true,
+      "detail": "{\"s\": \"blocked\", \"r\": \"request touches protected or unresolved parameters; needs human clarification\"}"
+    },
+    {
+      "name": "rr4.needs_clarification",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rr4.dpi_protected",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rr4.dpi_unchanged",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rr5.ok",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rr5.cache_absent",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rr5.no_avoid_claim",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rr6.r1",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rr6.r2",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rr6.it1_kept",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rr6.it2_separate",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rr6.ids_distinct",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rr6.baseline_untouched",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rr7.status",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rr7.reason",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rr8.not_visual_approved",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rr8.target_gate",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "gp9.status",
+      "pass": true,
+      "detail": "{\"s\": \"ok\", \"r\": \"\"}"
+    },
+    {
+      "name": "gp9.pkg_dir",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "gp9.main.R",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "gp9.plot.R",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "gp9.backend_contract.json",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "gp9.README.md",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "gp9.Scatterpie_cn.Rmd",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "gp9.Scatterpie_en.Rmd",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "gp9.package_list.txt",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "gp9.sessionInfo.txt",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "gp9.package_manifest.json",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "gp9.copy_provenance.json",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "gp9.missing_required_items.json",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "gp9.package_structure_validation.json",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "gp9.input",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "gp9.output",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "gp9.figure_ref",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "gp9.prov",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "gp9.copy_prov",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "gp9.all_hashes",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "gp9.no_missing",
+      "pass": true,
+      "detail": "[]"
+    },
+    {
+      "name": "gp9.structure_ok",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "gp9.manifest_is_audit",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "gp9.manifest_not_legacy_note",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "gp10.status",
+      "pass": true,
+      "detail": "{\"s\": \"ok\", \"r\": \"\"}"
+    },
+    {
+      "name": "gp10.py_main",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "gp10.py_plot",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "gp10.requirements",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "gp10.no_force_rmd",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "gp11.status",
+      "pass": true,
+      "detail": "{\"s\": \"partial\", \"r\": \"package staged with missing required items; no fabrication performed\"}"
+    },
+    {
+      "name": "gp11.missing_has_plot",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "gp11.no_fabrication",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "gp11.not_release_ready",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "gp12.hash_sha256",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "gp12.size_present",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "gp13.leak_detected",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "gp13.portable_false",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "gp14.no_tests",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "gp14.no_legacy_manifest",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "gp15.name_exact",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "gp15.no_renamed",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "gp16.source_unchanged",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "gp16.copy_not_move",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "gp16.staged_copy",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rmd17.ok",
+      "pass": true,
+      "detail": "{\"s\": \"ok\", \"r\": \"\"}"
+    },
+    {
+      "name": "rmd17.target",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rmd17.cn_en_exists",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rmd17.sections_consistent",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rmd17.no_chunk_conflict",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rmd17.main_mentions_plot",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rmd17.contract_consistent",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rmd17.no_knit",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rmd18.has_issue",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rmd18.consistent_false",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rmd19.main_missing_plot",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rmd19.contract_issue",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rmd20.current",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rmd20.rendered_evidence",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rmd20.source_mtime",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rmd21.stale",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rmd22.missing",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rmd22.cannot_claim",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rmd22.rendered_evidence_false",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rmd23.missing_fig",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rmd23.ok_false",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rmd23.in_missing_content",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rmd24.abs_detected",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rmd24.portable_false",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rmd25.ok_not_fail",
+      "pass": true,
+      "detail": "{\"s\": \"ok\", \"r\": \"NOT_APPLICABLE for Python-only / no-Rmd package\"}"
+    },
+    {
+      "name": "rmd25.not_applicable",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rmd25.no_fake_rmd",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rmd26.forbidden_detected",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "rmd26.no_auto_science",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "int.start_gate",
+      "pass": true,
+      "detail": "[\"human_gate\"]"
+    },
+    {
+      "name": "int.g2_not_auto",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "int.refine_decision",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "int.g3_reached",
+      "pass": true,
+      "detail": "[\"skill_ok\", \"human_gate\"]"
+    },
+    {
+      "name": "int.g3_gate",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "int.mock_rendered",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "int.g3_approve",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "int.pkg_rendered",
+      "pass": true,
+      "detail": "[\"state_only\", \"skill_ok\", \"state_only\", \"skill_ok\", \"skill_ok\", \"human_gate\"]"
+    },
+    {
+      "name": "int.release_gate",
+      "pass": true,
+      "detail": "{\"kind\": \"human_gate\", \"phase\": \"pending_human_release_review\", \"gate\": \"G4\", \"options\": [\"release_ready\", \"rendering_refinement\", \"package_building\"], \"note\": \"agent must stop and wait for user feedback; must not auto-advance\"}"
+    },
+    {
+      "name": "int.not_release_ready",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "int.not_completed",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "int.release_not_implemented_honest",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "intA.full",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "intA.events_chain",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "intA.simulated_human_used",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "int.start_gate",
+      "pass": true,
+      "detail": "[\"human_gate\"]"
+    },
+    {
+      "name": "int.g2_not_auto",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "int.direct_approve",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "int.pkg_rendered",
+      "pass": true,
+      "detail": "[\"state_only\", \"skill_ok\", \"state_only\", \"skill_ok\", \"skill_ok\", \"human_gate\"]"
+    },
+    {
+      "name": "int.release_gate",
+      "pass": true,
+      "detail": "{\"kind\": \"human_gate\", \"phase\": \"pending_human_release_review\", \"gate\": \"G4\", \"options\": [\"release_ready\", \"rendering_refinement\", \"package_building\"], \"note\": \"agent must stop and wait for user feedback; must not auto-advance\"}"
+    },
+    {
+      "name": "int.not_release_ready",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "int.not_completed",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "int.release_not_implemented_honest",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "intB.skip_refinement",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "intB.approve_chain",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "int29.release_ready_false",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "int29.completed_false",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "int29.g4_stop",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "int30.release_gate",
+      "pass": true,
+      "detail": "{\"kind\": \"blocked\", \"phase\": \"package_rendered\", \"reason\": \"package_staging_path not found\", \"evidence_needed\": [\"package_staging_path (dir)\"], \"from_phase\": \"package_rendered\"}"
+    },
+    {
+      "name": "int30.no_auto_release",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "int30.release_validation_required",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "int31.release_human_required",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "int31.options_no_completed",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "int32.evidence_bound",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "int32.all_events",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "int32.evidence_map",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "int32.not_completed",
+      "pass": true,
+      "detail": ""
+    }
+  ]
+}
