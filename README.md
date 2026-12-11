@@ -9,19 +9,25 @@
 - **领域 Skill 规范驱动**：集成 [`paper-figure-reproduction-backend`](https://github.com/xiangyu-star/paper-figure-reproduction-backend) Skill，要求源码与数据来源可追溯，遇到缺数据或付费墙时如实报告状态而非编造结果。
 - **状态机与回归测试**：内置编排与状态引擎测试套件（`test_orchestrator.py` 49 项 + `test_state_engine.py` 51 项）。
 
-## 内置工具列表（`agent/react_tool_agent.py`）
+## 内置工具列表（`agent/react_tool_agent.py`，共 16 项）
 
 | 工具名 | 功能说明 |
 | :--- | :--- |
 | `resolve_paper_metadata` | 通过 Europe PMC / Crossref 解析论文标题或 DOI，获取期刊、年份、DOI、PMID、PMCID |
-| `extract_paper_sources` | 抽取 Europe PMC 开放全文 XML（或网页回退）中的目标图注、代码链接、GEO/GSA 数据号 |
+| `extract_paper_sources` | 抽取 Europe PMC 开放全文 XML（或页面）中的目标图注、代码链接与 GEO/GSA 数据号 |
+| `search_preprint_and_oa` | 一次查询 OpenAlex OA 位置、Europe PMC 预印本（bioRxiv/medRxiv）、Zenodo 与 Crossref 元数据 |
+| `fetch_url` | 通用公开 URL/JSON/XML/Markdown 读取器（`Accept: */*`，自动识别 CAPTCHA/403） |
+| `read_local_pdf` | 读取或关键词检索本地合法下载的论文 PDF（支持按页读取或全文检索图注与 Methods） |
 | `search_github_repos` | 检索 GitHub 公开仓库以核验作者官方代码仓 |
 | `clone_github_repo` | 浅克隆（`--depth 1`）已核验仓库至 `jobs/<job_id>/repo/` |
 | `scan_local_repo` | 扫描本地仓库脚本、图号关键词匹配与绘图导出函数 |
-| `read_local_file` | 受限于项目工作区内的安全代码/文档片段读取 |
+| `read_local_file` | 受限于项目工作区内的安全代码/文档片段读取（禁止读取 `.env`） |
+| `write_job_file` | 严格限定在 `jobs/` 目录内写入脚本或配置文件（无法改动框架源码） |
+| `run_job_script` | 严格限定在 `jobs/` 目录内带超时运行 Python 或 R 脚本并捕获 `stdout/stderr` |
 | `get_skill_guidance` | 按阶段读取 `paper-figure-reproduction-backend` Skill 规则与参考规范 |
 | `scaffold_backend_case` | 调用 Skill `scripts/new_case.py` 生成标准复现工程骨架与 `backend_contract.json` |
 | `audit_backend_package` | 调用 Skill `scripts/audit_package.py` 执行静态合规与防泄漏检查 |
+| `visual_compare_figures` | 调用 Skill `scripts/visual_compare.py` 生成等尺寸并排对照图与差异诊断指标 |
 | `list_jobs` | 查看 `jobs/` 下已有任务状态 |
 
 ## 目录结构
@@ -101,6 +107,6 @@ python workflow_training_v0/10_agent_development/tests/test_state_engine.py
 
 ## 持续迭代计划
 
-- 补齐步数上限自动总结、通用 `fetch_url`（修复部分学术 JSON API 的 `Accept` 兼容问题）及本地合法 PDF 解析工具；
-- 接入工作区受限的代码写入与 R/Python 运行自修循环；
-- 集成自动化视觉并排对照与结构化验收报告生成。
+- 接入多模态视觉 Rubric 自动评分器（结合 `visual_compare_figures` 输出结构化验收报告）；
+- 补齐本地长篇论文 PDF 的分块检索（RAG）与方法参数自动抽取；
+- 对接前端模板包实现后端契约到 PlotXY 交互网页的自动化端到端测试。

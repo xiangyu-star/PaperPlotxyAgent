@@ -1,10 +1,11 @@
-"""Scientific literature and repository discovery helpers for PaperPlotxyAgent.
+"""Scientific literature, OA/preprint, and repository discovery helpers for PaperPlotxyAgent.
 
-Uses public scholarly APIs (Europe PMC, Crossref, GitHub REST API) with honest
-status reporting—never fabricates DOIs, repository links, or full-text content.
+Uses public scholarly APIs (Europe PMC, OpenAlex, Crossref, Zenodo, GitHub REST API)
+with honest status reporting—never fabricates DOIs, repository links, or full-text content.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import xml.etree.ElementTree as ET
@@ -14,16 +15,59 @@ import requests
 from bs4 import BeautifulSoup
 
 USER_AGENT = (
-    "PaperPlotxyAgent/1.0 (scientific-figure-reproduction; "
-    "https://github.com/PaperPlotxyAgent)"
+    "PaperPlotxyAgent/1.1 (scientific-figure-reproduction; "
+    "https://github.com/xiangyu-star/PaperPlotxyAgent)"
 )
 
 
-def _http_get(url: str, params: dict | None = None, headers: dict | None = None, timeout: int = 25) -> requests.Response:
-    req_headers = {"User-Agent": USER_AGENT}
+def _http_get(
+    url: str,
+    params: dict | None = None,
+    headers: dict | None = None,
+    timeout: int = 25,
+) -> requests.Response:
+    req_headers = {"User-Agent": USER_AGENT, "Accept": "*/*"}
     if headers:
         req_headers.update(headers)
     return requests.get(url, params=params, headers=req_headers, timeout=timeout)
+
+
+def _extract_links_and_accessions(text: str) -> dict[str, Any]:
+    code_urls = sorted(
+        set(
+            u.rstrip(".,;)]}\"'")
+            for u in re.findall(
+                r"https?://(?:github\.com|gitlab\.com|bitbucket\.org|zenodo\.org|codeocean\.com|figshare\.com|data\.mendeley\.com)/[^\s<>\"'\\)]+",
+                text,
+                re.I,
+            )
+        )
+    )
+    accessions = {
+        "GEO": sorted(set(re.findall(r"\bGSE\d+\b", text))),
+        "GSA": sorted(set(re.findall(r"\b(?:HRA\d+|CRA\d+|PRJCA\d+)\b", text))),
+        "BioProject_EGA": sorted(set(re.findall(r"\b(?:PRJNA\d+|EGAS\d+|EGAD\d+|SRP\d+)\b", text))),
+        "ArrayExpress": sorted(set(re.findall(r"\bE-MTAB-\d+\b", text))),
+        "Zenodo_DOI": sorted(set(re.findall(r"10\.5281/zenodo\.\d+", text, re.I))),
+    }
+    return {
+        "code_and_data_urls": code_urls[:30],
+        "accessions": {k: v for k, v in accessions.items() if v},
+    }
+
+
+def _looks_like_captcha_or_wall(title: str, plain: str) -> bool:
+    low = f"{title} {plain[:800]}".lower()
+    markers = (
+        "checking your browser",
+        "recaptcha",
+        "captcha",
+        "just a moment",
+        "cloudflare",
+        "access denied",
+        "enable javascript and cookies",
+    )
+    return any(m in low for m in markers)
 
 
 def resolve_paper_metadata(query: str) -> dict[str, Any]:
@@ -33,11 +77,7 @@ def resolve_paper_metadata(query: str) -> dict[str, Any]:
         return {"found": False, "error": "Empty query"}
 
     is_doi = bool(re.match(r"^10\.\d{4,9}/\S+$", cleaned))
-    epmc_queries = (
-        [f'DOI:"{cleaned}"']
-        if is_doi
-        else [f'TITLE:"{cleaned}"', cleaned]
-    )
+    epmc_queries = [f'DOI:"{cleaned}"'] if is_doi else [f'TITLE:"{cleaned}"', cleaned]
 
     candidates: list[dict[str, Any]] = []
     source_api = ""
@@ -47,6 +87,7 @@ def resolve_paper_metadata(query: str) -> dict[str, Any]:
             resp = _http_get(
                 "https://www.ebi.ac.uk/europepmc/webservices/rest/search",
                 params={"query": q, "format": "json", "resultType": "core", "pageSize": 3},
+                headers={"Accept": "application/json"},
             )
             if resp.status_code == 200:
                 results = resp.json().get("resultList", {}).get("result", [])
@@ -54,7 +95,7 @@ def resolve_paper_metadata(query: str) -> dict[str, Any]:
                     source_api = "europepmc"
                     for item in results:
                         authors = []
-                        for a in (item.get("authorList") or {}).get("author", [])[:8]:
+                        for a in (item.get("authorList") or {}).get("author", [])[:10]:
                             name = a.get("fullName") or a.get("lastName") or ""
                             if name:
                                 authors.append(name)
@@ -78,7 +119,7 @@ def resolve_paper_metadata(query: str) -> dict[str, Any]:
                                     if pmcid
                                     else (f"https://europepmc.org/article/MED/{pmid}" if pmid else "")
                                 ),
-                                "abstract_excerpt": re.sub(r"<[^>]+>", "", item.get("abstractText") or "")[:600],
+                                "abstract_excerpt": re.sub(r"<[^>]+>", "", item.get("abstractText") or "")[:700],
                             }
                         )
                     break
@@ -88,14 +129,18 @@ def resolve_paper_metadata(query: str) -> dict[str, Any]:
 
     if not candidates:
         try:
-            params = {"rows": 3}
             if is_doi:
-                url = f"https://api.crossref.org/works/{cleaned}"
-                resp = _http_get(url)
+                resp = _http_get(
+                    f"https://api.crossref.org/works/{cleaned}",
+                    headers={"Accept": "application/json"},
+                )
                 items = [resp.json().get("message", {})] if resp.status_code == 200 else []
             else:
-                params["query.title"] = cleaned
-                resp = _http_get("https://api.crossref.org/works", params=params)
+                resp = _http_get(
+                    "https://api.crossref.org/works",
+                    params={"query.title": cleaned, "rows": 3},
+                    headers={"Accept": "application/json"},
+                )
                 items = resp.json().get("message", {}).get("items", []) if resp.status_code == 200 else []
 
             if items:
@@ -105,7 +150,7 @@ def resolve_paper_metadata(query: str) -> dict[str, Any]:
                     doi = item.get("DOI", "")
                     authors = [
                         f"{a.get('given', '')} {a.get('family', '')}".strip()
-                        for a in (item.get("author") or [])[:8]
+                        for a in (item.get("author") or [])[:10]
                     ]
                     issued = (item.get("issued") or {}).get("date-parts", [[""]])
                     year = str(issued[0][0]) if issued and issued[0] else ""
@@ -137,30 +182,6 @@ def resolve_paper_metadata(query: str) -> dict[str, Any]:
         "source_api": source_api,
         "best_match": candidates[0],
         "candidates": candidates,
-    }
-
-
-def _extract_links_and_accessions(text: str) -> dict[str, list[str]]:
-    code_urls = sorted(
-        set(
-            u.rstrip(".,;)]}\"'")
-            for u in re.findall(
-                r"https?://(?:github\.com|gitlab\.com|bitbucket\.org|zenodo\.org|codeocean\.com|figshare\.com|data\.mendeley\.com)/[^\s<>\"'\\)]+",
-                text,
-                re.I,
-            )
-        )
-    )
-    accessions = {
-        "GEO": sorted(set(re.findall(r"\bGSE\d+\b", text))),
-        "GSA": sorted(set(re.findall(r"\b(?:HRA\d+|CRA\d+|PRJCA\d+)\b", text))),
-        "BioProject_EGA": sorted(set(re.findall(r"\b(?:PRJNA\d+|EGAS\d+|EGAD\d+|SRP\d+)\b", text))),
-        "ArrayExpress": sorted(set(re.findall(r"\bE-MTAB-\d+\b", text))),
-        "Zenodo_DOI": sorted(set(re.findall(r"10\.5281/zenodo\.\d+", text, re.I))),
-    }
-    return {
-        "code_and_data_urls": code_urls[:30],
-        "accessions": {k: v for k, v in accessions.items() if v},
     }
 
 
@@ -200,6 +221,7 @@ def _parse_epmc_xml(xml_text: str, figure_id: str = "") -> dict[str, Any]:
         "key resources",
         "deposition",
         "statistical",
+        "method",
     )
     for sec in root.iter("sec"):
         title_el = sec.find("title")
@@ -209,7 +231,6 @@ def _parse_epmc_xml(xml_text: str, figure_id: str = "") -> dict[str, Any]:
             if 20 <= len(sec_text) <= 8000:
                 availability_sections.append({"title": sec_title, "text": sec_text[:2500]})
 
-    # Also grab all explicit external URIs inside <ext-link>
     ext_links = sorted(
         set(
             (el.attrib.get("{http://www.w3.org/1999/xlink}href") or _xml_text(el)).strip()
@@ -224,7 +245,7 @@ def _parse_epmc_xml(xml_text: str, figure_id: str = "") -> dict[str, Any]:
         "figure_count": len(figures),
         "matched_figures": matched_figures[:3],
         "all_figure_labels": [f["label"] or f["id"] for f in figures[:25]],
-        "availability_sections": availability_sections[:8],
+        "availability_sections": availability_sections[:10],
         "code_and_data_urls": extracted["code_and_data_urls"],
         "accessions": extracted["accessions"],
     }
@@ -236,19 +257,20 @@ def extract_paper_sources(
     url: str = "",
     figure_id: str = "",
 ) -> dict[str, Any]:
-    """Fetch full-text XML (via Europe PMC) or HTML fallback to extract captions, code repos, and data accessions."""
+    """Fetch Europe PMC full-text XML (when PMCID exists) or cleanly fetch a direct URL."""
     resolved_pmcid = pmcid.strip()
-    if not resolved_pmcid and doi.strip():
+    if not resolved_pmcid and doi.strip() and not url.strip():
         meta = resolve_paper_metadata(doi.strip())
         if meta.get("found"):
             resolved_pmcid = meta["best_match"].get("pmcid", "")
 
+    xml_err = "no_pmcid"
     if resolved_pmcid:
         if not resolved_pmcid.upper().startswith("PMC"):
             resolved_pmcid = f"PMC{resolved_pmcid}"
         xml_url = f"https://www.ebi.ac.uk/europepmc/webservices/rest/{resolved_pmcid}/fullTextXML"
         try:
-            resp = _http_get(xml_url, timeout=30)
+            resp = _http_get(xml_url, headers={"Accept": "application/xml, text/xml, */*"}, timeout=30)
             if resp.status_code == 200 and "<article" in resp.text[:1000]:
                 parsed = _parse_epmc_xml(resp.text, figure_id=figure_id)
                 return {
@@ -259,12 +281,9 @@ def extract_paper_sources(
                     "figure_id": figure_id,
                     **parsed,
                 }
+            xml_err = f"HTTP {resp.status_code}"
         except Exception as e:
             xml_err = str(e)
-        else:
-            xml_err = f"HTTP {resp.status_code}"
-    else:
-        xml_err = "no_pmcid"
 
     target_url = url.strip() or (f"https://doi.org/{doi.strip()}" if doi.strip() else "")
     if not target_url:
@@ -273,39 +292,220 @@ def extract_paper_sources(
             "error": f"No accessible full-text XML ({xml_err}) and no URL/DOI provided.",
         }
 
+    fetched = fetch_url(target_url, max_chars=5000)
+    fetched["xml_fallback_reason"] = xml_err
+    return fetched
+
+
+def fetch_url(url: str, max_chars: int = 8000) -> dict[str, Any]:
+    """Cleanly fetch a JSON, XML, Markdown, plain-text, or HTML URL with Accept: */*."""
+    target = url.strip()
+    if not target.startswith(("http://", "https://")):
+        return {"ok": False, "error": f"Invalid URL: {url}"}
+
     try:
-        resp = _http_get(
-            target_url,
-            headers={"Accept": "text/html,application/xhtml+xml"},
-            timeout=25,
-        )
-        if resp.status_code != 200:
-            return {
-                "access_status": "blocked_or_paywalled",
-                "source_url": target_url,
-                "http_status": resp.status_code,
-                "xml_fallback_reason": xml_err,
-            }
-        soup = BeautifulSoup(resp.text, "html.parser")
-        plain = soup.get_text(" ", strip=True)
-        hrefs = [a["href"] for a in soup.find_all("a", href=True) if a["href"].startswith("http")]
-        extracted = _extract_links_and_accessions(plain + "\n" + "\n".join(hrefs))
+        resp = _http_get(target, headers={"Accept": "*/*"}, timeout=25)
+    except Exception as e:
+        return {"ok": False, "access_status": "fetch_failed", "source_url": target, "error": str(e)}
+
+    if resp.status_code != 200:
         return {
-            "access_status": "html_fallback",
+            "ok": False,
+            "access_status": "blocked_or_paywalled",
             "source_url": resp.url,
-            "xml_fallback_reason": xml_err,
-            "page_title": soup.title.get_text(strip=True) if soup.title else "",
+            "http_status": resp.status_code,
+            "error_excerpt": resp.text[:300],
+        }
+
+    ctype = (resp.headers.get("Content-Type") or "").lower()
+    raw_text = resp.text
+    limit = min(max(int(max_chars), 500), 12000)
+
+    if "json" in ctype or raw_text.lstrip().startswith(("{", "[")):
+        extracted = _extract_links_and_accessions(raw_text)
+        return {
+            "ok": True,
+            "access_status": "json_ok",
+            "source_url": resp.url,
+            "content_type": ctype,
             "code_and_data_urls": extracted["code_and_data_urls"],
             "accessions": extracted["accessions"],
-            "text_excerpt": plain[:2000],
+            "content": raw_text[:limit],
+            "truncated": len(raw_text) > limit,
         }
-    except Exception as e:
+
+    if "text/plain" in ctype or target.lower().endswith((".md", ".txt", ".r", ".py", ".tsv", ".csv")):
+        extracted = _extract_links_and_accessions(raw_text)
         return {
-            "access_status": "fetch_failed",
-            "source_url": target_url,
-            "xml_fallback_reason": xml_err,
-            "error": str(e),
+            "ok": True,
+            "access_status": "text_ok",
+            "source_url": resp.url,
+            "content_type": ctype,
+            "code_and_data_urls": extracted["code_and_data_urls"],
+            "accessions": extracted["accessions"],
+            "content": raw_text[:limit],
+            "truncated": len(raw_text) > limit,
         }
+
+    soup = BeautifulSoup(raw_text, "html.parser")
+    title = soup.title.get_text(strip=True) if soup.title else ""
+    plain = soup.get_text(" ", strip=True)
+    if _looks_like_captcha_or_wall(title, plain):
+        return {
+            "ok": False,
+            "access_status": "blocked_or_captcha",
+            "source_url": resp.url,
+            "page_title": title,
+            "note": "Page requires browser/CAPTCHA verification; do not scrape.",
+        }
+
+    hrefs = [a["href"] for a in soup.find_all("a", href=True) if a["href"].startswith("http")]
+    extracted = _extract_links_and_accessions(plain + "\n" + "\n".join(hrefs))
+    return {
+        "ok": True,
+        "access_status": "html_ok",
+        "source_url": resp.url,
+        "page_title": title,
+        "code_and_data_urls": extracted["code_and_data_urls"],
+        "accessions": extracted["accessions"],
+        "content": plain[:limit],
+        "truncated": len(plain) > limit,
+    }
+
+
+def search_preprint_and_oa(title: str = "", doi: str = "") -> dict[str, Any]:
+    """Query legal open-access & preprint metadata across OpenAlex, Europe PMC Preprints, Zenodo, and Crossref."""
+    out: dict[str, Any] = {
+        "doi": doi,
+        "title": title,
+        "openalex": {},
+        "preprints": [],
+        "zenodo_records": [],
+        "crossref_summary": {},
+    }
+
+    # 1. OpenAlex OA locations
+    try:
+        if doi.strip():
+            oa_url = f"https://api.openalex.org/works/https://doi.org/{doi.strip()}"
+            resp = _http_get(oa_url, headers={"Accept": "application/json"}, timeout=20)
+            work = resp.json() if resp.status_code == 200 else {}
+        elif title.strip():
+            resp = _http_get(
+                "https://api.openalex.org/works",
+                params={"search": title.strip(), "per-page": 2},
+                headers={"Accept": "application/json"},
+                timeout=20,
+            )
+            results = resp.json().get("results", []) if resp.status_code == 200 else []
+            work = results[0] if results else {}
+        else:
+            work = {}
+
+        if work:
+            locs = []
+            for loc in (work.get("locations") or [])[:8]:
+                locs.append(
+                    {
+                        "is_oa": loc.get("is_oa"),
+                        "landing_page_url": loc.get("landing_page_url"),
+                        "pdf_url": loc.get("pdf_url"),
+                        "source_name": (loc.get("source") or {}).get("display_name"),
+                    }
+                )
+            out["openalex"] = {
+                "id": work.get("id", ""),
+                "title": work.get("title", ""),
+                "is_oa": (work.get("open_access") or {}).get("is_oa"),
+                "oa_status": (work.get("open_access") or {}).get("oa_status"),
+                "oa_url": (work.get("open_access") or {}).get("oa_url"),
+                "locations": locs,
+            }
+    except Exception as e:
+        out["openalex"] = {"error": str(e)}
+
+    # 2. Europe PMC Preprints (bioRxiv / medRxiv)
+    if title.strip():
+        try:
+            short_title = " ".join(title.strip().split()[:10])
+            resp = _http_get(
+                "https://www.ebi.ac.uk/europepmc/webservices/rest/search",
+                params={
+                    "query": f'SRC:PPR AND "{short_title}"',
+                    "format": "json",
+                    "resultType": "core",
+                    "pageSize": 3,
+                },
+                headers={"Accept": "application/json"},
+                timeout=20,
+            )
+            if resp.status_code == 200:
+                for item in resp.json().get("resultList", {}).get("result", []):
+                    out["preprints"].append(
+                        {
+                            "title": item.get("title", ""),
+                            "doi": item.get("doi", ""),
+                            "id": item.get("id", ""),
+                            "pubYear": item.get("pubYear", ""),
+                            "publisher": item.get("bookOrReportDetails", {}).get("publisher", "")
+                            or item.get("journalTitle", ""),
+                            "url": f"https://doi.org/{item['doi']}" if item.get("doi") else "",
+                        }
+                    )
+        except Exception as e:
+            out["preprints"] = [{"error": str(e)}]
+
+    # 3. Zenodo search (code/data archives)
+    zenodo_q = f'"{doi.strip()}"' if doi.strip() else f'"{title.strip()}"'
+    if zenodo_q != '""':
+        try:
+            resp = _http_get(
+                "https://zenodo.org/api/records",
+                params={"q": zenodo_q, "size": 5},
+                headers={"Accept": "application/json"},
+                timeout=20,
+            )
+            if resp.status_code == 200:
+                hits = (resp.json().get("hits") or {}).get("hits") or []
+                for h in hits:
+                    meta = h.get("metadata") or {}
+                    out["zenodo_records"].append(
+                        {
+                            "title": meta.get("title", ""),
+                            "doi": h.get("doi", ""),
+                            "html_url": (h.get("links") or {}).get("self_html")
+                            or f"https://zenodo.org/records/{h.get('id', '')}",
+                            "resource_type": (meta.get("resource_type") or {}).get("type", ""),
+                            "description_excerpt": re.sub(r"<[^>]+>", "", meta.get("description") or "")[:300],
+                        }
+                    )
+        except Exception as e:
+            out["zenodo_records"] = [{"error": str(e)}]
+
+    # 4. Crossref metadata & update/correction info
+    if doi.strip():
+        try:
+            resp = _http_get(
+                f"https://api.crossref.org/works/{doi.strip()}",
+                headers={"Accept": "application/json"},
+                timeout=20,
+            )
+            if resp.status_code == 200:
+                msg = resp.json().get("message", {})
+                out["crossref_summary"] = {
+                    "publisher": msg.get("publisher", ""),
+                    "container_title": (msg.get("container-title") or [""])[0],
+                    "authors": [
+                        f"{a.get('given', '')} {a.get('family', '')}".strip()
+                        for a in (msg.get("author") or [])[:12]
+                    ],
+                    "has_updates": bool(msg.get("update-to") or msg.get("updated-by")),
+                    "links": [l.get("URL") for l in (msg.get("link") or [])[:5] if l.get("URL")],
+                }
+        except Exception as e:
+            out["crossref_summary"] = {"error": str(e)}
+
+    return out
 
 
 def search_github_repos(query: str, per_page: int = 5) -> dict[str, Any]:

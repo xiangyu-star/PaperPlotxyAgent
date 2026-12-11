@@ -56,8 +56,7 @@ class OpenAIProvider(LLMProvider):
     def _should_use_responses_api(self, has_tools: bool) -> bool:
         m = self.model.lower()
         return (
-            has_tools
-            and self._supports_reasoning_effort()
+            self._supports_reasoning_effort()
             and bool(self.reasoning_effort)
             and self.reasoning_effort.lower() != "none"
             and m.startswith(("gpt-5", "gpt-6"))
