@@ -362,6 +362,53 @@ def build_default_registry(project_root: str | Path) -> ToolRegistry:
         target.write_text(content, encoding="utf-8")
         return {"ok": True, "file_path": str(target), "bytes_written": target.stat().st_size}
 
+    def _download_to_job(url: str, rel_path: str) -> dict:
+        """Download a public file (Source Data xlsx/tsv/csv, reference figure png, etc.) strictly into jobs/ and record SHA-256."""
+        import hashlib
+        import requests
+
+        target_url = url.strip()
+        if not target_url.startswith(("http://", "https://")):
+            return {"ok": False, "error": f"Invalid URL: {url}"}
+        cleaned = rel_path.strip().lstrip("/\\")
+        if cleaned.lower().startswith("jobs/") or cleaned.lower().startswith("jobs\\"):
+            cleaned = cleaned[5:]
+        target = (jobs_root / cleaned).resolve()
+        try:
+            target.relative_to(jobs_root)
+        except ValueError:
+            return {"ok": False, "error": f"Access denied: download_to_job may only write inside {jobs_root}"}
+        target.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            resp = requests.get(
+                target_url,
+                headers={"User-Agent": "PaperPlotxyAgent/1.1", "Accept": "*/*"},
+                timeout=60,
+                stream=True,
+            )
+            if resp.status_code != 200:
+                return {"ok": False, "http_status": resp.status_code, "url": resp.url}
+            h = hashlib.sha256()
+            size = 0
+            with open(target, "wb") as f:
+                for chunk in resp.iter_content(chunk_size=65536):
+                    if chunk:
+                        f.write(chunk)
+                        h.update(chunk)
+                        size += len(chunk)
+                        if size > 150 * 1024 * 1024:
+                            return {"ok": False, "error": "File exceeded 150 MB safety limit"}
+            return {
+                "ok": True,
+                "url": resp.url,
+                "file_path": str(target),
+                "size_bytes": size,
+                "sha256": h.hexdigest(),
+                "content_type": resp.headers.get("Content-Type", ""),
+            }
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
     def _run_job_script(
         script_path: str,
         language: str = "python",
@@ -636,6 +683,20 @@ def build_default_registry(project_root: str | Path) -> ToolRegistry:
             "required": ["rel_path", "content"],
         },
         handler=_write_job_file,
+    )
+
+    registry.register(
+        name="download_to_job",
+        description="Download a public file (e.g., Nature Source Data .xlsx/.csv/.tsv or reference figure .png/.webp) strictly into jobs/ and return its local path, size, and SHA-256.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "url": {"type": "string", "description": "Verified HTTPS download URL."},
+                "rel_path": {"type": "string", "description": "Destination path relative to jobs/ (e.g., 'case1/source_data.xlsx')."},
+            },
+            "required": ["url", "rel_path"],
+        },
+        handler=_download_to_job,
     )
 
     registry.register(

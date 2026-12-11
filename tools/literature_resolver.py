@@ -37,7 +37,7 @@ def _extract_links_and_accessions(text: str) -> dict[str, Any]:
         set(
             u.rstrip(".,;)]}\"'")
             for u in re.findall(
-                r"https?://(?:github\.com|gitlab\.com|bitbucket\.org|zenodo\.org|codeocean\.com|figshare\.com|data\.mendeley\.com)/[^\s<>\"'\\)]+",
+                r"https?://(?:github\.com|gitlab\.com|bitbucket\.org|zenodo\.org|codeocean\.com|figshare\.com|data\.mendeley\.com|static-content\.springer\.com|media\.springernature\.com)/[^\s<>\"'\\)]+",
                 text,
                 re.I,
             )
@@ -51,7 +51,7 @@ def _extract_links_and_accessions(text: str) -> dict[str, Any]:
         "Zenodo_DOI": sorted(set(re.findall(r"10\.5281/zenodo\.\d+", text, re.I))),
     }
     return {
-        "code_and_data_urls": code_urls[:30],
+        "code_and_data_urls": code_urls[:60],
         "accessions": {k: v for k, v in accessions.items() if v},
     }
 
@@ -359,8 +359,10 @@ def fetch_url(url: str, max_chars: int = 8000) -> dict[str, Any]:
             "note": "Page requires browser/CAPTCHA verification; do not scrape.",
         }
 
-    hrefs = [a["href"] for a in soup.find_all("a", href=True) if a["href"].startswith("http")]
-    extracted = _extract_links_and_accessions(plain + "\n" + "\n".join(hrefs))
+    hrefs = [a["href"] for a in soup.find_all("a", href=True) if a["href"].startswith(("http", "//"))]
+    srcs = [img["src"] for img in soup.find_all("img", src=True) if img["src"].startswith(("http", "//"))]
+    norm_urls = [("https:" + u if u.startswith("//") else u) for u in (hrefs + srcs)]
+    extracted = _extract_links_and_accessions(plain + "\n" + "\n".join(norm_urls))
     return {
         "ok": True,
         "access_status": "html_ok",

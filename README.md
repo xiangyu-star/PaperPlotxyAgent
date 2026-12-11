@@ -9,14 +9,15 @@
 - **领域 Skill 规范驱动**：集成 [`paper-figure-reproduction-backend`](https://github.com/xiangyu-star/paper-figure-reproduction-backend) Skill，要求源码与数据来源可追溯，遇到缺数据或付费墙时如实报告状态而非编造结果。
 - **状态机与回归测试**：内置编排与状态引擎测试套件（`test_orchestrator.py` 49 项 + `test_state_engine.py` 51 项）。
 
-## 内置工具列表（`agent/react_tool_agent.py`，共 16 项）
+## 内置工具列表（`agent/react_tool_agent.py`，共 17 项）
 
 | 工具名 | 功能说明 |
 | :--- | :--- |
 | `resolve_paper_metadata` | 通过 Europe PMC / Crossref 解析论文标题或 DOI，获取期刊、年份、DOI、PMID、PMCID |
 | `extract_paper_sources` | 抽取 Europe PMC 开放全文 XML（或页面）中的目标图注、代码链接与 GEO/GSA 数据号 |
 | `search_preprint_and_oa` | 一次查询 OpenAlex OA 位置、Europe PMC 预印本（bioRxiv/medRxiv）、Zenodo 与 Crossref 元数据 |
-| `fetch_url` | 通用公开 URL/JSON/XML/Markdown 读取器（`Accept: */*`，自动识别 CAPTCHA/403） |
+| `fetch_url` | 通用公开 URL/JSON/XML/Markdown 读取器（`Accept: */*`，自动抽取 Nature Source Data/参考图链接并识别 CAPTCHA/403） |
+| `download_to_job` | 安全下载公开数据/参考图文件至 `jobs/` 目录内并自动计算 SHA-256 哈希 |
 | `read_local_pdf` | 读取或关键词检索本地合法下载的论文 PDF（支持按页读取或全文检索图注与 Methods） |
 | `search_github_repos` | 检索 GitHub 公开仓库以核验作者官方代码仓 |
 | `clone_github_repo` | 浅克隆（`--depth 1`）已核验仓库至 `jobs/<job_id>/repo/` |
