@@ -25,6 +25,8 @@ from typing import Any
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
+from tools.pdf_text_audit import audit_pdf_text_collisions, render_text_collision_grid
+
 
 VISUAL_CRITIC_SYSTEM_PROMPT = """You are an exacting Scientific Figure Visual QA Reviewer for top-tier biomedical journals (Nature / Cell / Science).
 You will be given three diagnostic images comparing a reproduced figure (LEFT) against the published reference panel (RIGHT):
@@ -39,11 +41,13 @@ STRICT RULES:
 2. Separate **fixable rendering/layout/styling defects** (`blocking_defects`) from **legitimate data differences** (`expected_data_differences`, e.g., when status is `APPROXIMATE_PUBLIC_RECONSTRUCTION`, total gene count or sector arc ratios may differ slightly and MUST NOT be fabricated to mimic the reference).
 3. Publication subfigure corner letters (`a`, `b`, `c`, `d`) MUST NOT appear on the reproduced figure by default: if the Generated figure still draws a corner panel letter (`a`/`b`/`c`/`d`), flag it as a defect; if the Reference has `a`/`d` and the Generated omits it, that is CORRECT (do NOT ask the agent to add `a`/`b`/`c`/`d`!).
 4. Axis spines, panel borders, and ticks on the Generated figure should be uniform and crisp (0.5–0.8 pt); flag any mismatched thick black divider bars or jagged borders.
-5. Be concrete and geometric in every defect: name the exact region (`H1`–`H4` or clock position / subplot), describe what Reference shows vs what Generated shows, and give an exact actionable fix instruction (e.g., rotation angle `start.degree`, track order inner-to-outer, radial vs tangential text facing, moving significance stars outside gene labels, matching color family/saturation/alpha, removing label overlap/clipping, fixing legend placement).
-6. Distinguish **blocking_defects** vs **minor_polish** rigorously so refinement converges instead of oscillating:
-   - `blocking_defects` MUST ONLY contain clearly visible rendering/layout/semantic defects at normal publication viewing scale (e.g., wrong orientation/rotation, wrong track/layer order, missing/broken layer, wrong color family/hue, unreadable/overlapping/flipped/clipped labels, wrong text capitalization/superscripts, missing/misplaced significance marks, unwanted corner tag `a`/`b`/`c`/`d`, or glaringly thick/missing axis spines/borders).
-   - `minor_polish` is for subtle micro-aesthetic nuances mainly visible under zoomed hotspot magnification when the overall color family, geometry, track hierarchy, typography, and legibility are already faithful (e.g., ±10–15% chord/ribbon alpha nuance, tiny sub-pixel stroke-edge contrast, minor raster anti-aliasing differences). NEVER escalate such micro-polish into `blocking_defects`.
-   - Set `verdict = "PASS"` when `overall_score >= 85` AND `blocking_defects` is empty (all structural, layout, track-hierarchy, color-family, label-legibility, annotation, and cleanliness criteria are resolved; optional `minor_polish` notes are allowed on a `PASS`). Otherwise set `verdict = "NEEDS_REFINEMENT"`.
+5. Be concrete and geometric in every defect: name the exact region (`H1`–`H4`, `T1`–`T4` text-collision crops, or clock position / subplot), describe what Reference shows vs what Generated shows, and give an exact actionable fix instruction (e.g., rotation angle `start.degree`, track order inner-to-outer, radial vs tangential text facing, enlarging outer ring radius or reducing peripheral label font size / increasing label spacing to eliminate EVERY text overlap, moving significance stars outside gene labels, matching color family/saturation/alpha, removing label clipping, fixing legend placement).
+6. **ZERO TEXT OVERLAP / CLIPPING RULE (NON-NEGOTIABLE)**:
+   - Overlapping text labels (gene names colliding with neighboring gene names, labels colliding with significance stars/NS, ticks colliding with titles) or clipped text at canvas edges are ALWAYS `priority: "high"` `blocking_defects`—NEVER downgrade text overlaps to `minor_polish` and NEVER return `verdict = "PASS"` when a PDF text-collision audit reports overlapping or clipped labels!
+7. Distinguish **blocking_defects** vs **minor_polish** rigorously so refinement converges instead of oscillating:
+   - `blocking_defects` MUST ONLY contain clearly visible rendering/layout/semantic defects at normal publication viewing scale (e.g., ANY text overlap or clipping, wrong orientation/rotation, wrong track/layer order, missing/broken layer, wrong color family/hue, unreadable/flipped labels, wrong text capitalization/superscripts, missing/misplaced significance marks, unwanted corner tag `a`/`b`/`c`/`d`, or glaringly thick/missing axis spines/borders).
+   - `minor_polish` is for subtle micro-aesthetic nuances mainly visible under zoomed hotspot magnification when text legibility (0 overlaps!), color family, geometry, track hierarchy, typography, and annotations are already faithful (e.g., ±10–15% chord/ribbon alpha nuance, tiny sub-pixel stroke-edge contrast, minor raster anti-aliasing differences). NEVER escalate such micro-polish into `blocking_defects`.
+   - Set `verdict = "PASS"` when `overall_score >= 85` AND `blocking_defects` is empty AND zero text overlaps/clipping exist. Otherwise set `verdict = "NEEDS_REFINEMENT"`.
 
 Return ONLY a valid JSON object (no markdown prose outside JSON) with this exact schema:
 {
@@ -363,6 +367,33 @@ def critique_figure_pair(
         num_hotspots=4,
     )
 
+    # Automatic sibling PDF rotated-OBB text-collision & clipping audit (figure-agnostic!)
+    sibling_pdf = Path(generated_image).resolve().with_suffix(".pdf")
+    text_audit: dict[str, Any] = {"available": False, "collision_count": 0, "clipped_count": 0}
+    collision_grid_path: str | None = None
+    if sibling_pdf.is_file():
+        text_audit = audit_pdf_text_collisions(sibling_pdf)
+        if text_audit.get("available") and (
+            text_audit.get("collision_count", 0) > 0 or text_audit.get("clipped_count", 0) > 0
+        ):
+            collision_grid_path = render_text_collision_grid(
+                sibling_pdf,
+                text_audit,
+                round_dir / "text_collision_grid.png",
+            )
+
+    text_audit_summary = {
+        "available": text_audit.get("available", False),
+        "total_labels": text_audit.get("total_labels", 0),
+        "collision_count": text_audit.get("collision_count", 0),
+        "clipped_count": text_audit.get("clipped_count", 0),
+        "top_collisions": [
+            f"{c['label_a']} <-> {c['label_b']} (pen={c['penetration_pt']}pt, sizes={c['size_a_pt']}/{c['size_b_pt']}pt)"
+            for c in (text_audit.get("top_collisions") or [])[:12]
+        ],
+        "clipped_labels": [c["text"] for c in (text_audit.get("clipped_labels") or [])[:8]],
+    }
+
     hotspots_desc = "\n".join(
         f"- {h['id']} ({h['location']}, norm_box={h['bbox_norm']}, diff={h['mean_diff']})"
         for h in diff_info["hotspots"]
@@ -371,11 +402,12 @@ def critique_figure_pair(
         f"Visual QA Round: {round_index}\n"
         f"Figure Context: {figure_context or 'Scientific figure reproduction'}\n"
         f"Quantitative Alignment Metrics: {json.dumps(diff_info['metrics'], ensure_ascii=False)}\n"
-        f"Auto-Detected Top-4 Discrepancy Hotspots:\n{hotspots_desc}\n\n"
+        f"Deterministic PDF Text Collision & Clipping Audit: {json.dumps(text_audit_summary, ensure_ascii=False)}\n"
+        f"Auto-Detected Top-4 Color/Spatial Discrepancy Hotspots:\n{hotspots_desc}\n\n"
         "Carefully compare the Generated figure (LEFT) against the Published Reference (RIGHT) across the global "
-        "side-by-side, all four zoomed hotspot crops (H1–H4), and the discrepancy heatmap. "
-        "Identify every concrete visual/layout/orientation/track/color/label/annotation/line-weight defect with exact "
-        "region coordinates and actionable plotting fixes, while separating legitimate data differences from rendering bugs. "
+        "side-by-side, all four zoomed hotspot crops (H1–H4), the discrepancy heatmap, AND the zoomed text-collision "
+        "crops (T1–T4, if provided). If ANY text labels overlap or clip, you MUST flag them as high-priority blocking_defects "
+        "and NEVER return PASS. Separate legitimate data differences from rendering bugs. "
         "Return ONLY the structured JSON object specified in the system prompt."
     )
 
@@ -384,6 +416,10 @@ def critique_figure_pair(
         ("hotspot_grid (2x2 zoomed H1-H4 crops, LEFT=Generated, RIGHT=Reference)", diff_info["artifacts"]["hotspot_grid"]),
         ("abs_diff_heatmap (spatial discrepancy map with H1-H4 boxes)", diff_info["artifacts"]["diff_heatmap"]),
     ]
+    if collision_grid_path:
+        image_inputs.append(
+            ("text_collision_grid (2x2 zoomed T1-T4 PDF text-overlap/clipping crops with red boxes)", collision_grid_path)
+        )
 
     raw_response = provider.analyze_images_prompt(
         image_paths=image_inputs,
@@ -394,18 +430,45 @@ def critique_figure_pair(
     )
     critique = _parse_json_lenient(raw_response)
 
-    # Enforce strict verdict consistency: never PASS if blocking_defects is non-empty or score < 85
-    blocking = critique.get("blocking_defects") or []
+    # Enforce strict verdict consistency:
+    # 1. NEVER PASS if PDF text-collision audit found overlapping or clipped labels!
+    blocking = list(critique.get("blocking_defects") or [])
+    col_cnt = int(text_audit.get("collision_count", 0) or 0)
+    clip_cnt = int(text_audit.get("clipped_count", 0) or 0)
+    has_text_fail = bool(text_audit.get("available")) and (col_cnt > 0 or clip_cnt > 0)
+    if has_text_fail:
+        already_flagged = any(
+            d.get("category") in {"labels_and_typography", "annotations_and_significance"}
+            and any(k in json.dumps(d, ensure_ascii=False).lower() for k in ("overlap", "collid", "clip", "重叠", "裁切"))
+            for d in blocking
+            if isinstance(d, dict)
+        )
+        if not already_flagged:
+            blocking.insert(
+                0,
+                {
+                    "id": "V_TEXT_OVERLAP",
+                    "priority": "high",
+                    "region": "Zoomed T1–T4 text collision regions (see text_collision_grid.png)",
+                    "category": "labels_and_typography",
+                    "reference_observation": "Text labels, ticks, and significance annotations remain clearly separated with zero overlapping letters or page clipping.",
+                    "generated_observation": f"Deterministic PDF OBB audit detected {col_cnt} overlapping text-label pairs and {clip_cnt} clipped labels: {text_audit_summary['top_collisions'][:6]}",
+                    "fix_instruction": "Eliminate ALL text overlaps and clipping by enlarging the label-ring / plotting radius toward the canvas bounds, adjusting peripheral label font size/cex or repel spacing to match available pitch, and pushing outer significance marks beyond the longest radial label.",
+                },
+            )
+        critique["verdict"] = "NEEDS_REFINEMENT"
+
+    # 2. Never PASS if blocking_defects is non-empty or score < 85
     score = critique.get("overall_score")
     if blocking or (isinstance(score, (int, float)) and score < 85):
         critique["verdict"] = "NEEDS_REFINEMENT"
 
     # Anti-oscillation convergence signal for multi-round refinement:
-    # when >=3 rounds are complete and all structural/layout/typography/annotation/cleanliness
-    # dimensions are strong (>=85..95), flag convergence so the agent stops chasing +/-10% alpha tweaks.
+    # NEVER converge if deterministic PDF text collisions or clipping remain!
     dims = critique.get("dimension_scores") or {}
     structural_ok = (
-        isinstance(score, (int, float))
+        not has_text_fail
+        and isinstance(score, (int, float))
         and score >= 82
         and float(dims.get("global_orientation_and_geometry", 0) or 0) >= 88
         and float(dims.get("tracks_and_layers_hierarchy", 0) or 0) >= 88
@@ -413,12 +476,19 @@ def critique_figure_pair(
         and float(dims.get("annotations_and_significance", 0) or 0) >= 85
         and float(dims.get("cleanliness_and_no_corner_tag", 0) or 0) >= 95
     )
-    if critique.get("verdict") == "PASS":
+    if critique.get("verdict") == "PASS" and not has_text_fail:
         convergence_status = "PASSED"
     elif int(round_index) >= 3 and structural_ok:
         convergence_status = "CONVERGED_READY_FOR_RELEASE"
     else:
         convergence_status = "REFINING"
+
+    artifacts_out = {
+        **diff_info["artifacts"],
+        "critique_json": str(round_dir / f"critique_round_{int(round_index)}.json"),
+    }
+    if collision_grid_path:
+        artifacts_out["text_collision_grid"] = collision_grid_path
 
     result = {
         "ok": not critique.get("parse_error", False),
@@ -431,12 +501,10 @@ def critique_figure_pair(
         "blocking_defects": blocking,
         "minor_polish": critique.get("minor_polish") or [],
         "expected_data_differences": critique.get("expected_data_differences") or [],
+        "text_collision_audit": text_audit_summary,
         "metrics": diff_info["metrics"],
         "hotspots": diff_info["hotspots"],
-        "artifacts": {
-            **diff_info["artifacts"],
-            "critique_json": str(round_dir / f"critique_round_{int(round_index)}.json"),
-        },
+        "artifacts": artifacts_out,
     }
     if critique.get("parse_error"):
         result["raw_response"] = critique.get("raw_response", "")

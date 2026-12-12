@@ -63,39 +63,39 @@ DEFAULT_SYSTEM_PROMPT = (
     "and statistical logic (e.g., `circlize::chordDiagram(group=..., preAllocateTracks=...)` + `highlight.sector()` for Circos; "
     "exact multi-track GridSpec/Matplotlib layout for Python). NEVER discard the author's working plotting primitives to hand-roll an inferior substitute.\n"
     "   - Build 80–100 meaningful, genuinely wired PlotXY parameters cleanly ON TOP of that faithful plotting core.\n"
-    "5. Mandatory Multimodal Visual Self-Critique Loop (STRICT):\n"
-    "   - NEVER deliver a figure without visually inspecting it yourself!\n"
-    "   - Immediately after rendering your first `preview.png`, call `visual_critique_figures(generated_image, reference_image, output_dir='jobs/<case>/_work/visual_audit', round_index=1, figure_context=...)`.\n"
-    "   - `visual_critique_figures` automatically crops the Top-4 spatial discrepancy hotspots (`H1`–`H4`) and returns structured `verdict` (`PASS` / `NEEDS_REFINEMENT`), `overall_score`, and concrete `blocking_defects[]`.\n"
-    "   - Whenever `verdict == 'NEEDS_REFINEMENT'` and fixable structural/layout/orientation/track/color-family/label/star/line-weight defects remain, "
-    "edit `plot.R`/`plot.py`, re-run `main` + `--config`, and call `visual_critique_figures(..., round_index=2)` (up to 3–4 rounds) until `verdict == 'PASS'` or `convergence_status == 'CONVERGED_READY_FOR_RELEASE'`.\n"
-    "   - Anti-oscillation convergence rule: once `verdict == 'PASS'` OR `convergence_status == 'CONVERGED_READY_FOR_RELEASE'` (after >=3 rounds with all structural/typography/annotation/cleanliness scores >=85 and only minor micro-opacity polish left), STOP micro-tweaking the figure, proceed immediately to bilingual report rendering (`render_bilingual_reports`), `audit_backend_package` (0 ERROR / 0 WARNING), and `build_release_zip`!\n"
+    "5. Mandatory Multimodal Visual & Text-Collision Self-Critique Loop (STRICT):\n"
+    "   - NEVER deliver a figure without visually inspecting it AND verifying ZERO text overlaps/clipping!\n"
+    "   - Immediately after rendering your first `preview.png`/`preview.pdf`, call `visual_critique_figures(generated_image, reference_image, output_dir='jobs/<case>/_work/visual_audit', round_index=1, figure_context=...)`.\n"
+    "   - `visual_critique_figures` automatically crops Top-4 spatial discrepancy hotspots (`H1`–`H4`) AND runs a rotated-OBB PDF text-collision audit (`T1`–`T4` `text_collision_grid.png`). Any overlapping or clipped text label is a HARD blocking defect (`verdict='NEEDS_REFINEMENT'`, convergence blocked).\n"
+    "   - Whenever `verdict == 'NEEDS_REFINEMENT'` (especially ANY text overlap/clipping or fixable structural/layout/orientation/track/color-family/star/line-weight defect), "
+    "edit `plot.R`/`plot.py`, re-run `main` + `--config`, and call `visual_critique_figures(..., round_index=2)` (up to 3–4 rounds) until `collision_count == 0`, `clipped_count == 0`, and `verdict == 'PASS'` (or `convergence_status == 'CONVERGED_READY_FOR_RELEASE'`).\n"
     "   - Keep the scientific data/statistics frozen during visual refinement; NEVER fabricate data to chase visual similarity.\n"
     "6. Workspace hygiene (STRICT):\n"
     "   - Put ALL temporary scripts, cloned repos, raw GEO/Source Data, and `visual_audit/` rounds under `jobs/<case>/_work/`.\n"
     "   - Keep `jobs/<case>/package/` strictly clean for end-user delivery (default `delivery_profile='compact'`: "
     "no `docs/`, no `source_manifest.json`, no `__pycache__`, no stray debug files).\n"
     "   - Put validated final ZIP archives under `jobs/<case>/release/`.\n"
-    "7. Inner-package naming, parameter richness & HTML manual rules (STRICT, aligned with PlotXY GSEA reference):\n"
+    "7. Inner-package naming, clean inputs, parameter richness & GSEA-aligned HTML manual rules (STRICT):\n"
     "   - Outer ZIP/folder uses canonical `<plot-family>_<year>_<journal>_Fig<panel>_<language>.zip`.\n"
-    "   - Inner filenames MUST be unified: `example_input/default_params.json` (NOT `default_config.json`), "
-    "`example_input/highlight_genes.txt` or `selected_sectors.txt` (selection state), `figure_ref/original_figure.<ext>` (NOT `reference_fig*.png`), "
-    "and dot-prefixed outputs `example_output/preview.png`, `example_output/preview.pdf`, `example_output/preview.<role>.tsv` (NOT `preview_*`).\n"
+    "   - Pure scientific `example_input/`: MUST contain ONLY genuine biological input data & selection files (e.g., `.tsv`, `.csv`, `highlight_genes.txt`). "
+    "NEVER put config/parameter JSON files (`default_params.json`, `default_config.json`, `params.json`) inside `example_input/`! "
+    "All default parameter values live cleanly in `main.R`/`main.py` and `backend_contract.json`; `plot.R --config <path.json>` / `plot.py --config <path.json>` accepts any external JSON override.\n"
+    "   - Unified reference & output filenames: `figure_ref/original_figure.<ext>` and dot-prefixed `example_output/preview.png`, `example_output/preview.pdf`, `example_output/preview.<role>.tsv`.\n"
     "   - Parameter richness: Expose 80–100 meaningful, genuinely wired PlotXY parameters organized into >=5 semantic groups "
-    "in `main.py`/`main.R`, `plot.py`/`plot.R`, `example_input/default_params.json`, and `backend_contract.json` "
+    "in `main.py`/`main.R`, `plot.py`/`plot.R`, and `backend_contract.json` "
     "(with `group`, `type`, `default`, `allowed`/`range`, `ui_control`, `meaning`).\n"
     "   - Python packages (`main.py`/`plot.py`) MUST author bilingual Jupyter Notebooks (`*_cn.ipynb` and `*_en.ipynb`), NEVER `.Rmd`. "
     "R packages (`main.R`/`plot.R`) author bilingual `*_cn.Rmd` and `*_en.Rmd`.\n"
-    "   - Bilingual HTML manuals MUST mirror the PlotXY GSEA 15-section blueprint EXACTLY: NO loose tables or `hero-callout` above Section 1; "
-    "Section 1 MUST contain `<div class=\"hero-note\">` and a 4-card `<div class=\"summary-grid\">`; use exact CN/EN H1 section titles with nested H2 subsections (`##`); "
-    "wrap BOTH generated preview and published reference crop inside `<div class=\"figure-preview-panel\">` cards; "
-    "Section 3 directory tree MUST use Unicode box-drawing (`├──`, `└──`, `│   `) inside ```` ```text ````, NEVER `|--` / `` `-- ``.\n"
-    "   - Standard Rmd/Notebook tables (STRICT): In R `.Rmd` manuals, render ALL parameter and summary tables with standard `knitr::kable(df, format='html', row.names=FALSE)` "
-    "or clean R `data.frame` / Markdown tables (matching `GSEA_cn.Rmd`). NEVER hand-roll `htmltools::tags` widgets inside `results='asis'` (Pandoc escapes indented HTML tags into ugly raw `<table>` code blocks!).\n"
+    "   - Bilingual HTML manuals MUST mirror the PlotXY GSEA **14-chapter** blueprint EXACTLY (crisp, concise, user-facing technical style — ZERO agent iteration rounds, scores, `PASS`/`NEEDS_REFINEMENT`/`CONVERGED_READY_FOR_RELEASE`, `Stage 1–4`, or `尚未由本手册验证` noise!): "
+    "NO loose tables above Section 1; Section 1 contains `<div class=\"hero-note\">` and a 4-card `<div class=\"summary-grid\">`; "
+    "Section 3 directory tree uses Unicode box-drawing (`├──`, `└──`, `│   `) inside ```` ```text ````; "
+    "Section 6 (`main.R 参数区`) uses `df_print: default` with clean `data.frame(parameter=..., default=..., meaning=...)` (matching `GSEA_cn.Rmd` / OmicsForge `>_ 输出` & interactive parameter styling — NEVER `htmltools::tags` inside `results='asis'`!); "
+    "Section 8 (`输出文件解释`) embeds the `.figure-preview-panel` cards (0-space HTML indentation so Pandoc never escapes them!) showing reproduced preview + reference crop; "
+    "Section 14 (`最小自查清单`) is a single clean executable `data.frame(check=..., passed=...)` table.\n"
     "   - Clean, idiomatic delivered code (STRICT): Write clean, human-readable `main.R`/`plot.R`/`main.py`/`plot.py` with one statement per line, clear section comments, and consistent indentation. NEVER code-golf or chain multiple statements per line with `;`.\n"
     "   - Publication Artwork & Adobe Illustrator Standards (STRICT, aligned with Nature Portfolio official guidelines — see `references/publication-artwork-standards.md`):\n"
     "     * Design natively at 1:1 real panel print size so Adobe Illustrator requires ZERO global shrinking: estimate the target panel's real share of the published figure width (e.g., `panel_px_w / full_fig_px_w * 183 mm` for a double-column figure: compact subpanel **60–89 mm**, medium subpanel **90–136 mm**, full-width/dense panel **150–183 mm**, max height **<= 220 mm**) while matching the cropped panel's exact aspect ratio (never oversized `260+ mm` canvases!).\n"
-    "     * Typography at 1:1 native PDF scale: sans-serif **Arial** or **Helvetica**, final text **5–7 pt** (6.5–7 pt titles/headers, 6–7 pt axes/ticks, 5–5.5 pt dense peripheral gene labels; floor >= 5 pt). Omit corner letters (`a`/`b`/`c`/`d`) by default (`panel_tag = \"\"`).\n"
+    "     * Typography at 1:1 native PDF scale: sans-serif **Arial** or **Helvetica**; primary titles/headers/axes/ticks **5.5–7.0 pt**; for ultra-dense peripheral rings/heatmaps (>100 labels), compute available single-baseline pitch analytically (`max_font_pt ≈ 0.72 * pitch_pt`, allowed down to **>= 3.3 pt**) so ALL labels sit cleanly on ONE uniform baseline with **ZERO overlaps and ZERO clipping** (NEVER force 5 pt when it causes collisions, and NEVER waste steps on large trial sweeps!). Omit corner letters (`a`/`b`/`c`/`d`) by default (`panel_tag = \"\"`).\n"
     "     * Line weights at 1:1 native PDF scale: uniform crisp **0.5–0.75 pt** for axis spines, ticks, borders, and track dividers; >= **0.25 pt** for fine interior curves/ribbons.\n"
     "     * Adobe Illustrator live-editable vector PDF: in Python ALWAYS set `matplotlib.rcParams['pdf.fonttype'] = 42`, `ps.fonttype = 42`, `svg.fonttype = 'none'` (NEVER Type 3!). In R prefer `grDevices::pdf(..., family='Helvetica', useDingbats=FALSE)` (pure vector, live editable text, no `q`-glyph circles) or `cairo_pdf()` when UTF-8/system fonts are required. Export PNG preview at **300 DPI** (RGB).\n"
     "   - Always render offline HTML via `render_bilingual_reports` (which verifies zero leaked raw HTML and synced GSEA CSS), pass `audit_backend_package` with 0 ERROR / 0 WARNING, and package with `build_release_zip`.\n"
@@ -398,25 +398,46 @@ def build_default_registry(
         if not target.is_dir():
             return {"ok": False, "error": f"Directory not found: {target}"}
 
+        import fnmatch
+        import os
+
         skip_parts = {".git", "__pycache__", ".venv", "venv", "node_modules"}
         depth_cap = max(1, min(int(max_depth), 6))
         limit = max(1, min(int(max_items), 300))
+        pat = pattern or "*"
         items: list[dict] = []
         truncated = False
-        for p in sorted(target.rglob(pattern or "*")):
-            rel = p.relative_to(target)
-            if len(rel.parts) > depth_cap:
-                continue
-            if any(part in skip_parts for part in rel.parts):
-                continue
-            if p.name == ".env" or (p.name.startswith(".env.") and p.name != ".env.example"):
-                continue
-            if not p.is_file():
-                continue
-            if len(items) >= limit:
-                truncated = True
-                break
-            items.append({"path": rel.as_posix(), "size_bytes": p.stat().st_size})
+        base_depth = len(target.parts)
+        for cur_root, dirnames, filenames in os.walk(target):
+            cur_path = Path(cur_root)
+            rel_depth = len(cur_path.parts) - base_depth
+            if rel_depth >= depth_cap:
+                dirnames[:] = []
+            else:
+                dirnames[:] = sorted(d for d in dirnames if d not in skip_parts)
+            for fname in sorted(filenames):
+                if fname == ".env" or (fname.startswith(".env.") and fname != ".env.example"):
+                    continue
+                if not fnmatch.fnmatch(fname, pat):
+                    continue
+                p = cur_path / fname
+                rel = p.relative_to(target)
+                if len(rel.parts) > depth_cap:
+                    continue
+                if len(items) >= limit:
+                    truncated = True
+                    return {
+                        "ok": True,
+                        "directory": str(target),
+                        "count": len(items),
+                        "truncated": truncated,
+                        "files": items,
+                    }
+                try:
+                    sz = p.stat().st_size
+                except OSError:
+                    continue
+                items.append({"path": rel.as_posix(), "size_bytes": sz})
         return {
             "ok": True,
             "directory": str(target),
@@ -432,6 +453,9 @@ def build_default_registry(
         max_hits: int = 40,
     ) -> dict:
         """Search text/regex across files inside a workspace directory (no probe script needed)."""
+        import fnmatch
+        import os
+
         target = Path(rel_dir)
         if not target.is_absolute():
             target = (root / target).resolve()
@@ -452,18 +476,29 @@ def build_default_registry(
         skip_parts = {".git", "__pycache__", ".venv", "venv", "node_modules"}
         text_exts = {".r", ".py", ".rmd", ".md", ".txt", ".json", ".tsv", ".csv", ".html", ".css", ".yml", ".yaml", ".ipynb", ".sh"}
         limit = max(1, min(int(max_hits), 100))
+        pat = file_glob or "*"
         hits: list[dict] = []
-        candidates = [target] if target.is_file() else sorted(target.rglob(file_glob or "*"))
-        for p in candidates:
-            if not p.is_file():
-                continue
-            if any(part in skip_parts for part in p.parts):
-                continue
-            if p.name == ".env" or (p.name.startswith(".env.") and p.name != ".env.example"):
-                continue
-            if p.suffix.lower() not in text_exts or p.stat().st_size > 2_500_000:
+
+        def _iter_files():
+            if target.is_file():
+                yield target
+                return
+            for cur_root, dirnames, filenames in os.walk(target):
+                dirnames[:] = sorted(d for d in dirnames if d not in skip_parts)
+                cur_path = Path(cur_root)
+                for fname in sorted(filenames):
+                    if fname == ".env" or (fname.startswith(".env.") and fname != ".env.example"):
+                        continue
+                    if not fnmatch.fnmatch(fname, pat):
+                        continue
+                    yield cur_path / fname
+
+        for p in _iter_files():
+            if p.suffix.lower() not in text_exts:
                 continue
             try:
+                if p.stat().st_size > 2_500_000:
+                    continue
                 lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
             except OSError:
                 continue

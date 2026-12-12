@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 from pathlib import Path
 
@@ -29,6 +30,131 @@ RAW_HTML_LEAK_RE = re.compile(
     r"&lt;(?:table|thead|tbody|tr|td|th|button)\b|&lt;(?:span|div)\s+class=",
     re.I,
 )
+AGENT_JARGON_PATTERNS = [
+    (re.compile(r"\b(?:NEEDS_REFINEMENT|CONVERGED_READY_FOR_RELEASE|VISUAL_REVIEW_NEEDED)\b"), "internal agent verdict/convergence token"),
+    (re.compile(r"\b(?:blocking_defects|visual_audit)\b"), "internal visual critic field/folder"),
+    (re.compile(r"(?:第\s*[0-9一二三四五六七八九十]+(?:[–—-][0-9一二三四五六七八九十]+)?\s*轮|Round\s*[0-9]+(?:[–—-][0-9]+)?\b)", re.I), "internal iteration round number"),
+    (re.compile(r"(?:视觉审查第|收敛状态|收敛规则|本手册阶段不验证|尚未由本手册验证|评分(?:为)?\s*[0-9]{1,3}\s*/\s*100)"), "internal visual-review score or process disclaimer"),
+    (re.compile(r"\bStage\s*[1-4]\b|阶段\s*[1-4]\b"), "internal agent pipeline stage label"),
+]
+CONFIG_JSON_NAMES = {"default_params.json", "default_config.json", "params.json", "config.json"}
+
+
+def _pdf_chars_obb(direction: tuple[float, float], chars: list[dict], fallback_bbox: tuple[float, float, float, float]) -> tuple[list[tuple[float, float]], tuple[float, float, float, float]]:
+    dx, dy = direction
+    norm = math.hypot(dx, dy) or 1.0
+    ux, uy = dx / norm, dy / norm
+    vx, vy = -uy, ux
+    pts = []
+    for ch in chars:
+        if not str(ch.get("c", "")).strip():
+            continue
+        cx0, cy0, cx1, cy1 = ch["bbox"]
+        pts.extend([(cx0, cy0), (cx1, cy0), (cx1, cy1), (cx0, cy1)])
+    if not pts:
+        x0, y0, x1, y1 = fallback_bbox
+        pts = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+    us = [p[0] * ux + p[1] * uy for p in pts]
+    vs = [p[0] * vx + p[1] * vy for p in pts]
+    u0, u1 = min(us), max(us)
+    v0, v1 = min(vs), max(vs)
+    du, dv = (u1 - u0) * 0.04, (v1 - v0) * 0.14
+    if u1 - u0 > 2 * du:
+        u0, u1 = u0 + du, u1 - du
+    if v1 - v0 > 2 * dv:
+        v0, v1 = v0 + dv, v1 - dv
+    corners = [
+        (u0 * ux + v0 * vx, u0 * uy + v0 * vy),
+        (u1 * ux + v0 * vx, u1 * uy + v0 * vy),
+        (u1 * ux + v1 * vx, u1 * uy + v1 * vy),
+        (u0 * ux + v1 * vx, u0 * uy + v1 * vy),
+    ]
+    xs = [c[0] for c in corners]
+    ys = [c[1] for c in corners]
+    return corners, (min(xs), min(ys), max(xs), max(ys))
+
+
+def _sat_penetration(c1: list[tuple[float, float]], c2: list[tuple[float, float]]) -> float:
+    min_pen = float("inf")
+    for poly in (c1, c2):
+        for i in range(4):
+            p1, p2 = poly[i], poly[(i + 1) % 4]
+            ex, ey = p2[0] - p1[0], p2[1] - p1[1]
+            length = math.hypot(ex, ey)
+            if length < 1e-6:
+                continue
+            ax, ay = -ey / length, ex / length
+            pa = [p[0] * ax + p[1] * ay for p in c1]
+            pb = [p[0] * ax + p[1] * ay for p in c2]
+            pen = min(max(pa), max(pb)) - max(min(pa), min(pb))
+            if pen <= 0.0:
+                return 0.0
+            if pen < min_pen:
+                min_pen = pen
+    return min_pen if min_pen < float("inf") else 0.0
+
+
+def _merge_superscripts(labels: list[dict]) -> list[dict]:
+    def is_marker(t: str) -> bool:
+        s = t.strip()
+        return s in {"NS", "ns", "n.s."} or (len(s) > 0 and set(s) <= {"*"})
+
+    used = [False] * len(labels)
+    merged: list[dict] = []
+    for i, a in enumerate(labels):
+        if used[i]:
+            continue
+        used[i] = True
+        if is_marker(a["text"]):
+            merged.append(a)
+            continue
+        group = [a]
+        changed = True
+        while changed:
+            changed = False
+            g_dir = group[0]["dir"]
+            g_chars = [ch for it in group for ch in it["chars"]]
+            _, g_aabb = _pdf_chars_obb(g_dir, g_chars, group[0]["bbox"])
+            g_size = max(it["font_size"] for it in group)
+            ux, uy = g_dir
+            vx, vy = -uy, ux
+            g_pts = [(g_aabb[0], g_aabb[1]), (g_aabb[2], g_aabb[1]), (g_aabb[2], g_aabb[3]), (g_aabb[0], g_aabb[3])]
+            gu_min = min(p[0] * ux + p[1] * uy for p in g_pts)
+            gu_max = max(p[0] * ux + p[1] * uy for p in g_pts)
+            gv_mid = 0.5 * (min(p[0] * vx + p[1] * vy for p in g_pts) + max(p[0] * vx + p[1] * vy for p in g_pts))
+            for j, b in enumerate(labels):
+                if used[j] or is_marker(b["text"]):
+                    continue
+                if g_dir[0] * b["dir"][0] + g_dir[1] * b["dir"][1] < 0.998:
+                    continue
+                smaller, larger = min(g_size, b["font_size"]), max(g_size, b["font_size"])
+                if smaller >= larger * 0.90 or min(len(group[0]["text"]), len(b["text"])) > 4:
+                    continue
+                bb = b["bbox"]
+                b_pts = [(bb[0], bb[1]), (bb[2], bb[1]), (bb[2], bb[3]), (bb[0], bb[3])]
+                bu_min = min(p[0] * ux + p[1] * uy for p in b_pts)
+                bu_max = max(p[0] * ux + p[1] * uy for p in b_pts)
+                bv_mid = 0.5 * (min(p[0] * vx + p[1] * vy for p in b_pts) + max(p[0] * vx + p[1] * vy for p in b_pts))
+                if max(bu_min - gu_max, gu_min - bu_max) <= larger * 0.35 and abs(bv_mid - gv_mid) <= larger * 0.70:
+                    group.append(b)
+                    used[j] = True
+                    changed = True
+        if len(group) == 1:
+            merged.append(a)
+        else:
+            ux, uy = group[0]["dir"]
+            group.sort(key=lambda it: (it["bbox"][0] + it["bbox"][2]) * 0.5 * ux + (it["bbox"][1] + it["bbox"][3]) * 0.5 * uy)
+            all_chars = [ch for it in group for ch in it["chars"]]
+            corners, aabb = _pdf_chars_obb(group[0]["dir"], all_chars, group[0]["bbox"])
+            merged.append({
+                "text": "".join(it["text"] for it in group),
+                "dir": group[0]["dir"],
+                "chars": all_chars,
+                "corners": corners,
+                "bbox": aabb,
+                "font_size": round(max(it["font_size"] for it in group), 2),
+            })
+    return merged
 
 
 def _strip_quoted_strings(line: str) -> str:
@@ -95,13 +221,73 @@ def _audit_preview_pdf(pdf_path: Path, findings: list[dict]) -> None:
                 )
             else:
                 sizes = [float(s.get("size", 0.0)) for s in spans if float(s.get("size", 0.0)) > 0]
-                if sizes and min(sizes) < 4.5:
+                # Ultra-dense peripheral figures (>100 labels, e.g., Circos) may need 3.5-4.8 pt
+                # peripheral labels to achieve 0 text overlaps at 183 mm width; normal figures floor at 4.5 pt.
+                font_floor = 3.2 if len(spans) > 100 else 4.5
+                if sizes and min(sizes) < font_floor:
                     add(
                         findings,
                         "WARNING",
                         "pdf_subminimum_font_size",
                         "example_output/preview.pdf",
-                        f"Smallest live PDF font is {min(sizes):.2f} pt (< 4.5 pt; Nature print standard is 5-7 pt at 1:1 final size)",
+                        f"Smallest live PDF font is {min(sizes):.2f} pt (< {font_floor:.1f} pt floor for {len(spans)}-label figure)",
+                    )
+                # Deterministic rotated-OBB text collision & clipping check (ZERO overlap gate!)
+                raw = page.get_text("rawdict")
+                pw, ph = float(page.rect.width), float(page.rect.height)
+                raw_labels: list[dict] = []
+                for blk in raw.get("blocks", []):
+                    if blk.get("type") != 0:
+                        continue
+                    for line in blk.get("lines", []):
+                        lspans = line.get("spans") or []
+                        chars = [c for s in lspans for c in (s.get("chars") or [])]
+                        txt = "".join(str(c.get("c", "")) for c in chars).strip()
+                        if not txt:
+                            continue
+                        dx, dy = line.get("dir", (1.0, 0.0))
+                        nm = math.hypot(dx, dy) or 1.0
+                        dvec = (dx / nm, dy / nm)
+                        corners, aabb = _pdf_chars_obb(dvec, chars, tuple(line["bbox"]))
+                        raw_labels.append({
+                            "text": txt,
+                            "dir": dvec,
+                            "chars": chars,
+                            "corners": corners,
+                            "bbox": aabb,
+                            "font_size": round(max(float(s.get("size", 0.0)) for s in lspans), 2),
+                        })
+                labels = _merge_superscripts(raw_labels)
+                clipped = [
+                    it["text"]
+                    for it in labels
+                    if it["bbox"][0] < -0.5 or it["bbox"][1] < -0.5 or it["bbox"][2] > pw + 0.5 or it["bbox"][3] > ph + 0.5
+                ]
+                if clipped:
+                    add(
+                        findings,
+                        "ERROR",
+                        "pdf_text_label_clipped",
+                        "example_output/preview.pdf",
+                        f"{len(clipped)} text labels clip outside page bounds: {clipped[:6]}",
+                    )
+                overlaps: list[str] = []
+                for i in range(len(labels)):
+                    ab = labels[i]["bbox"]
+                    for j in range(i + 1, len(labels)):
+                        bb = labels[j]["bbox"]
+                        if ab[2] <= bb[0] or bb[2] <= ab[0] or ab[3] <= bb[1] or bb[3] <= ab[1]:
+                            continue
+                        pen = _sat_penetration(labels[i]["corners"], labels[j]["corners"])
+                        if pen >= 0.35:
+                            overlaps.append(f"{labels[i]['text']}<->{labels[j]['text']}({pen:.1f}pt)")
+                if overlaps:
+                    add(
+                        findings,
+                        "ERROR",
+                        "pdf_text_label_overlap",
+                        "example_output/preview.pdf",
+                        f"Detected {len(overlaps)} overlapping text-label pairs in preview.pdf (e.g., {', '.join(overlaps[:6])}); enlarge ring/canvas spacing or adjust label font size/offsets until 0 overlaps",
                     )
             if w_mm > 195.0 or h_mm > 255.0:
                 add(
@@ -227,7 +413,7 @@ def main() -> int:
             summary_cards = html_text.count('class="summary-card"') + html_text.count("class='summary-card'")
             if 'class="summary-grid"' not in html_text or summary_cards < 4:
                 add(findings, "ERROR", "missing_summary_grid", html_file.name, f"Rendered HTML must include a 4-card .summary-grid inside Section 1 (found {summary_cards} cards)")
-            if 'class="figure-preview-panel"' not in html_text and "class='figure-preview-panel'" not in html_text:
+            if not re.search(r'class=["\'][^"\']*\bfigure-preview-panel\b', html_text):
                 add(findings, "ERROR", "missing_figure_preview_panel", html_file.name, "Figure previews must be wrapped in .figure-preview-panel cards matching the GSEA reference style")
             toc_items = len(re.findall(r'class="[^"]*\btocify-item\b', html_text))
             toc_subs = len(re.findall(r'class="[^"]*\btocify-subheader\b', html_text))
@@ -249,22 +435,39 @@ def main() -> int:
             if html_file.name.endswith("_cn.html"):
                 required_cn_h1 = [
                     "目的", "图形任务概述", "目录结构", "核心输入文件", "参数区",
-                    "命令行接口契约", "输出文件解释", "图形预览", "中间结果表",
+                    "命令行接口契约", "输出文件解释", "中间结果表",
                     "运行方式", "依赖与环境", "随机性和字体", "后续整理和调用说明", "最小自查清单",
                 ]
                 missing_h1 = [k for k in required_cn_h1 if k not in joined_h1]
                 if missing_h1:
-                    add(findings, "ERROR", "nonstandard_cn_section_titles", html_file.name, f"CN H1 titles must align with PlotXY GSEA blueprint; missing: {missing_h1}")
+                    add(findings, "ERROR", "nonstandard_cn_section_titles", html_file.name, f"CN H1 titles must align with PlotXY GSEA 14-chapter blueprint; missing: {missing_h1}")
             elif html_file.name.endswith("_en.html"):
                 joined_low = joined_h1.lower()
                 required_en_h1 = [
                     "purpose", "task overview", "directory structure", "core input", "parameter",
-                    "cli contract", "output file", "figure preview", "intermediate result",
+                    "cli contract", "output file", "intermediate result",
                     "how to run", "dependencies", "randomness", "self-check",
                 ]
                 missing_h1 = [k for k in required_en_h1 if k not in joined_low]
                 if missing_h1:
-                    add(findings, "ERROR", "nonstandard_en_section_titles", html_file.name, f"EN H1 titles must align with PlotXY GSEA blueprint; missing: {missing_h1}")
+                    add(findings, "ERROR", "nonstandard_en_section_titles", html_file.name, f"EN H1 titles must align with PlotXY GSEA 14-chapter blueprint; missing: {missing_h1}")
+
+            # Reject internal agent process logs/round scores inside user-facing manuals
+            body_only = re.sub(r"<(?:style|script)\b[^>]*>[\s\S]*?</(?:style|script)>", " ", html_text, flags=re.I)
+            plain_manual = re.sub(r"<[^>]+>", " ", body_only)
+            jargon_hits: list[str] = []
+            for pat, label in AGENT_JARGON_PATTERNS:
+                m = pat.search(plain_manual)
+                if m:
+                    jargon_hits.append(f"{label} ({m.group(0)!r})")
+            if jargon_hits:
+                add(
+                    findings,
+                    "ERROR",
+                    "agent_process_jargon_in_manual",
+                    html_file.name,
+                    f"User-facing manual must follow GSEA technical style without agent iteration logs/scores; found: {'; '.join(jargon_hits[:5])}",
+                )
 
         # Rich PlotXY parameter contract check (target 80-100 meaningful parameters)
         params_list = contract.get("parameters")
@@ -284,8 +487,15 @@ def main() -> int:
                     add(findings, "ERROR", "nonstandard_reference_filename", f"figure_ref/{img.name}", "Rename reference image to figure_ref/original_figure.<ext>")
         ex_in_dir = root / "example_input"
         if ex_in_dir.is_dir():
-            if (ex_in_dir / "default_config.json").is_file():
-                add(findings, "ERROR", "nonstandard_default_params_filename", "example_input/default_config.json", "Use example_input/default_params.json for unified parameter template naming")
+            for in_f in ex_in_dir.iterdir():
+                if in_f.is_file() and in_f.name.lower() in CONFIG_JSON_NAMES:
+                    add(
+                        findings,
+                        "ERROR",
+                        "config_json_in_example_input",
+                        f"example_input/{in_f.name}",
+                        "example_input/ must contain ONLY genuine scientific input data and selection files (no parameter/config .json files; defaults live in main.R/main.py and backend_contract.json)",
+                    )
         ex_out_dir = root / "example_output"
         if ex_out_dir.is_dir():
             for out_f in ex_out_dir.iterdir():

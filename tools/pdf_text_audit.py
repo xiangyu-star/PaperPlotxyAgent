@@ -1,0 +1,443 @@
+"""Universal Rotated-OBB PDF Text Collision & Clipping Auditor for PaperPlotxyAgent.
+
+Works across ANY R or Python scientific figure PDF (Circos, volcano, scatter, heatmap,
+GSEA, multi-panel tracks, etc.) without figure-specific hardcoding:
+1. Extracts every live text label from `preview.pdf` via PyMuPDF `rawdict`, merging
+   adjacent inline spans (e.g., italics + superscripts such as `Havcr2` + `cKO` or
+   `Clec7a` + `+`) into single logical labels so superscripts never false-positive
+   against their own base word.
+2. Computes each label's true rotated tight Oriented Bounding Box (OBB) aligned with
+   the text baseline direction vector `dir`, trimming glyph-bearing whitespace.
+3. Uses the Separating Axis Theorem (SAT) to detect every genuinely overlapping label
+   pair and every label clipped by the PDF page boundary.
+4. Optionally renders a zoomed `text_collision_grid.png` around the Top-4 worst collision
+   clusters directly from the PDF/PNG so `visual_critique_figures` inspects text legibility
+   and overlap instead of focusing only on interior color regions.
+"""
+from __future__ import annotations
+
+import math
+from pathlib import Path
+from typing import Any
+
+from PIL import Image, ImageDraw, ImageFont
+
+
+def _load_font(size: int = 15) -> ImageFont.ImageFont:
+    for candidate in (
+        r"C:\Windows\Fonts\arialbd.ttf",
+        r"C:\Windows\Fonts\arial.ttf",
+        r"C:\Windows\Fonts\segoeui.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    ):
+        if Path(candidate).is_file():
+            try:
+                return ImageFont.truetype(candidate, size=size)
+            except Exception:
+                pass
+    return ImageFont.load_default()
+
+
+def _chars_obb(
+    direction: tuple[float, float],
+    chars: list[dict[str, Any]],
+    fallback_bbox: tuple[float, float, float, float],
+    trim_u: float = 0.04,
+    trim_v: float = 0.14,
+) -> tuple[list[tuple[float, float]], tuple[float, float, float, float]]:
+    """Compute true rotated tight OBB corners and axis-aligned bbox for a text label."""
+    dx, dy = direction
+    norm = math.hypot(dx, dy) or 1.0
+    ux, uy = dx / norm, dy / norm
+    vx, vy = -uy, ux
+
+    pts: list[tuple[float, float]] = []
+    if chars:
+        for ch in chars:
+            if not str(ch.get("c", "")).strip():
+                continue
+            cx0, cy0, cx1, cy1 = ch["bbox"]
+            pts.extend([(cx0, cy0), (cx1, cy0), (cx1, cy1), (cx0, cy1)])
+    if not pts:
+        x0, y0, x1, y1 = fallback_bbox
+        pts = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+
+    us = [p[0] * ux + p[1] * uy for p in pts]
+    vs = [p[0] * vx + p[1] * vy for p in pts]
+    u0, u1 = min(us), max(us)
+    v0, v1 = min(vs), max(vs)
+
+    # Trim glyph ascender/descender bearing padding so tight kerning does not false-positive
+    du = (u1 - u0) * trim_u
+    dv = (v1 - v0) * trim_v
+    if u1 - u0 > 2 * du:
+        u0 += du
+        u1 -= du
+    if v1 - v0 > 2 * dv:
+        v0 += dv
+        v1 -= dv
+
+    corners = [
+        (u0 * ux + v0 * vx, u0 * uy + v0 * vy),
+        (u1 * ux + v0 * vx, u1 * uy + v0 * vy),
+        (u1 * ux + v1 * vx, u1 * uy + v1 * vy),
+        (u0 * ux + v1 * vx, u0 * uy + v1 * vy),
+    ]
+    xs = [c[0] for c in corners]
+    ys = [c[1] for c in corners]
+    return corners, (min(xs), min(ys), max(xs), max(ys))
+
+
+def _sat_overlap_depth(
+    c1: list[tuple[float, float]],
+    c2: list[tuple[float, float]],
+) -> float:
+    """Return minimum separating-axis penetration depth (>0 if overlapping, 0 otherwise)."""
+    min_pen = float("inf")
+    for poly in (c1, c2):
+        for i in range(4):
+            p1, p2 = poly[i], poly[(i + 1) % 4]
+            ex, ey = p2[0] - p1[0], p2[1] - p1[1]
+            length = math.hypot(ex, ey)
+            if length < 1e-6:
+                continue
+            ax, ay = -ey / length, ex / length
+            p_a = [p[0] * ax + p[1] * ay for p in c1]
+            p_b = [p[0] * ax + p[1] * ay for p in c2]
+            pen = min(max(p_a), max(p_b)) - max(min(p_a), min(p_b))
+            if pen <= 0.0:
+                return 0.0
+            if pen < min_pen:
+                min_pen = pen
+    return min_pen if min_pen < float("inf") else 0.0
+
+
+def _is_annotation_marker(text: str) -> bool:
+    t = text.strip()
+    return t in {"NS", "ns", "n.s."} or (len(t) > 0 and set(t) <= {"*"})
+
+
+def _merge_inline_superscript_lines(labels: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Merge split plotmath/superscript lines sharing the same baseline angle and small gap.
+
+    For example, R plotmath often emits `Up in Havcr2` and its superscript `cKO` (or
+    `Up in Clec7a` + `+`) as two separate PDF lines at the exact same rotation angle
+    where the modifier is smaller (`< 0.88 * base_size`) and sits right at the tail
+    of the base label. Never merges significance markers (`NS`, `*****`) or equal-size
+    distinct gene labels.
+    """
+    if len(labels) <= 1:
+        return labels
+    used = [False] * len(labels)
+    merged: list[dict[str, Any]] = []
+    for i, a in enumerate(labels):
+        if used[i]:
+            continue
+        if _is_annotation_marker(a["text"]):
+            used[i] = True
+            merged.append(a)
+            continue
+        group = [a]
+        used[i] = True
+        changed = True
+        while changed:
+            changed = False
+            g_dir = group[0]["dir"]
+            g_chars = [ch for item in group for ch in item["chars"]]
+            _, g_aabb = _chars_obb(g_dir, g_chars, group[0]["bbox"], trim_u=0.0, trim_v=0.0)
+            g_size = max(item["font_size"] for item in group)
+            ux, uy = g_dir
+            vx, vy = -uy, ux
+            g_pts = [
+                (g_aabb[0], g_aabb[1]),
+                (g_aabb[2], g_aabb[1]),
+                (g_aabb[2], g_aabb[3]),
+                (g_aabb[0], g_aabb[3]),
+            ]
+            gu_min = min(p[0] * ux + p[1] * uy for p in g_pts)
+            gu_max = max(p[0] * ux + p[1] * uy for p in g_pts)
+            gv_mid = 0.5 * (
+                min(p[0] * vx + p[1] * vy for p in g_pts) + max(p[0] * vx + p[1] * vy for p in g_pts)
+            )
+            for j, b in enumerate(labels):
+                if used[j] or _is_annotation_marker(b["text"]):
+                    continue
+                dot = g_dir[0] * b["dir"][0] + g_dir[1] * b["dir"][1]
+                if dot < 0.998:
+                    continue
+                b_size = b["font_size"]
+                # Must be a genuinely smaller superscript/subscript (or base of one)
+                smaller = min(g_size, b_size)
+                larger = max(g_size, b_size)
+                if smaller >= larger * 0.90:
+                    continue
+                if min(len(group[0]["text"]), len(b["text"])) > 4:
+                    continue
+                b_pts = [
+                    (b["bbox"][0], b["bbox"][1]),
+                    (b["bbox"][2], b["bbox"][1]),
+                    (b["bbox"][2], b["bbox"][3]),
+                    (b["bbox"][0], b["bbox"][3]),
+                ]
+                bu_min = min(p[0] * ux + p[1] * uy for p in b_pts)
+                bu_max = max(p[0] * ux + p[1] * uy for p in b_pts)
+                bv_mid = 0.5 * (
+                    min(p[0] * vx + p[1] * vy for p in b_pts) + max(p[0] * vx + p[1] * vy for p in b_pts)
+                )
+                # Must sit immediately adjacent along baseline u and within tight perpendicular v offset
+                u_gap = max(bu_min - gu_max, gu_min - bu_max)
+                dv = abs(bv_mid - gv_mid)
+                if u_gap <= larger * 0.35 and dv <= larger * 0.70:
+                    group.append(b)
+                    used[j] = True
+                    changed = True
+        if len(group) == 1:
+            merged.append(a)
+        else:
+            ux, uy = group[0]["dir"]
+            group.sort(
+                key=lambda item: (item["bbox"][0] + item["bbox"][2]) * 0.5 * ux
+                + (item["bbox"][1] + item["bbox"][3]) * 0.5 * uy
+            )
+            all_chars = [ch for item in group for ch in item["chars"]]
+            text = "".join(item["text"] for item in group)
+            corners, aabb = _chars_obb(group[0]["dir"], all_chars, group[0]["bbox"])
+            merged.append(
+                {
+                    "text": text,
+                    "dir": group[0]["dir"],
+                    "chars": all_chars,
+                    "corners": corners,
+                    "bbox": aabb,
+                    "font_size": round(max(item["font_size"] for item in group), 2),
+                }
+            )
+    return merged
+
+
+def audit_pdf_text_collisions(
+    pdf_path: str | Path,
+    min_penetration_pt: float = 0.35,
+    clip_tolerance_pt: float = 0.5,
+) -> dict[str, Any]:
+    """Audit live vector text labels in `pdf_path` for OBB overlaps and page clipping."""
+    pdf_p = Path(pdf_path).resolve()
+    if not pdf_p.is_file():
+        return {"ok": False, "available": False, "error": f"PDF not found: {pdf_p}"}
+
+    try:
+        import pymupdf as fitz  # type: ignore
+    except Exception:
+        try:
+            import fitz  # type: ignore
+        except Exception:
+            return {"ok": False, "available": False, "error": "PyMuPDF (pymupdf/fitz) not installed"}
+
+    with fitz.open(str(pdf_p)) as doc:
+        if doc.page_count < 1:
+            return {"ok": False, "available": True, "error": "PDF has zero pages"}
+        page = doc[0]
+        pw, ph = float(page.rect.width), float(page.rect.height)
+        raw = page.get_text("rawdict")
+
+    raw_labels: list[dict[str, Any]] = []
+    for block in raw.get("blocks", []):
+        if block.get("type") != 0:
+            continue
+        for line in block.get("lines", []):
+            spans = line.get("spans") or []
+            chars = [c for s in spans for c in (s.get("chars") or [])]
+            text = "".join(str(c.get("c", "")) for c in chars).strip()
+            if not text:
+                continue
+            dx, dy = line.get("dir", (1.0, 0.0))
+            norm = math.hypot(dx, dy) or 1.0
+            direction = (dx / norm, dy / norm)
+            corners, aabb = _chars_obb(direction, chars, tuple(line["bbox"]))
+            raw_labels.append(
+                {
+                    "text": text,
+                    "dir": direction,
+                    "chars": chars,
+                    "corners": corners,
+                    "bbox": aabb,
+                    "font_size": round(max(float(s.get("size", 0.0)) for s in spans), 2),
+                }
+            )
+
+    labels = _merge_inline_superscript_lines(raw_labels)
+
+    clipped: list[dict[str, Any]] = []
+    for item in labels:
+        x0, y0, x1, y1 = item["bbox"]
+        if (
+            x0 < -clip_tolerance_pt
+            or y0 < -clip_tolerance_pt
+            or x1 > pw + clip_tolerance_pt
+            or y1 > ph + clip_tolerance_pt
+        ):
+            clipped.append(
+                {
+                    "text": item["text"],
+                    "font_size": item["font_size"],
+                    "bbox_norm": [round(x0 / pw, 4), round(y0 / ph, 4), round(x1 / pw, 4), round(y1 / ph, 4)],
+                }
+            )
+
+    collisions: list[dict[str, Any]] = []
+    n = len(labels)
+    for i in range(n):
+        a = labels[i]
+        ab = a["bbox"]
+        for j in range(i + 1, n):
+            b = labels[j]
+            bb = b["bbox"]
+            if ab[2] <= bb[0] or bb[2] <= ab[0] or ab[3] <= bb[1] or bb[3] <= ab[1]:
+                continue
+            pen = _sat_overlap_depth(a["corners"], b["corners"])
+            if pen >= min_penetration_pt:
+                ux0 = min(ab[0], bb[0])
+                uy0 = min(ab[1], bb[1])
+                ux1 = max(ab[2], bb[2])
+                uy1 = max(ab[3], bb[3])
+                collisions.append(
+                    {
+                        "label_a": a["text"],
+                        "label_b": b["text"],
+                        "size_a_pt": a["font_size"],
+                        "size_b_pt": b["font_size"],
+                        "penetration_pt": round(pen, 2),
+                        "center_norm": [
+                            round(((ux0 + ux1) * 0.5) / pw, 4),
+                            round(((uy0 + uy1) * 0.5) / ph, 4),
+                        ],
+                        "bbox_pt": [round(ux0, 2), round(uy0, 2), round(ux1, 2), round(uy1, 2)],
+                    }
+                )
+
+    collisions.sort(key=lambda c: c["penetration_pt"], reverse=True)
+    return {
+        "ok": True,
+        "available": True,
+        "pdf": str(pdf_p),
+        "page_size_pt": [round(pw, 2), round(ph, 2)],
+        "page_size_mm": [round(pw * 25.4 / 72.0, 2), round(ph * 25.4 / 72.0, 2)],
+        "total_labels": len(labels),
+        "collision_count": len(collisions),
+        "clipped_count": len(clipped),
+        "clipped_labels": clipped[:15],
+        "top_collisions": collisions[:25],
+        "all_collisions": collisions,
+    }
+
+
+def render_text_collision_grid(
+    pdf_path: str | Path,
+    audit_result: dict[str, Any],
+    output_path: str | Path,
+    max_panels: int = 4,
+) -> str | None:
+    """Render a 2x2 zoomed inspection sheet of the worst text-collision/clipping clusters."""
+    collisions = audit_result.get("all_collisions") or []
+    clipped = audit_result.get("clipped_labels") or []
+    if not collisions and not clipped:
+        return None
+
+    try:
+        import pymupdf as fitz  # type: ignore
+    except Exception:
+        try:
+            import fitz  # type: ignore
+        except Exception:
+            return None
+
+    pdf_p = Path(pdf_path).resolve()
+    out_p = Path(output_path).resolve()
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+
+    with fitz.open(str(pdf_p)) as doc:
+        page = doc[0]
+        pw, ph = float(page.rect.width), float(page.rect.height)
+        scale = 3.0  # crisp 216 DPI zoom proof
+        pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
+        img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+
+    # Pick up to 4 spatially separated cluster centers (min distance 18% of canvas)
+    clusters: list[dict[str, Any]] = []
+    for col in collisions:
+        cx, cy = col["center_norm"]
+        if all(math.hypot(cx - c["cx"], cy - c["cy"]) >= 0.18 for c in clusters):
+            clusters.append(
+                {
+                    "cx": cx,
+                    "cy": cy,
+                    "title": f"OVERLAP: {col['label_a'][:14]} <-> {col['label_b'][:14]} ({col['penetration_pt']}pt)",
+                    "boxes_pt": [col["bbox_pt"]],
+                }
+            )
+        else:
+            # Attach to nearest cluster for red highlighting
+            nearest = min(clusters, key=lambda c: math.hypot(cx - c["cx"], cy - c["cy"]))
+            if len(nearest["boxes_pt"]) < 12:
+                nearest["boxes_pt"].append(col["bbox_pt"])
+        if len(clusters) >= max_panels:
+            break
+
+    for cl in clipped:
+        if len(clusters) >= max_panels:
+            break
+        bx0, by0, bx1, by1 = cl["bbox_norm"]
+        cx, cy = (bx0 + bx1) * 0.5, (by0 + by1) * 0.5
+        if all(math.hypot(cx - c["cx"], cy - c["cy"]) >= 0.18 for c in clusters):
+            clusters.append(
+                {
+                    "cx": cx,
+                    "cy": cy,
+                    "title": f"CLIPPED: {cl['text'][:20]} ({cl['font_size']}pt)",
+                    "boxes_pt": [[bx0 * pw, by0 * ph, bx1 * pw, by1 * ph]],
+                }
+            )
+
+    if not clusters:
+        return None
+
+    tile_w, tile_h = 520, 420
+    banner_h = 34
+    crop_half_w = int(img.width * 0.13)
+    crop_half_h = int(img.height * 0.105)
+    font_hdr = _load_font(15)
+
+    tiles: list[Image.Image] = []
+    for idx, cl in enumerate(clusters, 1):
+        cx_px = int(round(cl["cx"] * img.width))
+        cy_px = int(round(cl["cy"] * img.height))
+        x0 = max(0, min(img.width - 2 * crop_half_w, cx_px - crop_half_w))
+        y0 = max(0, min(img.height - 2 * crop_half_h, cy_px - crop_half_h))
+        x1 = min(img.width, x0 + 2 * crop_half_w)
+        y1 = min(img.height, y0 + 2 * crop_half_h)
+        sub = img.crop((x0, y0, x1, y1)).copy()
+        draw_sub = ImageDraw.Draw(sub)
+        for bx0, by0, bx1, by1 in cl["boxes_pt"]:
+            rx0 = bx0 * scale - x0
+            ry0 = by0 * scale - y0
+            rx1 = bx1 * scale - x0
+            ry1 = by1 * scale - y0
+            draw_sub.rectangle([rx0 - 2, ry0 - 2, rx1 + 2, ry1 + 2], outline=(220, 38, 38), width=2)
+        sub = sub.resize((tile_w, tile_h), Image.Resampling.LANCZOS)
+        panel = Image.new("RGB", (tile_w, tile_h + banner_h), (255, 255, 255))
+        dp = ImageDraw.Draw(panel)
+        dp.rectangle([0, 0, tile_w, banner_h], fill=(153, 27, 27))
+        dp.text((10, 8), f"T{idx} | {cl['title']}", fill=(255, 255, 255), font=font_hdr)
+        panel.paste(sub, (0, banner_h))
+        tiles.append(panel)
+
+    cols = 2 if len(tiles) > 1 else 1
+    rows = (len(tiles) + cols - 1) // cols
+    pad = 14
+    pw_t, ph_t = tiles[0].size
+    grid = Image.new("RGB", (cols * pw_t + (cols + 1) * pad, rows * ph_t + (rows + 1) * pad), (241, 245, 249))
+    for i, t in enumerate(tiles):
+        r, c = divmod(i, cols)
+        grid.paste(t, (pad + c * (pw_t + pad), pad + r * (ph_t + pad)))
+    grid.save(out_p)
+    return str(out_p)
