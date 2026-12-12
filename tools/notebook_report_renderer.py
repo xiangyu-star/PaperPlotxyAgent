@@ -350,9 +350,14 @@ def _render_markdown_block(md_text: str) -> str:
         extensions=["tables", "fenced_code", "sane_lists", "attr_list", "md_in_html"],
     )
 
+    _SOURCE_LANGS = {"python", "py", "r", "bash", "sh", "shell", "json", "javascript", "js", "yaml", "yml", "toml", "sql"}
+
     def _enhance_fenced(m: re.Match[str]) -> str:
         lang = m.group(1)
         raw_code = _html.unescape(m.group(2))
+        if lang.lower() not in _SOURCE_LANGS:
+            # Keep ```text / ```plain as light OmicsForge output panels (matching GSEA_cn.html)
+            return f'<pre class="{lang}"><code>{_html.escape(raw_code)}</code></pre>'
         highlighted = _highlight_source(raw_code, lang)
         return f'<pre class="sourceCode {lang}"><code class="sourceCode language-{lang}">{highlighted}</code></pre>'
 
