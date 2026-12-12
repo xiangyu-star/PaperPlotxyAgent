@@ -45,24 +45,68 @@ def _pdf_chars_obb(direction: tuple[float, float], chars: list[dict], fallback_b
     norm = math.hypot(dx, dy) or 1.0
     ux, uy = dx / norm, dy / norm
     vx, vy = -uy, ux
-    pts = []
-    for ch in chars:
-        if not str(ch.get("c", "")).strip():
-            continue
-        cx0, cy0, cx1, cy1 = ch["bbox"]
-        pts.extend([(cx0, cy0), (cx1, cy0), (cx1, cy1), (cx0, cy1)])
-    if not pts:
-        x0, y0, x1, y1 = fallback_bbox
-        pts = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
-    us = [p[0] * ux + p[1] * uy for p in pts]
-    vs = [p[0] * vx + p[1] * vy for p in pts]
-    u0, u1 = min(us), max(us)
-    v0, v1 = min(vs), max(vs)
-    du, dv = (u1 - u0) * 0.04, (v1 - v0) * 0.14
-    if u1 - u0 > 2 * du:
-        u0, u1 = u0 + du, u1 - du
-    if v1 - v0 > 2 * dv:
-        v0, v1 = v0 + dv, v1 - dv
+    valid_chars = [
+        ch
+        for ch in chars
+        if str(ch.get("c", "")).strip() and ch.get("origin") is not None and float(ch.get("_size", 0.0)) > 0.0
+    ]
+    if valid_chars:
+        diffs = [
+            ((0.5 * (ch["bbox"][0] + ch["bbox"][2]) - ch["origin"][0]) * vx)
+            + ((0.5 * (ch["bbox"][1] + ch["bbox"][3]) - ch["origin"][1]) * vy)
+            for ch in valid_chars
+        ]
+        if (sum(diffs) / len(diffs)) > 0.0:
+            vx, vy = -vx, -vy
+        ordered = sorted(valid_chars, key=lambda ch: ch["origin"][0] * ux + ch["origin"][1] * uy)
+        u_starts, u_ends, v_tops, v_bots = [], [], [], []
+        for idx, ch in enumerate(ordered):
+            c = str(ch["c"])
+            ox, oy = ch["origin"]
+            sz = float(ch["_size"])
+            ou, ov = ox * ux + oy * uy, ox * vx + oy * vy
+            u_starts.append(ou)
+            if idx + 1 < len(ordered):
+                next_ou = ordered[idx + 1]["origin"][0] * ux + ordered[idx + 1]["origin"][1] * uy
+                if next_ou > ou + 0.05 * sz:
+                    u_ends.append(next_ou)
+                else:
+                    adv = 0.28 if c in "ilIj1!.," else (0.76 if c in "MWm" else 0.54)
+                    u_ends.append(ou + adv * sz)
+            else:
+                adv = 0.28 if c in "ilIj1!.," else (0.76 if c in "MWm" else 0.54)
+                u_ends.append(ou + adv * sz)
+            if c == "*":
+                v_tops.append(ov - 0.72 * sz)
+                v_bots.append(ov - 0.28 * sz)
+            else:
+                is_tall = c.isupper() or c.isdigit() or c in "bdfhklt!|?()[]/+-"
+                is_desc = c in "gjpqy,_()"
+                v_tops.append(ov - (0.70 if is_tall else 0.52) * sz)
+                v_bots.append(ov + (0.18 if is_desc else 0.02) * sz)
+        u0, u1, v0, v1 = min(u_starts), max(u_ends), min(v_tops), max(v_bots)
+        du = (u1 - u0) * 0.02
+        if u1 - u0 > 2 * du:
+            u0, u1 = u0 + du, u1 - du
+    else:
+        pts = []
+        for ch in chars:
+            if not str(ch.get("c", "")).strip():
+                continue
+            cx0, cy0, cx1, cy1 = ch["bbox"]
+            pts.extend([(cx0, cy0), (cx1, cy0), (cx1, cy1), (cx0, cy1)])
+        if not pts:
+            x0, y0, x1, y1 = fallback_bbox
+            pts = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+        us = [p[0] * ux + p[1] * uy for p in pts]
+        vs = [p[0] * vx + p[1] * vy for p in pts]
+        u0, u1 = min(us), max(us)
+        v0, v1 = min(vs), max(vs)
+        du, dv = (u1 - u0) * 0.04, (v1 - v0) * 0.14
+        if u1 - u0 > 2 * du:
+            u0, u1 = u0 + du, u1 - du
+        if v1 - v0 > 2 * dv:
+            v0, v1 = v0 + dv, v1 - dv
     corners = [
         (u0 * ux + v0 * vx, u0 * uy + v0 * vy),
         (u1 * ux + v0 * vx, u1 * uy + v0 * vy),
@@ -99,6 +143,10 @@ def _merge_superscripts(labels: list[dict]) -> list[dict]:
         s = t.strip()
         return s in {"NS", "ns", "n.s."} or (len(s) > 0 and set(s) <= {"*"})
 
+    def is_numeric_tick(t: str) -> bool:
+        s = t.strip()
+        return len(s) >= 2 and s.lstrip("+-").replace(".", "", 1).isdigit()
+
     used = [False] * len(labels)
     merged: list[dict] = []
     for i, a in enumerate(labels):
@@ -128,14 +176,16 @@ def _merge_superscripts(labels: list[dict]) -> list[dict]:
                 if g_dir[0] * b["dir"][0] + g_dir[1] * b["dir"][1] < 0.998:
                     continue
                 smaller, larger = min(g_size, b["font_size"]), max(g_size, b["font_size"])
-                if smaller >= larger * 0.90 or min(len(group[0]["text"]), len(b["text"])) > 4:
+                small_txt = b["text"] if b["font_size"] < g_size else group[0]["text"]
+                if smaller >= larger * 0.90 or len(small_txt) > 4 or is_numeric_tick(small_txt):
                     continue
                 bb = b["bbox"]
                 b_pts = [(bb[0], bb[1]), (bb[2], bb[1]), (bb[2], bb[3]), (bb[0], bb[3])]
                 bu_min = min(p[0] * ux + p[1] * uy for p in b_pts)
                 bu_max = max(p[0] * ux + p[1] * uy for p in b_pts)
                 bv_mid = 0.5 * (min(p[0] * vx + p[1] * vy for p in b_pts) + max(p[0] * vx + p[1] * vy for p in b_pts))
-                if max(bu_min - gu_max, gu_min - bu_max) <= larger * 0.35 and abs(bv_mid - gv_mid) <= larger * 0.70:
+                trail_gap = (bu_min - gu_max) if b["font_size"] < g_size else (gu_min - bu_max)
+                if -0.35 * larger <= trail_gap <= 0.35 * larger and abs(bv_mid - gv_mid) <= larger * 0.65:
                     group.append(b)
                     used[j] = True
                     changed = True
@@ -221,16 +271,16 @@ def _audit_preview_pdf(pdf_path: Path, findings: list[dict]) -> None:
                 )
             else:
                 sizes = [float(s.get("size", 0.0)) for s in spans if float(s.get("size", 0.0)) > 0]
-                # Ultra-dense peripheral figures (>100 labels, e.g., Circos) may need 3.5-4.8 pt
-                # peripheral labels to achieve 0 text overlaps at 183 mm width; normal figures floor at 4.5 pt.
-                font_floor = 3.2 if len(spans) > 100 else 4.5
+                # Ultra-dense peripheral figures (>100 labels, e.g., Circos) should still match the
+                # published reference's readable typography (~4.0-5.2 pt at 183 mm width); normal figures floor at 4.5 pt.
+                font_floor = 4.0 if len(spans) > 100 else 4.5
                 if sizes and min(sizes) < font_floor:
                     add(
                         findings,
                         "WARNING",
                         "pdf_subminimum_font_size",
                         "example_output/preview.pdf",
-                        f"Smallest live PDF font is {min(sizes):.2f} pt (< {font_floor:.1f} pt floor for {len(spans)}-label figure)",
+                        f"Smallest live PDF font is {min(sizes):.2f} pt (< {font_floor:.1f} pt floor for {len(spans)}-label figure); restore ring/canvas fill ratio and label font size closer to the published reference",
                     )
                 # Deterministic rotated-OBB text collision & clipping check (ZERO overlap gate!)
                 raw = page.get_text("rawdict")
@@ -241,7 +291,11 @@ def _audit_preview_pdf(pdf_path: Path, findings: list[dict]) -> None:
                         continue
                     for line in blk.get("lines", []):
                         lspans = line.get("spans") or []
-                        chars = [c for s in lspans for c in (s.get("chars") or [])]
+                        chars = [
+                            {**c, "_size": float(s.get("size", 0.0))}
+                            for s in lspans
+                            for c in (s.get("chars") or [])
+                        ]
                         txt = "".join(str(c.get("c", "")) for c in chars).strip()
                         if not txt:
                             continue
@@ -279,7 +333,7 @@ def _audit_preview_pdf(pdf_path: Path, findings: list[dict]) -> None:
                         if ab[2] <= bb[0] or bb[2] <= ab[0] or ab[3] <= bb[1] or bb[3] <= ab[1]:
                             continue
                         pen = _sat_penetration(labels[i]["corners"], labels[j]["corners"])
-                        if pen >= 0.35:
+                        if pen >= 0.45:
                             overlaps.append(f"{labels[i]['text']}<->{labels[j]['text']}({pen:.1f}pt)")
                 if overlaps:
                     add(

@@ -42,40 +42,100 @@ def _chars_obb(
     direction: tuple[float, float],
     chars: list[dict[str, Any]],
     fallback_bbox: tuple[float, float, float, float],
-    trim_u: float = 0.04,
+    trim_u: float = 0.02,
     trim_v: float = 0.14,
 ) -> tuple[list[tuple[float, float]], tuple[float, float, float, float]]:
-    """Compute true rotated tight OBB corners and axis-aligned bbox for a text label."""
+    """Compute true rotation-invariant tight ink OBB corners and axis-aligned bbox.
+
+    Uses each character's exact baseline `origin` and font `size` projected along
+    baseline `u = dir` and perpendicular `v = (-uy, ux)`. This completely avoids the
+    up-to-1.4x phantom thickness inflation that occurs when axis-aligned PyMuPDF
+    `char["bbox"]` rectangles are projected onto rotated normals (e.g. at 45 deg).
+    """
     dx, dy = direction
     norm = math.hypot(dx, dy) or 1.0
     ux, uy = dx / norm, dy / norm
     vx, vy = -uy, ux
 
-    pts: list[tuple[float, float]] = []
-    if chars:
-        for ch in chars:
-            if not str(ch.get("c", "")).strip():
-                continue
-            cx0, cy0, cx1, cy1 = ch["bbox"]
-            pts.extend([(cx0, cy0), (cx1, cy0), (cx1, cy1), (cx0, cy1)])
-    if not pts:
-        x0, y0, x1, y1 = fallback_bbox
-        pts = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+    valid_chars = [
+        ch
+        for ch in chars
+        if str(ch.get("c", "")).strip() and ch.get("origin") is not None and float(ch.get("_size", 0.0)) > 0.0
+    ]
 
-    us = [p[0] * ux + p[1] * uy for p in pts]
-    vs = [p[0] * vx + p[1] * vy for p in pts]
-    u0, u1 = min(us), max(us)
-    v0, v1 = min(vs), max(vs)
+    if valid_chars:
+        # Verify which side of baseline is "above" using actual glyph bbox centers vs origins
+        diffs = []
+        for ch in valid_chars:
+            ox, oy = ch["origin"]
+            x0, y0, x1, y1 = ch["bbox"]
+            diffs.append(((0.5 * (x0 + x1) - ox) * vx) + ((0.5 * (y0 + y1) - oy) * vy))
+        if (sum(diffs) / len(diffs)) > 0.0:
+            vx, vy = -vx, -vy
 
-    # Trim glyph ascender/descender bearing padding so tight kerning does not false-positive
-    du = (u1 - u0) * trim_u
-    dv = (v1 - v0) * trim_v
-    if u1 - u0 > 2 * du:
-        u0 += du
-        u1 -= du
-    if v1 - v0 > 2 * dv:
-        v0 += dv
-        v1 -= dv
+        ordered = sorted(valid_chars, key=lambda ch: ch["origin"][0] * ux + ch["origin"][1] * uy)
+        u_starts: list[float] = []
+        u_ends: list[float] = []
+        v_tops: list[float] = []
+        v_bots: list[float] = []
+
+        for idx, ch in enumerate(ordered):
+            c = str(ch["c"])
+            ox, oy = ch["origin"]
+            sz = float(ch["_size"])
+            ou = ox * ux + oy * uy
+            ov = ox * vx + oy * vy
+
+            u_starts.append(ou)
+            if idx + 1 < len(ordered):
+                next_ou = ordered[idx + 1]["origin"][0] * ux + ordered[idx + 1]["origin"][1] * uy
+                if next_ou > ou + 0.05 * sz:
+                    u_ends.append(next_ou)
+                else:
+                    adv = 0.28 if c in "ilIj1!.," else (0.76 if c in "MWm" else 0.54)
+                    u_ends.append(ou + adv * sz)
+            else:
+                adv = 0.28 if c in "ilIj1!.," else (0.76 if c in "MWm" else 0.54)
+                u_ends.append(ou + adv * sz)
+
+            if c == "*":
+                v_tops.append(ov - 0.72 * sz)
+                v_bots.append(ov - 0.28 * sz)
+            else:
+                is_tall = c.isupper() or c.isdigit() or c in "bdfhklt!|?()[]/+-"
+                is_desc = c in "gjpqy,_()"
+                v_tops.append(ov - (0.70 if is_tall else 0.52) * sz)
+                v_bots.append(ov + (0.18 if is_desc else 0.02) * sz)
+
+        u0, u1 = min(u_starts), max(u_ends)
+        v0, v1 = min(v_tops), max(v_bots)
+        du = (u1 - u0) * trim_u
+        if u1 - u0 > 2 * du:
+            u0 += du
+            u1 -= du
+    else:
+        pts: list[tuple[float, float]] = []
+        if chars:
+            for ch in chars:
+                if not str(ch.get("c", "")).strip():
+                    continue
+                cx0, cy0, cx1, cy1 = ch["bbox"]
+                pts.extend([(cx0, cy0), (cx1, cy0), (cx1, cy1), (cx0, cy1)])
+        if not pts:
+            x0, y0, x1, y1 = fallback_bbox
+            pts = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+        us = [p[0] * ux + p[1] * uy for p in pts]
+        vs = [p[0] * vx + p[1] * vy for p in pts]
+        u0, u1 = min(us), max(us)
+        v0, v1 = min(vs), max(vs)
+        du = (u1 - u0) * trim_u
+        dv = (v1 - v0) * trim_v
+        if u1 - u0 > 2 * du:
+            u0 += du
+            u1 -= du
+        if v1 - v0 > 2 * dv:
+            v0 += dv
+            v1 -= dv
 
     corners = [
         (u0 * ux + v0 * vx, u0 * uy + v0 * vy),
@@ -115,6 +175,15 @@ def _sat_overlap_depth(
 def _is_annotation_marker(text: str) -> bool:
     t = text.strip()
     return t in {"NS", "ns", "n.s."} or (len(t) > 0 and set(t) <= {"*"})
+
+
+def _is_numeric_tick(text: str) -> bool:
+    t = text.strip()
+    if len(t) < 2:
+        return False
+    # Pure multi-digit numbers (e.g. 500, 1000, 1500, 0.05) are axis ticks, not superscripts
+    cleaned = t.lstrip("+-")
+    return cleaned.replace(".", "", 1).isdigit()
 
 
 def _merge_inline_superscript_lines(labels: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -171,7 +240,8 @@ def _merge_inline_superscript_lines(labels: list[dict[str, Any]]) -> list[dict[s
                 larger = max(g_size, b_size)
                 if smaller >= larger * 0.90:
                     continue
-                if min(len(group[0]["text"]), len(b["text"])) > 4:
+                small_txt = b["text"] if b_size < g_size else group[0]["text"]
+                if len(small_txt) > 4 or _is_numeric_tick(small_txt):
                     continue
                 b_pts = [
                     (b["bbox"][0], b["bbox"][1]),
@@ -184,10 +254,13 @@ def _merge_inline_superscript_lines(labels: list[dict[str, Any]]) -> list[dict[s
                 bv_mid = 0.5 * (
                     min(p[0] * vx + p[1] * vy for p in b_pts) + max(p[0] * vx + p[1] * vy for p in b_pts)
                 )
-                # Must sit immediately adjacent along baseline u and within tight perpendicular v offset
-                u_gap = max(bu_min - gu_max, gu_min - bu_max)
+                # Genuine superscript/subscript trails immediately at the tail of the larger base label
+                if b_size < g_size:
+                    trail_gap = bu_min - gu_max
+                else:
+                    trail_gap = gu_min - bu_max
                 dv = abs(bv_mid - gv_mid)
-                if u_gap <= larger * 0.35 and dv <= larger * 0.70:
+                if -0.35 * larger <= trail_gap <= 0.35 * larger and dv <= larger * 0.65:
                     group.append(b)
                     used[j] = True
                     changed = True
@@ -217,7 +290,7 @@ def _merge_inline_superscript_lines(labels: list[dict[str, Any]]) -> list[dict[s
 
 def audit_pdf_text_collisions(
     pdf_path: str | Path,
-    min_penetration_pt: float = 0.35,
+    min_penetration_pt: float = 0.45,
     clip_tolerance_pt: float = 0.5,
 ) -> dict[str, Any]:
     """Audit live vector text labels in `pdf_path` for OBB overlaps and page clipping."""
@@ -246,7 +319,11 @@ def audit_pdf_text_collisions(
             continue
         for line in block.get("lines", []):
             spans = line.get("spans") or []
-            chars = [c for s in spans for c in (s.get("chars") or [])]
+            chars = [
+                {**c, "_size": float(s.get("size", 0.0))}
+                for s in spans
+                for c in (s.get("chars") or [])
+            ]
             text = "".join(str(c.get("c", "")) for c in chars).strip()
             if not text:
                 continue

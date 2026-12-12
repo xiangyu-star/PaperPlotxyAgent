@@ -44,9 +44,17 @@ STRICT RULES:
 5. Be concrete and geometric in every defect: name the exact region (`H1`–`H4`, `T1`–`T4` text-collision crops, or clock position / subplot), describe what Reference shows vs what Generated shows, and give an exact actionable fix instruction (e.g., rotation angle `start.degree`, track order inner-to-outer, radial vs tangential text facing, enlarging outer ring radius or reducing peripheral label font size / increasing label spacing to eliminate EVERY text overlap, moving significance stars outside gene labels, matching color family/saturation/alpha, removing label clipping, fixing legend placement).
 6. **ZERO TEXT OVERLAP / CLIPPING RULE (NON-NEGOTIABLE)**:
    - Overlapping text labels (gene names colliding with neighboring gene names, labels colliding with significance stars/NS, ticks colliding with titles) or clipped text at canvas edges are ALWAYS `priority: "high"` `blocking_defects`—NEVER downgrade text overlaps to `minor_polish` and NEVER return `verdict = "PASS"` when a PDF text-collision audit reports overlapping or clipped labels!
-7. Distinguish **blocking_defects** vs **minor_polish** rigorously so refinement converges instead of oscillating:
-   - `blocking_defects` MUST ONLY contain clearly visible rendering/layout/semantic defects at normal publication viewing scale (e.g., ANY text overlap or clipping, wrong orientation/rotation, wrong track/layer order, missing/broken layer, wrong color family/hue, unreadable/flipped labels, wrong text capitalization/superscripts, missing/misplaced significance marks, unwanted corner tag `a`/`b`/`c`/`d`, or glaringly thick/missing axis spines/borders).
-   - `minor_polish` is for subtle micro-aesthetic nuances mainly visible under zoomed hotspot magnification when text legibility (0 overlaps!), color family, geometry, track hierarchy, typography, and annotations are already faithful (e.g., ±10–15% chord/ribbon alpha nuance, tiny sub-pixel stroke-edge contrast, minor raster anti-aliasing differences). NEVER escalate such micro-polish into `blocking_defects`.
+7. **STRUCTURAL, PROPORTIONAL & TYPOGRAPHIC FIDELITY RULE (ANTI-DRIFT — NON-NEGOTIABLE)**:
+   - Compare the Generated figure's **global geometry, plot-body-to-canvas fill ratio, label attachment distance, annotation placement, and font visual scale** directly against the Published Reference at equal display width!
+   - Flag ALL of the following as `priority: "high"` `blocking_defects` (`verdict = "NEEDS_REFINEMENT"`):
+     (a) Main plot body / circle / data ring shrunk noticeably smaller relative to the canvas than the Reference (e.g., excess outer dead margin reducing plot diameter by >4–5%).
+     (b) Labels pushed visibly farther away from tracks/axes/bars than in the Reference, OR group annotations (`*`/`NS`/callouts) pushed out to a distant outer halo instead of matching the Reference's close local offset.
+     (c) Text labels visibly smaller, thinner, or paler than the Reference at equal display width (e.g., shrunk down to tiny 3 pt text instead of matching the Reference's readable ~4.5–5.5 pt weight).
+     (d) Invented visual elements NOT present in the Reference (e.g., added grey leader lines/radial connector ticks, extra divider boxes, or staggered multi-ring fringes absent from the Reference).
+   - When fixing text collisions, ALWAYS instruct the agent to preserve the Reference's full plot-body diameter, label attachment distance, and element set—NEVER shrink the plot body or invent unreferenced leader ticks!
+8. Distinguish **blocking_defects** vs **minor_polish** rigorously so refinement converges instead of oscillating:
+   - `blocking_defects` MUST ONLY contain clearly visible rendering/layout/semantic defects at normal publication viewing scale (e.g., ANY text overlap or clipping, shrunk plot body/ring diameter, pushed-away labels or outer-halo annotations, visibly undersized text, invented leader lines/ticks, wrong orientation/rotation, wrong track/layer order, missing/broken layer, wrong color family/hue, unreadable/flipped labels, wrong text capitalization/superscripts, missing/misplaced significance marks, unwanted corner tag `a`/`b`/`c`/`d`, or glaringly thick/missing axis spines/borders).
+   - `minor_polish` is for subtle micro-aesthetic nuances mainly visible under zoomed hotspot magnification when layout/proportions, font scale, text legibility (0 overlaps!), color family, geometry, track hierarchy, and annotations are already faithful (e.g., ±10–15% chord/ribbon alpha nuance, tiny sub-pixel stroke-edge contrast, minor raster anti-aliasing differences). NEVER escalate such micro-polish into `blocking_defects`.
    - Set `verdict = "PASS"` when `overall_score >= 85` AND `blocking_defects` is empty AND zero text overlaps/clipping exist. Otherwise set `verdict = "NEEDS_REFINEMENT"`.
 
 Return ONLY a valid JSON object (no markdown prose outside JSON) with this exact schema:
@@ -464,16 +472,21 @@ def critique_figure_pair(
         critique["verdict"] = "NEEDS_REFINEMENT"
 
     # Anti-oscillation convergence signal for multi-round refinement:
-    # NEVER converge if deterministic PDF text collisions or clipping remain!
+    # NEVER converge if deterministic PDF text collisions, clipping, or high-priority layout/typography defects remain!
+    has_high_blocking = any(
+        isinstance(d, dict) and str(d.get("priority", "")).lower() == "high"
+        for d in blocking
+    )
     dims = critique.get("dimension_scores") or {}
     structural_ok = (
         not has_text_fail
+        and not has_high_blocking
         and isinstance(score, (int, float))
         and score >= 82
         and float(dims.get("global_orientation_and_geometry", 0) or 0) >= 88
         and float(dims.get("tracks_and_layers_hierarchy", 0) or 0) >= 88
-        and float(dims.get("labels_and_typography", 0) or 0) >= 85
-        and float(dims.get("annotations_and_significance", 0) or 0) >= 85
+        and float(dims.get("labels_and_typography", 0) or 0) >= 86
+        and float(dims.get("annotations_and_significance", 0) or 0) >= 86
         and float(dims.get("cleanliness_and_no_corner_tag", 0) or 0) >= 95
     )
     if critique.get("verdict") == "PASS" and not has_text_fail:
