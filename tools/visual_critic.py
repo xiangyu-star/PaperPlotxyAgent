@@ -40,7 +40,10 @@ STRICT RULES:
 3. Publication subfigure corner letters (`a`, `b`, `c`, `d`) MUST NOT appear on the reproduced figure by default: if the Generated figure still draws a corner panel letter (`a`/`b`/`c`/`d`), flag it as a defect; if the Reference has `a`/`d` and the Generated omits it, that is CORRECT (do NOT ask the agent to add `a`/`b`/`c`/`d`!).
 4. Axis spines, panel borders, and ticks on the Generated figure should be uniform and crisp (0.5–0.8 pt); flag any mismatched thick black divider bars or jagged borders.
 5. Be concrete and geometric in every defect: name the exact region (`H1`–`H4` or clock position / subplot), describe what Reference shows vs what Generated shows, and give an exact actionable fix instruction (e.g., rotation angle `start.degree`, track order inner-to-outer, radial vs tangential text facing, moving significance stars outside gene labels, matching color family/saturation/alpha, removing label overlap/clipping, fixing legend placement).
-6. Set `verdict = "PASS"` ONLY when `overall_score >= 85` AND `blocking_defects` is empty (all major layout, orientation, track-hierarchy, color-family, label-legibility, and line-weight issues are resolved). Otherwise set `verdict = "NEEDS_REFINEMENT"`.
+6. Distinguish **blocking_defects** vs **minor_polish** rigorously so refinement converges instead of oscillating:
+   - `blocking_defects` MUST ONLY contain clearly visible rendering/layout/semantic defects at normal publication viewing scale (e.g., wrong orientation/rotation, wrong track/layer order, missing/broken layer, wrong color family/hue, unreadable/overlapping/flipped/clipped labels, wrong text capitalization/superscripts, missing/misplaced significance marks, unwanted corner tag `a`/`b`/`c`/`d`, or glaringly thick/missing axis spines/borders).
+   - `minor_polish` is for subtle micro-aesthetic nuances mainly visible under zoomed hotspot magnification when the overall color family, geometry, track hierarchy, typography, and legibility are already faithful (e.g., ±10–15% chord/ribbon alpha nuance, tiny sub-pixel stroke-edge contrast, minor raster anti-aliasing differences). NEVER escalate such micro-polish into `blocking_defects`.
+   - Set `verdict = "PASS"` when `overall_score >= 85` AND `blocking_defects` is empty (all structural, layout, track-hierarchy, color-family, label-legibility, annotation, and cleanliness criteria are resolved; optional `minor_polish` notes are allowed on a `PASS`). Otherwise set `verdict = "NEEDS_REFINEMENT"`.
 
 Return ONLY a valid JSON object (no markdown prose outside JSON) with this exact schema:
 {
@@ -397,12 +400,33 @@ def critique_figure_pair(
     if blocking or (isinstance(score, (int, float)) and score < 85):
         critique["verdict"] = "NEEDS_REFINEMENT"
 
+    # Anti-oscillation convergence signal for multi-round refinement:
+    # when >=3 rounds are complete and all structural/layout/typography/annotation/cleanliness
+    # dimensions are strong (>=85..95), flag convergence so the agent stops chasing +/-10% alpha tweaks.
+    dims = critique.get("dimension_scores") or {}
+    structural_ok = (
+        isinstance(score, (int, float))
+        and score >= 82
+        and float(dims.get("global_orientation_and_geometry", 0) or 0) >= 88
+        and float(dims.get("tracks_and_layers_hierarchy", 0) or 0) >= 88
+        and float(dims.get("labels_and_typography", 0) or 0) >= 85
+        and float(dims.get("annotations_and_significance", 0) or 0) >= 85
+        and float(dims.get("cleanliness_and_no_corner_tag", 0) or 0) >= 95
+    )
+    if critique.get("verdict") == "PASS":
+        convergence_status = "PASSED"
+    elif int(round_index) >= 3 and structural_ok:
+        convergence_status = "CONVERGED_READY_FOR_RELEASE"
+    else:
+        convergence_status = "REFINING"
+
     result = {
         "ok": not critique.get("parse_error", False),
         "round_index": int(round_index),
         "verdict": critique.get("verdict", "NEEDS_REFINEMENT"),
+        "convergence_status": convergence_status,
         "overall_score": critique.get("overall_score", 0),
-        "dimension_scores": critique.get("dimension_scores") or {},
+        "dimension_scores": dims,
         "summary_zh": critique.get("summary_zh", ""),
         "blocking_defects": blocking,
         "minor_polish": critique.get("minor_polish") or [],
