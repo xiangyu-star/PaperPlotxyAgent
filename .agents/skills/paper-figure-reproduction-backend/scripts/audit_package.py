@@ -14,7 +14,7 @@ FORBIDDEN_PARTS = {
     "node_modules", "browser_profile", "user-data-dir",
 }
 FORBIDDEN_SUFFIXES = {".pyc", ".pyo", ".tmp", ".bak", ".zip"}
-TEXT_SUFFIXES = {".md", ".py", ".r", ".rmd", ".json", ".txt", ".toml", ".yaml", ".yml", ".css", ".html"}
+TEXT_SUFFIXES = {".md", ".py", ".r", ".rmd", ".ipynb", ".json", ".txt", ".toml", ".yaml", ".yml", ".css", ".html"}
 ABSOLUTE_PATTERNS = [
     re.compile(r"[A-Za-z]:[\\/](?:Users|Documents and Settings)[\\/]", re.I),
     re.compile(r"/(?:home|Users)/[^/]+/"),
@@ -67,10 +67,33 @@ def main() -> int:
             add(findings, "ERROR", "entrypoint_count", ".", f"found {len(mains)}")
         if len(plots) != 1:
             add(findings, "ERROR", "backend_count", ".", f"found {len(plots)}")
-        if not list(root.glob("*_cn.Rmd")) or not list(root.glob("*_en.Rmd")):
-            add(findings, "ERROR", "missing_bilingual_rmd", ".")
-        if not list(root.glob("*_cn.html")) or not list(root.glob("*_en.html")):
+        is_python = (root / "main.py").is_file() or (root / "plot.py").is_file()
+        if is_python:
+            cn_ipynbs = list(root.glob("*_cn.ipynb"))
+            en_ipynbs = list(root.glob("*_en.ipynb"))
+            if not cn_ipynbs or not en_ipynbs:
+                add(findings, "ERROR", "missing_bilingual_ipynb", ".", "Python packages must include *_cn.ipynb and *_en.ipynb")
+            for nb_file in cn_ipynbs + en_ipynbs:
+                try:
+                    nb_obj = json.loads(nb_file.read_text(encoding="utf-8"))
+                    if not isinstance(nb_obj, dict) or not isinstance(nb_obj.get("cells"), list):
+                        add(findings, "ERROR", "invalid_ipynb", nb_file.name, "Notebook JSON must contain a top-level 'cells' list")
+                except (OSError, ValueError) as exc:
+                    add(findings, "ERROR", "invalid_ipynb", nb_file.name, str(exc))
+            stray_rmds = list(root.glob("*_cn.Rmd")) + list(root.glob("*_en.Rmd"))
+            for rmd in stray_rmds:
+                add(findings, "ERROR", "unexpected_rmd_in_python_package", rmd.name, "Use .ipynb for Python packages instead of .Rmd")
+        else:
+            if not list(root.glob("*_cn.Rmd")) or not list(root.glob("*_en.Rmd")):
+                add(findings, "ERROR", "missing_bilingual_rmd", ".")
+        cn_htmls = list(root.glob("*_cn.html"))
+        en_htmls = list(root.glob("*_en.html"))
+        if not cn_htmls or not en_htmls:
             add(findings, "ERROR", "missing_bilingual_html", ".")
+        for html_file in cn_htmls + en_htmls:
+            html_text = html_file.read_text(encoding="utf-8", errors="replace")
+            if "omicsforge-report-reading-theme" not in html_text:
+                add(findings, "ERROR", "missing_omicsforge_theme", html_file.name, "Rendered HTML must preserve the latest OmicsForge reading theme layer")
 
         for path in root.rglob("*"):
             rel = path.relative_to(root).as_posix()

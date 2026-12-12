@@ -1,0 +1,619 @@
+"""Dual-mode OmicsForge bilingual manual renderer for PaperPlotxyAgent.
+
+Responsibilities:
+1. Extract the verbatim OmicsForge reading theme block
+   (`<style id="omicsforge-report-reading-theme">...</script>`) from the
+   protected Skill templates (`assets/protected-template/Report_{cn,en}.Rmd.template`)
+   without ever mutating the protected templates.
+2. For Python packages (`*_cn.ipynb` / `*_en.ipynb`):
+   - Execute code cells in an isolated Python subprocess (`python -B`, `MPLBACKEND=Agg`,
+     `cwd=package_dir`) and persist executed outputs back into the `.ipynb`.
+   - Render Markdown + executed code/table/image outputs into a self-contained offline
+     HTML manual with base64-inlined images, `report_style.css`, exact OmicsForge DOM
+     structure (`#header`, `#TOC`, `.toc-content`, `.section.level1/2`), and the
+     verbatim OmicsForge reading theme CSS/JS layer.
+3. For R packages (`*_cn.Rmd` / `*_en.Rmd`):
+   - Provide `ensure_rmd_has_omicsforge_theme` so rendered R Markdown HTML always
+     preserves the latest OmicsForge reading theme layer.
+"""
+from __future__ import annotations
+
+import base64
+import datetime as _dt
+import html as _html
+import json
+import mimetypes
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import markdown as _md
+
+
+OMICSFORGE_THEME_MARKER = '<style id="omicsforge-report-reading-theme">'
+
+_EXEC_HARNESS = r"""
+import ast
+import base64
+import contextlib
+import io
+import json
+import sys
+import traceback
+
+nb_path = sys.argv[1]
+with open(nb_path, "r", encoding="utf-8") as fh:
+    nb = json.load(fh)
+
+ns = {"__name__": "__main__"}
+exec_count = 0
+errors = []
+_current_outputs = None
+
+def _emit_rich_object(obj, outputs_list):
+    data = {}
+    if hasattr(obj, "_repr_png_") and callable(obj._repr_png_):
+        try:
+            raw = obj._repr_png_()
+            if isinstance(raw, bytes):
+                data["image/png"] = base64.b64encode(raw).decode("ascii")
+            elif isinstance(raw, str) and raw.strip():
+                data["image/png"] = raw.strip()
+        except Exception:
+            pass
+    if "image/png" not in data and hasattr(obj, "_repr_jpeg_") and callable(obj._repr_jpeg_):
+        try:
+            raw = obj._repr_jpeg_()
+            if isinstance(raw, bytes):
+                data["image/jpeg"] = base64.b64encode(raw).decode("ascii")
+        except Exception:
+            pass
+    if hasattr(obj, "_repr_html_") and callable(obj._repr_html_):
+        try:
+            html_repr = obj._repr_html_()
+            if isinstance(html_repr, str) and html_repr.strip():
+                data["text/html"] = html_repr.splitlines(keepends=True)
+        except Exception:
+            pass
+    if not data:
+        data["text/plain"] = repr(obj).splitlines(keepends=True)
+    outputs_list.append({"output_type": "display_data", "data": data, "metadata": {}})
+
+try:
+    import IPython.display as _ipydisp
+    def _captured_display(*objs, **kwargs):
+        if _current_outputs is not None:
+            for obj in objs:
+                _emit_rich_object(obj, _current_outputs)
+    _ipydisp.display = _captured_display
+    try:
+        import IPython.core.display_functions as _ipydisp_fn
+        _ipydisp_fn.display = _captured_display
+    except Exception:
+        pass
+except Exception:
+    pass
+
+try:
+    import matplotlib
+    matplotlib.use("Agg", force=True)
+    import matplotlib.pyplot as plt
+except Exception:
+    plt = None
+
+for idx, cell in enumerate(nb.get("cells", [])):
+    if cell.get("cell_type") != "code":
+        continue
+    src = "".join(cell.get("source", []))
+    if not src.strip():
+        cell["execution_count"] = None
+        cell["outputs"] = []
+        continue
+
+    exec_count += 1
+    cell["execution_count"] = exec_count
+    outputs = []
+    _current_outputs = outputs
+    stdout_buf = io.StringIO()
+    stderr_buf = io.StringIO()
+
+    try:
+        tree = ast.parse(src, filename=f"<cell-{idx}>", mode="exec")
+        last_expr = None
+        if tree.body and isinstance(tree.body[-1], ast.Expr):
+            last_expr = ast.Expression(tree.body.pop().value)
+
+        with contextlib.redirect_stdout(stdout_buf), contextlib.redirect_stderr(stderr_buf):
+            if tree.body:
+                exec(compile(tree, f"<cell-{idx}>", "exec"), ns, ns)
+            result = eval(compile(last_expr, f"<cell-{idx}>", "eval"), ns, ns) if last_expr is not None else None
+
+        out_text = stdout_buf.getvalue()
+        err_text = stderr_buf.getvalue()
+        if out_text:
+            outputs.append({"output_type": "stream", "name": "stdout", "text": out_text.splitlines(keepends=True)})
+        if err_text:
+            outputs.append({"output_type": "stream", "name": "stderr", "text": err_text.splitlines(keepends=True)})
+
+        if result is not None:
+            data = {}
+            if hasattr(result, "_repr_html_") and callable(result._repr_html_):
+                try:
+                    html_repr = result._repr_html_()
+                    if isinstance(html_repr, str) and html_repr.strip():
+                        data["text/html"] = html_repr.splitlines(keepends=True)
+                except Exception:
+                    pass
+            data["text/plain"] = repr(result).splitlines(keepends=True)
+            outputs.append(
+                {
+                    "output_type": "execute_result",
+                    "execution_count": exec_count,
+                    "data": data,
+                    "metadata": {},
+                }
+            )
+
+        if plt is not None:
+            for fignum in list(plt.get_fignums()):
+                fig = plt.figure(fignum)
+                buf = io.BytesIO()
+                fig.savefig(buf, format="png", dpi=150, bbox_inches="tight")
+                b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+                outputs.append(
+                    {
+                        "output_type": "display_data",
+                        "data": {"image/png": b64},
+                        "metadata": {},
+                    }
+                )
+                plt.close(fig)
+    except Exception as exc:
+        out_text = stdout_buf.getvalue()
+        if out_text:
+            outputs.append({"output_type": "stream", "name": "stdout", "text": out_text.splitlines(keepends=True)})
+        tb_lines = traceback.format_exc().splitlines()
+        outputs.append(
+            {
+                "output_type": "error",
+                "ename": type(exc).__name__,
+                "evalue": str(exc),
+                "traceback": tb_lines,
+            }
+        )
+        errors.append({"cell_index": idx, "ename": type(exc).__name__, "evalue": str(exc), "traceback": tb_lines[-8:]})
+
+    cell["outputs"] = outputs
+
+with open(nb_path, "w", encoding="utf-8") as fh:
+    json.dump(nb, fh, indent=2, ensure_ascii=False)
+    fh.write("\n")
+
+print(json.dumps({"executed_cells": exec_count, "errors": errors}, ensure_ascii=False))
+sys.exit(1 if errors else 0)
+"""
+
+
+def detect_locale(path: Path) -> str:
+    stem = path.stem.lower()
+    if stem.endswith("_cn") or stem.endswith("-cn") or stem.endswith("_zh"):
+        return "cn"
+    return "en"
+
+
+def extract_omicsforge_theme_block(skill_dir: Path, locale: str) -> str:
+    """Read the verbatim OmicsForge `<style id="omicsforge-report-reading-theme">...</script>` block."""
+    loc = "cn" if locale.lower().startswith(("cn", "zh")) else "en"
+    tpl_path = skill_dir / "assets" / "protected-template" / f"Report_{loc}.Rmd.template"
+    if not tpl_path.is_file():
+        raise FileNotFoundError(f"Protected report template missing: {tpl_path}")
+    text = tpl_path.read_text(encoding="utf-8")
+    idx = text.find(OMICSFORGE_THEME_MARKER)
+    if idx < 0:
+        raise ValueError(f"OmicsForge theme marker not found in {tpl_path}")
+    return text[idx:].strip()
+
+
+def ensure_rmd_has_omicsforge_theme(rmd_path: Path, skill_dir: Path, locale: str | None = None) -> bool:
+    """Append the verbatim OmicsForge reading theme block to an Rmd if it was omitted."""
+    text = rmd_path.read_text(encoding="utf-8")
+    if "omicsforge-report-reading-theme" in text:
+        return False
+    loc = locale or detect_locale(rmd_path)
+    theme_block = extract_omicsforge_theme_block(skill_dir, loc)
+    rmd_path.write_text(text.rstrip() + "\n\n\n" + theme_block + "\n", encoding="utf-8")
+    return True
+
+
+def execute_notebook_inplace(ipynb_path: Path, timeout_seconds: int = 120) -> dict[str, Any]:
+    """Execute all code cells of `ipynb_path` in `ipynb_path.parent` using `python -B`."""
+    env = os.environ.copy()
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    env["MPLBACKEND"] = "Agg"
+    env["PYTHONIOENCODING"] = "utf-8"
+
+    proc = subprocess.run(
+        [sys.executable, "-B", "-c", _EXEC_HARNESS, str(ipynb_path.resolve())],
+        cwd=str(ipynb_path.parent.resolve()),
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout_seconds,
+    )
+    payload: dict[str, Any] = {}
+    if proc.stdout.strip():
+        try:
+            payload = json.loads(proc.stdout.strip().splitlines()[-1])
+        except ValueError:
+            payload = {"raw_stdout": proc.stdout[:1000]}
+    return {
+        "ok": proc.returncode == 0,
+        "returncode": proc.returncode,
+        "executed_cells": payload.get("executed_cells", 0),
+        "errors": payload.get("errors", []),
+        "stderr": proc.stderr[:1200],
+    }
+
+
+def _slugify(text: str, used: set[str]) -> str:
+    plain = re.sub(r"<[^>]+>", "", text).strip().lower()
+    slug = re.sub(r"[^0-9a-z\u4e00-\u9fff]+", "-", plain).strip("-")
+    if not slug:
+        slug = "section"
+    candidate = slug
+    suffix = 2
+    while candidate in used:
+        candidate = f"{slug}-{suffix}"
+        suffix += 1
+    used.add(candidate)
+    return candidate
+
+
+def _inline_local_images(html_fragment: str, base_dir: Path) -> str:
+    """Replace relative `<img src="...">` paths with base64 data URIs for offline HTML."""
+    img_pattern = re.compile(r'(<img\b[^>]*?\bsrc=")([^"]+)(")', re.IGNORECASE)
+
+    def _replace(match: re.Match[str]) -> str:
+        prefix, src, suffix = match.group(1), match.group(2), match.group(3)
+        if src.startswith(("data:", "http://", "https://")):
+            return match.group(0)
+        rel = src.split("?", 1)[0].split("#", 1)[0]
+        target = (base_dir / rel).resolve()
+        try:
+            target.relative_to(base_dir.resolve())
+        except ValueError:
+            return match.group(0)
+        if not target.is_file():
+            return match.group(0)
+        mime, _ = mimetypes.guess_type(target.name)
+        mime = mime or "image/png"
+        b64 = base64.b64encode(target.read_bytes()).decode("ascii")
+        return f"{prefix}data:{mime};base64,{b64}{suffix}"
+
+    return img_pattern.sub(_replace, html_fragment)
+
+
+def _render_markdown_block(md_text: str) -> str:
+    return _md.markdown(
+        md_text,
+        extensions=["tables", "fenced_code", "sane_lists", "attr_list"],
+    )
+
+
+def _render_code_cell(cell: dict[str, Any]) -> str:
+    parts: list[str] = []
+    source = "".join(cell.get("source", [])).rstrip()
+    tags = set((cell.get("metadata") or {}).get("tags") or [])
+    hide_input = "hide-input" in tags or "remove-input" in tags
+    if source and not hide_input:
+        escaped = _html.escape(source)
+        parts.append(
+            f'<pre class="sourceCode python"><code class="sourceCode language-python">{escaped}</code></pre>'
+        )
+
+    for out in cell.get("outputs") or []:
+        otype = out.get("output_type")
+        if otype == "stream":
+            txt = "".join(out.get("text", [])).rstrip("\n")
+            if txt:
+                parts.append(f"<pre><code>{_html.escape(txt)}</code></pre>")
+        elif otype in {"execute_result", "display_data"}:
+            data = out.get("data") or {}
+            if "image/png" in data:
+                b64 = data["image/png"]
+                if isinstance(b64, list):
+                    b64 = "".join(b64)
+                b64 = b64.strip()
+                parts.append(f'<p><img src="data:image/png;base64,{b64}" alt="Notebook output figure" /></p>')
+            elif "image/jpeg" in data:
+                b64 = data["image/jpeg"]
+                if isinstance(b64, list):
+                    b64 = "".join(b64)
+                b64 = b64.strip()
+                parts.append(f'<p><img src="data:image/jpeg;base64,{b64}" alt="Notebook output figure" /></p>')
+            elif "text/html" in data:
+                raw_html = data["text/html"]
+                if isinstance(raw_html, list):
+                    raw_html = "".join(raw_html)
+                parts.append(f'<div class="nb-html-output">{raw_html}</div>')
+            elif "text/plain" in data:
+                txt = data["text/plain"]
+                if isinstance(txt, list):
+                    txt = "".join(txt)
+                txt = txt.rstrip("\n")
+                if txt:
+                    parts.append(f"<pre><code>{_html.escape(txt)}</code></pre>")
+        elif otype == "error":
+            tb = "\n".join(out.get("traceback") or [f"{out.get('ename', 'Error')}: {out.get('evalue', '')}"])
+            parts.append(f'<pre class="nb-error"><code>{_html.escape(tb)}</code></pre>')
+
+    return "\n".join(parts)
+
+
+def _split_markdown_by_headings(md_text: str) -> list[tuple[int, str]]:
+    """Split a markdown cell into (level, text) chunks where level in {0, 1, 2}."""
+    chunks: list[tuple[int, str]] = []
+    buf: list[str] = []
+    in_fence = False
+
+    def _flush() -> None:
+        nonlocal buf
+        joined = "".join(buf).strip()
+        if joined:
+            chunks.append((0, joined))
+        buf = []
+
+    for line in md_text.splitlines(keepends=True):
+        stripped = line.lstrip()
+        if stripped.startswith("```") or stripped.startswith("~~~"):
+            in_fence = not in_fence
+            buf.append(line)
+            continue
+        if not in_fence:
+            m1 = re.match(r"^# (.+?)\s*$", line)
+            m2 = re.match(r"^## (.+?)\s*$", line)
+            if m1:
+                _flush()
+                chunks.append((1, m1.group(1).strip()))
+                continue
+            if m2:
+                _flush()
+                chunks.append((2, m2.group(1).strip()))
+                continue
+        buf.append(line)
+    _flush()
+    return chunks
+
+
+def _infer_header_metadata(nb: dict[str, Any], ipynb_path: Path, locale: str) -> dict[str, str]:
+    pkg_dir = ipynb_path.parent
+    meta = dict((nb.get("metadata") or {}).get("plotxy_report") or {})
+    title = str(meta.get("title") or "").strip()
+    subtitle = str(meta.get("subtitle") or "").strip()
+    author = str(meta.get("author") or "PlotXY figure reproduction").strip()
+    date_str = str(meta.get("date") or _dt.date.today().isoformat()).strip()
+
+    contract_path = pkg_dir / "backend_contract.json"
+    if (not title or not subtitle) and contract_path.is_file():
+        try:
+            contract = json.loads(contract_path.read_text(encoding="utf-8"))
+            ident = contract.get("package_identity") or {}
+            plot_family = str(ident.get("plot_family") or ipynb_path.stem.rsplit("_", 1)[0])
+            paper = str(ident.get("paper") or "")
+            panel = str(ident.get("figure_panel") or "")
+            lang = str(ident.get("language") or "Python")
+            if not title:
+                title = plot_family
+            if not subtitle and paper:
+                suffix = f"{lang} 后端复现" if locale == "cn" else f"{lang} Backend Reproduction"
+                panel_lbl = f" {panel}" if panel else ""
+                subtitle = f"{paper}{panel_lbl} · {suffix}"
+        except Exception:
+            pass
+
+    if not title:
+        title = ipynb_path.stem.rsplit("_", 1)[0]
+    if not subtitle:
+        subtitle = "Python 后端复现手册" if locale == "cn" else "Python Backend Reproduction Manual"
+    return {"title": title, "subtitle": subtitle, "author": author, "date": date_str}
+
+
+def render_ipynb_to_omicsforge_html(
+    ipynb_path: Path,
+    html_path: Path,
+    skill_dir: Path,
+    locale: str | None = None,
+    execute: bool = True,
+    timeout_seconds: int = 120,
+) -> dict[str, Any]:
+    """Execute a Python `.ipynb` manual and render a self-contained OmicsForge HTML report."""
+    ipynb_path = ipynb_path.resolve()
+    html_path = html_path.resolve()
+    loc = locale or detect_locale(ipynb_path)
+
+    exec_info: dict[str, Any] = {"ok": True, "executed_cells": 0, "errors": []}
+    if execute:
+        exec_info = execute_notebook_inplace(ipynb_path, timeout_seconds=timeout_seconds)
+        if not exec_info["ok"]:
+            return {
+                "ok": False,
+                "ipynb": ipynb_path.name,
+                "html": str(html_path),
+                "execution": exec_info,
+                "error": f"Notebook execution failed in {ipynb_path.name}",
+            }
+
+    nb = json.loads(ipynb_path.read_text(encoding="utf-8"))
+    header = _infer_header_metadata(nb, ipynb_path, loc)
+
+    # Walk cells and group into numbered H1 / H2 sections matching rmarkdown + tocify DOM
+    used_ids: set[str] = set()
+    preamble_html: list[str] = []
+    sections: list[dict[str, Any]] = []
+    current_h1: dict[str, Any] | None = None
+    current_h2: dict[str, Any] | None = None
+    h1_num = 0
+    h2_num = 0
+
+    def _append_body(fragment: str) -> None:
+        if not fragment.strip():
+            return
+        if current_h2 is not None:
+            current_h2["body"].append(fragment)
+        elif current_h1 is not None:
+            current_h1["body"].append(fragment)
+        else:
+            preamble_html.append(fragment)
+
+    for cell in nb.get("cells") or []:
+        ctype = cell.get("cell_type")
+        if ctype == "markdown":
+            md_src = "".join(cell.get("source") or [])
+            for level, text in _split_markdown_by_headings(md_src):
+                if level == 1:
+                    h1_num += 1
+                    h2_num = 0
+                    sec_id = _slugify(text, used_ids)
+                    current_h1 = {"id": sec_id, "num": str(h1_num), "title": text, "body": [], "subs": []}
+                    sections.append(current_h1)
+                    current_h2 = None
+                elif level == 2:
+                    if current_h1 is None:
+                        h1_num += 1
+                        sec_id = _slugify("overview", used_ids)
+                        current_h1 = {"id": sec_id, "num": str(h1_num), "title": "Overview", "body": [], "subs": []}
+                        sections.append(current_h1)
+                    h2_num += 1
+                    sub_id = _slugify(text, used_ids)
+                    current_h2 = {"id": sub_id, "num": f"{h1_num}.{h2_num}", "title": text, "body": []}
+                    current_h1["subs"].append(current_h2)
+                else:
+                    _append_body(_render_markdown_block(text))
+        elif ctype == "code":
+            _append_body(_render_code_cell(cell))
+
+    # Build TOC matching tocify DOM expected by OmicsForge reading theme
+    toc_parts: list[str] = []
+    for sec in sections:
+        toc_parts.append('<ul class="tocify-header list-group">')
+        toc_parts.append(
+            f'<li class="tocify-item list-group-item" data-unique="{_html.escape(sec["id"])}">'
+            f'<span class="header-section-number">{sec["num"]}</span> {_html.escape(sec["title"])}</li>'
+        )
+        if sec["subs"]:
+            toc_parts.append('<ul class="tocify-subheader list-group" data-tag="2">')
+            for sub in sec["subs"]:
+                toc_parts.append(
+                    f'<li class="tocify-item list-group-item" data-unique="{_html.escape(sub["id"])}">'
+                    f'<span class="header-section-number">{sub["num"]}</span> {_html.escape(sub["title"])}</li>'
+                )
+            toc_parts.append("</ul>")
+        toc_parts.append("</ul>")
+    toc_html = "\n".join(toc_parts)
+
+    # Build content HTML matching rmarkdown section.level1 / section.level2 DOM
+    body_parts: list[str] = list(preamble_html)
+    for sec in sections:
+        sec_html = [
+            f'<div id="{_html.escape(sec["id"])}" class="section level1">',
+            f'<h1><span class="header-section-number">{sec["num"]}</span> {_html.escape(sec["title"])}</h1>',
+            *sec["body"],
+        ]
+        for sub in sec["subs"]:
+            sec_html.append(f'<div id="{_html.escape(sub["id"])}" class="section level2">')
+            sec_html.append(
+                f'<h2><span class="header-section-number">{sub["num"]}</span> {_html.escape(sub["title"])}</h2>'
+            )
+            sec_html.extend(sub["body"])
+            sec_html.append("</div>")
+        sec_html.append("</div>")
+        body_parts.append("\n".join(sec_html))
+
+    content_html = _inline_local_images("\n\n".join(body_parts), ipynb_path.parent)
+
+    # Load base report_style.css
+    local_css = ipynb_path.parent / "report_style.css"
+    fallback_css = skill_dir / "assets" / "protected-template" / "report_style.css"
+    css_path = local_css if local_css.is_file() else fallback_css
+    base_css = css_path.read_text(encoding="utf-8") if css_path.is_file() else ""
+
+    # Load verbatim OmicsForge reading theme CSS + JS
+    omicsforge_theme = extract_omicsforge_theme_block(skill_dir, loc)
+
+    # Native click-to-scroll handler for TOC items (replaces jQuery tocify click binding)
+    toc_nav_bridge = """<script id="plotxy-ipynb-toc-bridge">
+(() => {
+  const bind = () => {
+    const toc = document.getElementById('TOC');
+    if (!toc || toc.dataset.plotxyBound) return;
+    toc.dataset.plotxyBound = '1';
+    toc.addEventListener('click', event => {
+      const item = event.target.closest('.tocify-item');
+      if (!item) return;
+      const key = item.dataset.unique || '';
+      const target = key ? document.getElementById(key) : null;
+      if (target) {
+        target.scrollIntoView({behavior: 'smooth', block: 'start'});
+        if (history.replaceState) history.replaceState(null, '', '#' + encodeURIComponent(key));
+      }
+    });
+  };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bind, {once: true});
+  else bind();
+})();
+</script>"""
+
+    html_lang = "zh-CN" if loc == "cn" else "en"
+    full_html = f"""<!DOCTYPE html>
+<html lang="{html_lang}">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>{_html.escape(header["title"])}</title>
+<style id="plotxy-report-base-style">
+{base_css}
+</style>
+<style id="plotxy-ipynb-compat">
+.nb-html-output .dataframe {{ width: 100%; border-collapse: collapse; }}
+.nb-html-output .dataframe th, .nb-html-output .dataframe td {{ text-align: left; }}
+</style>
+</head>
+<body>
+<div class="container-fluid main-container">
+  <div class="row">
+    <div class="col-xs-12 col-sm-4 col-md-3">
+      <div id="TOC" class="tocify">
+{toc_html}
+      </div>
+    </div>
+    <div class="toc-content col-xs-12 col-sm-8 col-md-9">
+      <div id="header">
+        <h1 class="title toc-ignore">{_html.escape(header["title"])}</h1>
+        <h3 class="subtitle">{_html.escape(header["subtitle"])}</h3>
+        <h4 class="author">{_html.escape(header["author"])}</h4>
+        <h4 class="date">{_html.escape(header["date"])}</h4>
+      </div>
+{content_html}
+    </div>
+  </div>
+</div>
+{omicsforge_theme}
+{toc_nav_bridge}
+</body>
+</html>
+"""
+    html_path.write_text(full_html, encoding="utf-8")
+    return {
+        "ok": True,
+        "ipynb": ipynb_path.name,
+        "html": str(html_path),
+        "size_bytes": html_path.stat().st_size,
+        "omicsforge_theme": "omicsforge-report-reading-theme" in full_html,
+        "executed_cells": exec_info.get("executed_cells", 0),
+        "sections": len(sections),
+    }

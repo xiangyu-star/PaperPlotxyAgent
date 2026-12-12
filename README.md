@@ -5,11 +5,11 @@
 ## 核心特点
 
 - **动态工具调用（ReAct + OpenAI Responses / Chat Completions API）**：默认接入 OpenAI `gpt-6.2-sol`（`reasoning_effort=high`，自动路由 `/v1/responses` 以支持高强度推理与 Function Calling），同时兼容 DeepSeek / Kimi Vision。
-- **单轮执行、多轮对话与四阶段流水线三模式**：支持单次执行（`react-run`）、交互对话（`react-chat`）与 4 阶段自动接力流水线（`react-pipeline`：Stage 1 溯源发现与快停门禁 → Stage 2 紧凑后端出图与视觉对照 → Stage 3 双语 Rmd/HTML 离线手册渲染 → Stage 4 静态审计与成品 ZIP 打包）。
-- **领域 Skill 规范驱动**：集成 [`paper-figure-reproduction-backend`](https://github.com/xiangyu-star/paper-figure-reproduction-backend) Skill，要求源码与数据来源可追溯，遇到缺数据或付费墙时如实报告状态而非编造结果。
+- **单轮执行、多轮对话与四阶段流水线三模式**：支持单次执行（`react-run`）、交互对话（`react-chat`）与 4 阶段自动接力流水线（`react-pipeline`：Stage 1 溯源发现与快停门禁 → Stage 2 紧凑后端出图与视觉对照 → Stage 3 双语手册编写与 OmicsForge 离线 HTML 渲染 → Stage 4 静态审计与成品 ZIP 打包）。
+- **领域 Skill 规范驱动**：集成 [`paper-figure-reproduction-backend`](https://github.com/xiangyu-star/paper-figure-reproduction-backend) Skill，要求源码与数据来源可追溯，Python 包统一使用双语 Jupyter Notebook（`*_cn.ipynb`/`*_en.ipynb`）、R 包使用双语 `.Rmd`，均渲染为带最新 OmicsForge 阅读主题的离线 HTML，遇到缺数据或付费墙时如实报告状态而非编造结果。
 - **状态机与回归测试**：内置编排与状态引擎测试套件（`test_orchestrator.py` 49 项 + `test_state_engine.py` 51 项）。
 
-## 内置工具列表（`agent/react_tool_agent.py`，共 19 项）
+## 内置工具列表（`agent/react_tool_agent.py`，共 20 项）
 
 | 工具名 | 功能说明 |
 | :--- | :--- |
@@ -23,11 +23,12 @@
 | `clone_github_repo` | 浅克隆（`--depth 1`）已核验仓库至 `jobs/<job_id>/_work/repo/` |
 | `scan_local_repo` | 扫描本地仓库脚本、图号关键词匹配与绘图导出函数 |
 | `read_local_file` | 受限于项目工作区内的安全代码/文档片段读取（禁止读取 `.env`） |
-| `write_job_file` | 严格限定在 `jobs/` 目录内写入脚本或配置文件（无法改动框架源码） |
+| `write_job_file` | 严格限定在 `jobs/` 目录内写入脚本、配置或 `.ipynb` 文件（无法改动框架源码） |
+| `delete_job_file` | 严格限定在 `jobs/` 目录内删除单个过期/冗余文件（禁止删目录或框架源码） |
 | `run_job_script` | 严格限定在 `jobs/` 内以 `python -B`（不生成 `__pycache__`）或 `Rscript` 带超时运行脚本 |
 | `get_skill_guidance` | 按阶段读取 `paper-figure-reproduction-backend` Skill 规则与参考规范 |
-| `scaffold_backend_case` | 调用 Skill `scripts/new_case.py` 生成标准复现包骨架（默认 `compact` 紧凑交付规格，支持 `--reference-package`） |
-| `render_bilingual_reports` | 自动探测 `Rscript` 与 `pandoc`，将 `*_cn.Rmd`/`*_en.Rmd` 渲染为离线双语 HTML 手册 |
+| `scaffold_backend_case` | 调用 Skill `scripts/new_case.py` 生成标准复现包骨架（Python 生成双语 `.ipynb`，R 生成双语 `.Rmd`，默认 `compact` 规格） |
+| `render_bilingual_reports` | 双模式渲染器：Python 包执行 `*_cn.ipynb`/`*_en.ipynb` 并注入最新 OmicsForge 主题；R 包自动补齐 OmicsForge 主题并用 `Rscript` + `pandoc` 渲染离线 HTML |
 | `audit_backend_package` | 调用 Skill `scripts/audit_package.py` 执行静态合规与防泄漏检查 |
 | `build_release_zip` | 清理缓存、强制执行 0-ERROR 静态审计门禁并打包输出 `jobs/<case>/release/*.zip` 及 `.sha256` |
 | `visual_compare_figures` | 调用 Skill `scripts/visual_compare.py` 生成等尺寸并排对照图与差异诊断指标 |
@@ -46,6 +47,7 @@ PaperPlotxyAgent/
 │   └── kimi_vision.py           # Kimi 视觉分析接口
 ├── tools/
 │   ├── literature_resolver.py   # Europe PMC / Crossref / GitHub 文献与代码发现
+│   ├── notebook_report_renderer.py  # Python .ipynb 执行与 OmicsForge 离线 HTML 双模式渲染器
 │   ├── repo_manager.py          # Git 仓库克隆管理
 │   ├── repo_scanner.py          # 仓库脚本与图号扫描
 │   ├── r_runner.py              # Rscript 执行封装
@@ -107,7 +109,7 @@ python main.py react-pipeline "A dependency map enhanced with next-generation 3D
 python main.py react-run "请列出当前 jobs 目录下的任务，并总结 visual_release 阶段的交付检查项"
 ```
 
-### 5. 运行编排与状态引擎单元测试
+### 6. 运行编排与状态引擎单元测试
 
 ```bash
 python workflow_training_v0/10_agent_development/tests/test_orchestrator.py

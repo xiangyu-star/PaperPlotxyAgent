@@ -30,6 +30,11 @@ from tools.literature_resolver import (
     search_github_repos,
     search_preprint_and_oa,
 )
+from tools.notebook_report_renderer import (
+    detect_locale,
+    ensure_rmd_has_omicsforge_theme,
+    render_ipynb_to_omicsforge_html,
+)
 from tools.repo_scanner import scan_repository
 
 
@@ -47,7 +52,13 @@ DEFAULT_SYSTEM_PROMPT = (
     "   - Keep `jobs/<case>/package/` strictly clean for end-user delivery (default delivery_profile='compact': "
     "no docs/, no source_manifest.json, no __pycache__, no stray debug files).\n"
     "   - Put validated final ZIP archives under `jobs/<case>/release/`.\n"
-    "5. NEVER waste steps scraping Google/Bing/DuckDuckGo HTML pages or publisher URLs that already returned 403. "
+    "5. Bilingual manual format rule (STRICT):\n"
+    "   - Python packages (`main.py` / `plot.py`) MUST author bilingual Jupyter Notebooks (`*_cn.ipynb` and `*_en.ipynb`), "
+    "NEVER `.Rmd`.\n"
+    "   - R packages (`main.R` / `plot.R`) author bilingual R Markdown (`*_cn.Rmd` and `*_en.Rmd`).\n"
+    "   - Always render offline HTML via `render_bilingual_reports`, which executes notebooks/Rmds and embeds the latest "
+    "OmicsForge reading theme (`omicsforge-report-reading-theme`).\n"
+    "6. NEVER waste steps scraping Google/Bing/DuckDuckGo HTML pages or publisher URLs that already returned 403. "
     "Use the scholarly tools cleanly in order:\n"
     "   a) `resolve_paper_metadata` (+ `get_skill_guidance(stage='source_discovery')`) to lock DOI/PMCID/authors.\n"
     "   b) If PMCID exists, call `extract_paper_sources`; if Nature/Springer article, fetch the figure page and extract "
@@ -56,7 +67,7 @@ DEFAULT_SYSTEM_PROMPT = (
     "   d) If a verified official repo exists, clone into `jobs/<case>/_work/repo/`, scan, and inspect target scripts.\n"
     "   e) When building the package, use `scaffold_backend_case` (default `compact`), render CN/EN HTML with "
     "`render_bilingual_reports`, verify 0 ERROR with `audit_backend_package`, and package with `build_release_zip`.\n"
-    "6. Be disciplined with tool budget: do not repeat failed queries; once you have clear evidence or a hard blocker, "
+    "7. Be disciplined with tool budget: do not repeat failed queries; once you have clear evidence or a hard blocker, "
     "summarize concisely with verified facts, unresolved gaps, and concrete next options."
 )
 
@@ -587,8 +598,28 @@ def build_default_registry(project_root: str | Path) -> ToolRegistry:
             "stderr": res["stderr"][:2000],
         }
 
+    def _delete_job_file(rel_path: str) -> dict:
+        """Safely delete a single file strictly inside jobs/ (never directories or framework files)."""
+        target = (jobs_root / rel_path).resolve()
+        try:
+            target.relative_to(jobs_root)
+        except ValueError:
+            return {"ok": False, "error": f"Access denied: deletes are restricted strictly to {jobs_root}"}
+        if not target.exists():
+            return {"ok": True, "deleted": False, "path": str(target), "note": "File already absent."}
+        if not target.is_file():
+            return {"ok": False, "error": f"Refused: target is not a regular file: {target}"}
+        target.unlink()
+        return {"ok": True, "deleted": True, "path": str(target)}
+
     def _render_bilingual_reports(package_dir: str) -> dict:
-        """Render *_cn.Rmd and *_en.Rmd in package_dir into offline HTML using Rscript + pandoc."""
+        """Render bilingual manuals into offline OmicsForge-themed HTML.
+
+        - Python packages (`main.py`/`plot.py`): execute & render `*_cn.ipynb` and `*_en.ipynb`
+          with verbatim OmicsForge reading theme from the Skill's protected templates.
+        - R packages (`main.R`/`plot.R`): ensure `*_cn.Rmd`/`*_en.Rmd` contain the verbatim
+          OmicsForge reading theme block, then render via `Rscript` + `pandoc`.
+        """
         import os
 
         pkg = Path(package_dir)
@@ -603,14 +634,52 @@ def build_default_registry(project_root: str | Path) -> ToolRegistry:
         if not pkg.is_dir():
             return {"ok": False, "error": f"Package directory not found: {pkg}"}
 
+        is_python = (pkg / "main.py").is_file() or (pkg / "plot.py").is_file()
+        ipynbs = sorted(list(pkg.glob("*_cn.ipynb")) + list(pkg.glob("*_en.ipynb")))
+        rmds = sorted(list(pkg.glob("*_cn.Rmd")) + list(pkg.glob("*_en.Rmd")))
+
+        if is_python:
+            if not ipynbs:
+                return {
+                    "ok": False,
+                    "error": (
+                        f"Python package {pkg} requires *_cn.ipynb and *_en.ipynb (not .Rmd). "
+                        "Author bilingual Jupyter notebooks first, then call render_bilingual_reports."
+                    ),
+                }
+            rendered = []
+            all_ok = True
+            for nb in ipynbs:
+                out_html = nb.with_suffix(".html")
+                try:
+                    res = render_ipynb_to_omicsforge_html(
+                        ipynb_path=nb,
+                        html_path=out_html,
+                        skill_dir=bridge.skill_dir,
+                        locale=detect_locale(nb),
+                        execute=True,
+                        timeout_seconds=180,
+                    )
+                    if not res.get("ok"):
+                        all_ok = False
+                    rendered.append(res)
+                except Exception as e:
+                    all_ok = False
+                    rendered.append({"ipynb": nb.name, "ok": False, "error": f"{type(e).__name__}: {e}"})
+            return {
+                "ok": all_ok,
+                "mode": "python_ipynb_omicsforge",
+                "package_dir": str(pkg),
+                "reports": rendered,
+            }
+
+        # R package mode (*.Rmd -> *.html via Rscript + pandoc, preserving OmicsForge theme)
         rscript = _find_rscript()
         pandoc_dir = _find_pandoc_dir()
         if not rscript:
             return {"ok": False, "error": "Rscript not found on this machine."}
         if not pandoc_dir:
             return {"ok": False, "error": "pandoc not found (checked PATH, RStudio, Quarto)."}
-
-        rmds = sorted(list(pkg.glob("*_cn.Rmd")) + list(pkg.glob("*_en.Rmd")))
         if not rmds:
             return {"ok": False, "error": f"No *_cn.Rmd or *_en.Rmd found in {pkg}"}
 
@@ -621,6 +690,7 @@ def build_default_registry(project_root: str | Path) -> ToolRegistry:
         rendered = []
         all_ok = True
         for rmd in rmds:
+            theme_injected = ensure_rmd_has_omicsforge_theme(rmd, bridge.skill_dir, detect_locale(rmd))
             out_html = rmd.with_suffix(".html")
             expr = f"rmarkdown::render('{rmd.name}', output_file='{out_html.name}', quiet=TRUE)"
             try:
@@ -634,7 +704,11 @@ def build_default_registry(project_root: str | Path) -> ToolRegistry:
                     errors="replace",
                     timeout=180,
                 )
-                ok = proc.returncode == 0 and out_html.is_file() and out_html.stat().st_size > 1000
+                has_theme = (
+                    out_html.is_file()
+                    and "omicsforge-report-reading-theme" in out_html.read_text(encoding="utf-8", errors="replace")
+                )
+                ok = proc.returncode == 0 and out_html.is_file() and out_html.stat().st_size > 1000 and has_theme
                 if not ok:
                     all_ok = False
                 rendered.append(
@@ -642,6 +716,8 @@ def build_default_registry(project_root: str | Path) -> ToolRegistry:
                         "rmd": rmd.name,
                         "html": str(out_html),
                         "ok": ok,
+                        "omicsforge_theme": has_theme,
+                        "theme_injected_before_knit": theme_injected,
                         "size_bytes": out_html.stat().st_size if out_html.is_file() else 0,
                         "stderr": proc.stderr[:1200],
                     }
@@ -650,7 +726,13 @@ def build_default_registry(project_root: str | Path) -> ToolRegistry:
                 all_ok = False
                 rendered.append({"rmd": rmd.name, "ok": False, "error": str(e)})
 
-        return {"ok": all_ok, "package_dir": str(pkg), "pandoc_dir": pandoc_dir, "reports": rendered}
+        return {
+            "ok": all_ok,
+            "mode": "r_rmd_omicsforge",
+            "package_dir": str(pkg),
+            "pandoc_dir": pandoc_dir,
+            "reports": rendered,
+        }
 
     def _build_release_zip(package_dir: str, zip_name: str = "") -> dict:
         """Clean __pycache__, enforce 0-ERROR audit_package.py gate, and build release ZIP + SHA-256."""
@@ -718,7 +800,13 @@ def build_default_registry(project_root: str | Path) -> ToolRegistry:
     def _visual_compare_figures(generated_image: str, reference_image: str, output_dir: str) -> dict:
         out_p = Path(output_dir)
         if not out_p.is_absolute():
-            out_p = (jobs_root / out_p).resolve()
+            parts = out_p.parts
+            if parts and parts[0].lower() == "jobs":
+                out_p = (root / out_p).resolve()
+            else:
+                out_p = (jobs_root / out_p).resolve()
+        else:
+            out_p = out_p.resolve()
         res = bridge.run_visual_compare([generated_image, reference_image, str(out_p)])
         return {
             "passed": res["passed"],
@@ -881,7 +969,7 @@ def build_default_registry(project_root: str | Path) -> ToolRegistry:
 
     registry.register(
         name="write_job_file",
-        description="Safely write or update a script/config/note file strictly inside jobs/ (cannot modify framework source files).",
+        description="Safely write or update a script/config/note/ipynb file strictly inside jobs/ (cannot modify framework source files).",
         parameters={
             "type": "object",
             "properties": {
@@ -891,6 +979,19 @@ def build_default_registry(project_root: str | Path) -> ToolRegistry:
             "required": ["rel_path", "content"],
         },
         handler=_write_job_file,
+    )
+
+    registry.register(
+        name="delete_job_file",
+        description="Safely delete a single obsolete file strictly inside jobs/ (e.g., removing stray .Rmd files from a Python package).",
+        parameters={
+            "type": "object",
+            "properties": {
+                "rel_path": {"type": "string", "description": "Path relative to jobs/ (e.g., 'nature2026_3d_fig4d/package/rank_scatter_gsea_cn.Rmd')."},
+            },
+            "required": ["rel_path"],
+        },
+        handler=_delete_job_file,
     )
 
     registry.register(
@@ -946,7 +1047,12 @@ def build_default_registry(project_root: str | Path) -> ToolRegistry:
 
     registry.register(
         name="render_bilingual_reports",
-        description="Render *_cn.Rmd and *_en.Rmd inside jobs/<case>/package into self-contained offline HTML manuals using Rscript + pandoc.",
+        description=(
+            "Render bilingual manuals inside jobs/<case>/package into self-contained offline HTML with the latest "
+            "OmicsForge reading theme (`omicsforge-report-reading-theme`). For Python packages (`main.py`/`plot.py`), "
+            "executes and renders `*_cn.ipynb` and `*_en.ipynb`; for R packages (`main.R`/`plot.R`), ensures the "
+            "OmicsForge theme is present in `*_cn.Rmd`/`*_en.Rmd` and renders via Rscript + pandoc."
+        ),
         parameters={
             "type": "object",
             "properties": {
@@ -1171,8 +1277,9 @@ class ReActToolAgent:
                 12,
                 (
                     f"【Stage 3 双语手册编写与离线 HTML 渲染】针对 jobs/{slug}/package：\n"
-                    "1) 按 Skill 规范把 *_cn.Rmd 与 *_en.Rmd 中的全部模板占位符替换为本案例真实内容（图解读、输入字段、分组参数、CLI 契约、上下双图预览与自查表）；\n"
-                    "2) 调用 render_bilingual_reports 渲染生成离线 *_cn.html 与 *_en.html，确认两个 HTML 均成功生成且非空。"
+                    "1) 按后端语言编写双语手册：Python 包编写 `*_cn.ipynb` 与 `*_en.ipynb`（不得保留 `.Rmd`），R 包编写 `*_cn.Rmd` 与 `*_en.Rmd`；"
+                    "把全部模板占位符替换为本案例真实内容（图解读、输入字段、分组参数、CLI 契约、上下双图预览与自查表）；\n"
+                    "2) 调用 render_bilingual_reports 执行并渲染生成带最新 OmicsForge 阅读主题的离线 `*_cn.html` 与 `*_en.html`，确认两个 HTML 均成功生成且非空。"
                 ),
             ),
             (
