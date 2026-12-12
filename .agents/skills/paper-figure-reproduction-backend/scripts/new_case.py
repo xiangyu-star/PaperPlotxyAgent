@@ -57,44 +57,79 @@ def _build_python_notebook(
         cells = [
             _md_cell(
                 f"# 这份 Notebook 的目的\n\n"
-                f"本文档说明 {paper} Fig. {panel} 的完整 Python 后端交付：科学输入、作者代码映射、用户参数、绘图接口、当前输出、运行环境与验证证据。__CASE_CONTENT__\n\n"
-                f'<div class="hero-note">推荐阅读顺序：先核对任务与输入，再查看参数和后端接口，最后比较生成图、参考图和验证结果。</div>\n\n'
+                f"本 HTML 用于说明 `{plot_family}` 复现包的完整运行流程，覆盖 {paper} Fig. {panel} 的科学输入、作者代码映射、参数配置、绘图后端、输出结果与运行环境。__CASE_CONTENT__\n\n"
+                f'<div class="hero-note">\n'
+                f"推荐阅读顺序：先核对输入文件与参数区，再查看复现图、论文原图裁片和中间结果表，最后查看运行环境与最小自查清单。\n"
+                f"</div>\n\n"
                 f'<div class="summary-grid">\n'
                 f'  <div class="summary-card"><span class="label">Plot type</span><span class="value">{plot_family}</span></div>\n'
-                f'  <div class="summary-card"><span class="label">Figure</span><span class="value">Fig. {panel}</span></div>\n'
-                f'  <div class="summary-card"><span class="label">Entry</span><span class="value">{main_file}</span></div>\n'
-                f'  <div class="summary-card"><span class="label">Status</span><span class="value">{status}</span></div>\n'
-                f'</div>'
+                f'  <div class="summary-card"><span class="label">Entry script</span><span class="value">{main_file}</span></div>\n'
+                f'  <div class="summary-card"><span class="label">Core script</span><span class="value">{backend_file}</span></div>\n'
+                f'  <div class="summary-card"><span class="label">Outputs</span><span class="value">PNG, PDF, TSV</span></div>\n'
+                f"</div>"
             ),
             _md_cell("# 图形任务概述\n\n__CASE_CONTENT__"),
-            _md_cell("# 目录结构\n\n以下实时列出当前交付包中的文件清单："),
+            _md_cell("# 目录结构\n\n```text\n__CASE_TREE__\n```\n\n以下实时列出当前交付包中的文件清单："),
             _code_cell(
                 "from pathlib import Path\n"
                 "import pandas as pd\n\n"
                 "root = Path('.')\n"
                 "rows = [\n"
-                "    {'file': p.relative_to(root).as_posix(), 'size_bytes': p.stat().st_size}\n"
+                "    {'file': p.relative_to(root).as_posix(), 'exists': p.is_file(), 'size_bytes': p.stat().st_size}\n"
                 "    for p in sorted(root.rglob('*'))\n"
                 "    if p.is_file() and '__pycache__' not in p.parts\n"
                 "]\n"
                 "pd.DataFrame(rows)"
             ),
-            _md_cell("# 核心输入文件\n\n__CASE_CONTENT__"),
-            _md_cell(f"# {main_file} 参数区\n\n__CASE_CONTENT__"),
-            _md_cell(f"# {backend_file} 命令行接口契约\n\n```bash\n{cli_cmd}\n```\n\n__CASE_CONTENT__"),
+            _md_cell(
+                "# 核心输入文件\n\n"
+                "## 输入文件总览\n\n__CASE_CONTENT__\n\n"
+                "## 主输入表 `figure_ready.tsv`\n\n__CASE_CONTENT__\n\n"
+                "## 默认参数配置 `default_params.json`\n\n__CASE_CONTENT__"
+            ),
+            _md_cell("# 选择与筛选规则\n\n__CASE_CONTENT__"),
+            _md_cell(
+                f"# {main_file} 参数区\n\n"
+                "## 路径和文件参数\n\n__CASE_CONTENT__\n\n"
+                "## 图形样式与导出参数\n\n__CASE_CONTENT__"
+            ),
+            _md_cell(
+                f"# {backend_file} 命令行接口契约\n\n"
+                "## 必需 CLI 参数\n\n__CASE_CONTENT__\n\n"
+                "## 路径与配置约定\n\n__CASE_CONTENT__\n\n"
+                f"## 示例命令\n\n```bash\n{cli_cmd}\n```"
+            ),
             _md_cell("# 输出文件解释\n\n__CASE_CONTENT__"),
             _md_cell(
                 "# 图形预览\n\n"
-                "## 当前生成图\n\n"
-                "![当前生成图](example_output/preview.png)\n\n"
-                "## 当前最佳参考图\n\n"
-                "__CASE_REFERENCE_IMAGE__"
+                "## 当前复现图\n\n"
+                '<div class="figure-preview-panel">\n'
+                '<div class="figure-preview-header">\n'
+                '<span class="figure-preview-eyebrow">Preview · Reproduction</span>\n'
+                "<h3>当前复现图</h3>\n"
+                "<p>使用 <code>example_input</code> 中的真实官方数据与默认参数离线生成。</p>\n"
+                "</div>\n"
+                '<img src="example_output/preview.png" alt="当前复现图" class="figure-preview-image" />\n'
+                "</div>\n\n"
+                "## 论文原图裁片\n\n"
+                '<div class="figure-preview-panel">\n'
+                '<div class="figure-preview-header">\n'
+                '<span class="figure-preview-eyebrow">Reference · Published Panel</span>\n'
+                "<h3>论文原图裁片</h3>\n"
+                "<p>仅作为视觉对照参考（<code>figure_ref/original_figure.png</code>），不参与科学计算。</p>\n"
+                "</div>\n"
+                '<img src="figure_ref/original_figure.png" alt="论文原图裁片" class="figure-preview-image" />\n'
+                "</div>"
             ),
-            _md_cell("# 中间结果表\n\n__CASE_CONTENT__"),
+            _md_cell(
+                "# 中间结果表\n\n"
+                "## 关键统计与标注结果\n\n__CASE_CONTENT__\n\n"
+                "## 数值核验摘要\n\n__CASE_CONTENT__"
+            ),
             _md_cell(
                 f"# 运行方式\n\n```bash\n{main_cmd}\n{cli_cmd}\n```\n\n__CASE_CONTENT__"
             ),
-            _md_cell("# 依赖与环境\n\n以下展示当前交付包锁定的 Python 依赖与运行环境信息："),
+            _md_cell("# 依赖与环境\n\n`package_list.txt` 是最小依赖清单，`sessionInfo.txt` 是运行环境记录："),
             _code_cell(
                 "from pathlib import Path\n"
                 "for name in ('package_list.txt', 'sessionInfo.txt'):\n"
@@ -113,9 +148,10 @@ def _build_python_notebook(
                 "checks = [\n"
                 f"    ('{main_file} exists', Path('{main_file}').is_file()),\n"
                 f"    ('{backend_file} exists', Path('{backend_file}').is_file()),\n"
-                "    ('example_input exists', Path('example_input').is_dir()),\n"
-                "    ('preview PNG exists', Path('example_output/preview.png').is_file()),\n"
-                "    ('preview PDF exists', Path('example_output/preview.pdf').is_file()),\n"
+                "    ('example_input/default_params.json exists', Path('example_input/default_params.json').is_file()),\n"
+                "    ('example_output/preview.png exists', Path('example_output/preview.png').is_file()),\n"
+                "    ('example_output/preview.pdf exists', Path('example_output/preview.pdf').is_file()),\n"
+                "    ('figure_ref/original_figure.png exists', Path('figure_ref/original_figure.png').is_file()),\n"
                 "    ('backend_contract.json exists', Path('backend_contract.json').is_file()),\n"
                 "    ('sessionInfo.txt exists', Path('sessionInfo.txt').is_file()),\n"
                 "]\n"
@@ -126,44 +162,79 @@ def _build_python_notebook(
         cells = [
             _md_cell(
                 f"# Purpose of This Notebook\n\n"
-                f"This document describes the complete Python backend delivery for {paper} Fig. {panel}: scientific inputs, author-code mapping, user parameters, plotting interface, current outputs, runtime environment, and verification evidence. __CASE_CONTENT__\n\n"
-                f'<div class="hero-note">Recommended reading order: verify the task and inputs first, review parameters and the backend interface next, then inspect the rendered figure, reference figure, and verification results.</div>\n\n'
+                f"This HTML documents the complete workflow of the `{plot_family}` reproduction package for {paper} Fig. {panel}: scientific inputs, author-code mapping, parameters, plotting backend, outputs, and runtime environment. __CASE_CONTENT__\n\n"
+                f'<div class="hero-note">\n'
+                f"Recommended reading order: verify inputs and parameter blocks first, inspect the rendered figure, published reference crop, and result tables next, then review the runtime environment and self-check table.\n"
+                f"</div>\n\n"
                 f'<div class="summary-grid">\n'
                 f'  <div class="summary-card"><span class="label">Plot type</span><span class="value">{plot_family}</span></div>\n'
-                f'  <div class="summary-card"><span class="label">Figure</span><span class="value">Fig. {panel}</span></div>\n'
-                f'  <div class="summary-card"><span class="label">Entry</span><span class="value">{main_file}</span></div>\n'
-                f'  <div class="summary-card"><span class="label">Status</span><span class="value">{status}</span></div>\n'
-                f'</div>'
+                f'  <div class="summary-card"><span class="label">Entry script</span><span class="value">{main_file}</span></div>\n'
+                f'  <div class="summary-card"><span class="label">Core script</span><span class="value">{backend_file}</span></div>\n'
+                f'  <div class="summary-card"><span class="label">Outputs</span><span class="value">PNG, PDF, TSV</span></div>\n'
+                f"</div>"
             ),
-            _md_cell("# Figure Task Overview\n\n__CASE_CONTENT__"),
-            _md_cell("# Directory Structure\n\nLive file inventory of this delivery package:"),
+            _md_cell("# Plotting Task Overview\n\n__CASE_CONTENT__"),
+            _md_cell("# Directory Structure\n\n```text\n__CASE_TREE__\n```\n\nLive file inventory of this delivery package:"),
             _code_cell(
                 "from pathlib import Path\n"
                 "import pandas as pd\n\n"
                 "root = Path('.')\n"
                 "rows = [\n"
-                "    {'file': p.relative_to(root).as_posix(), 'size_bytes': p.stat().st_size}\n"
+                "    {'file': p.relative_to(root).as_posix(), 'exists': p.is_file(), 'size_bytes': p.stat().st_size}\n"
                 "    for p in sorted(root.rglob('*'))\n"
                 "    if p.is_file() and '__pycache__' not in p.parts\n"
                 "]\n"
                 "pd.DataFrame(rows)"
             ),
-            _md_cell("# Core Input Files\n\n__CASE_CONTENT__"),
-            _md_cell(f"# {main_file} Parameter Reference\n\n__CASE_CONTENT__"),
-            _md_cell(f"# {backend_file} CLI Contract\n\n```bash\n{cli_cmd}\n```\n\n__CASE_CONTENT__"),
+            _md_cell(
+                "# Core Input Files\n\n"
+                "## Input File Overview\n\n__CASE_CONTENT__\n\n"
+                "## Primary Table `figure_ready.tsv`\n\n__CASE_CONTENT__\n\n"
+                "## Default Parameters `default_params.json`\n\n__CASE_CONTENT__"
+            ),
+            _md_cell("# Selection and Filtering Rules\n\n__CASE_CONTENT__"),
+            _md_cell(
+                f"# {main_file} Parameter Reference\n\n"
+                "## Path and File Parameters\n\n__CASE_CONTENT__\n\n"
+                "## Styling and Export Parameters\n\n__CASE_CONTENT__"
+            ),
+            _md_cell(
+                f"# {backend_file} CLI Contract\n\n"
+                "## Required CLI Arguments\n\n__CASE_CONTENT__\n\n"
+                "## Path and Config Conventions\n\n__CASE_CONTENT__\n\n"
+                f"## Example Command\n\n```bash\n{cli_cmd}\n```"
+            ),
             _md_cell("# Output File Explanation\n\n__CASE_CONTENT__"),
             _md_cell(
                 "# Figure Preview\n\n"
-                "## Generated Figure\n\n"
-                "![Generated Figure](example_output/preview.png)\n\n"
-                "## Best Available Reference Figure\n\n"
-                "__CASE_REFERENCE_IMAGE__"
+                "## Current Reproduction\n\n"
+                '<div class="figure-preview-panel">\n'
+                '<div class="figure-preview-header">\n'
+                '<span class="figure-preview-eyebrow">Preview · Reproduction</span>\n'
+                "<h3>Current Reproduction</h3>\n"
+                "<p>Generated offline from verified official data in <code>example_input</code> using default parameters.</p>\n"
+                "</div>\n"
+                '<img src="example_output/preview.png" alt="Current Reproduction" class="figure-preview-image" />\n'
+                "</div>\n\n"
+                "## Published Reference Crop\n\n"
+                '<div class="figure-preview-panel">\n'
+                '<div class="figure-preview-header">\n'
+                '<span class="figure-preview-eyebrow">Reference · Published Panel</span>\n'
+                "<h3>Published Reference Crop</h3>\n"
+                "<p>Visual comparison reference only (<code>figure_ref/original_figure.png</code>); not a computational input.</p>\n"
+                "</div>\n"
+                '<img src="figure_ref/original_figure.png" alt="Published Reference Crop" class="figure-preview-image" />\n'
+                "</div>"
             ),
-            _md_cell("# Intermediate Result Tables\n\n__CASE_CONTENT__"),
+            _md_cell(
+                "# Intermediate Result Tables\n\n"
+                "## Key Statistics and Labeled Points\n\n__CASE_CONTENT__\n\n"
+                "## Numerical Verification Summary\n\n__CASE_CONTENT__"
+            ),
             _md_cell(
                 f"# How to Run\n\n```bash\n{main_cmd}\n{cli_cmd}\n```\n\n__CASE_CONTENT__"
             ),
-            _md_cell("# Dependencies and Environment\n\nPinned Python packages and session metadata for this package:"),
+            _md_cell("# Dependencies and Environment\n\n`package_list.txt` lists minimal dependencies and `sessionInfo.txt` records the execution environment:"),
             _code_cell(
                 "from pathlib import Path\n"
                 "for name in ('package_list.txt', 'sessionInfo.txt'):\n"
@@ -182,9 +253,10 @@ def _build_python_notebook(
                 "checks = [\n"
                 f"    ('{main_file} exists', Path('{main_file}').is_file()),\n"
                 f"    ('{backend_file} exists', Path('{backend_file}').is_file()),\n"
-                "    ('example_input exists', Path('example_input').is_dir()),\n"
-                "    ('preview PNG exists', Path('example_output/preview.png').is_file()),\n"
-                "    ('preview PDF exists', Path('example_output/preview.pdf').is_file()),\n"
+                "    ('example_input/default_params.json exists', Path('example_input/default_params.json').is_file()),\n"
+                "    ('example_output/preview.png exists', Path('example_output/preview.png').is_file()),\n"
+                "    ('example_output/preview.pdf exists', Path('example_output/preview.pdf').is_file()),\n"
+                "    ('figure_ref/original_figure.png exists', Path('figure_ref/original_figure.png').is_file()),\n"
                 "    ('backend_contract.json exists', Path('backend_contract.json').is_file()),\n"
                 "    ('sessionInfo.txt exists', Path('sessionInfo.txt').is_file()),\n"
                 "]\n"

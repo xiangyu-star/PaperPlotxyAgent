@@ -153,18 +153,35 @@ class OpenAIProvider(LLMProvider):
         if self.disable_proxy:
             req_kwargs["proxies"] = {"http": "", "https": ""}
 
-        try:
-            resp = requests.post(endpoint, **req_kwargs)
-            resp.raise_for_status()
-            data = resp.json()
-        except requests.exceptions.Timeout:
-            raise APIError("OpenAI Responses API request timed out")
-        except requests.exceptions.HTTPError as e:
-            status = e.response.status_code if e.response is not None else "unknown"
-            body = e.response.text[:600] if e.response is not None else ""
-            raise APIError(f"OpenAI Responses API HTTP error {status}: {body}")
-        except requests.exceptions.RequestException as e:
-            raise APIError(f"OpenAI Responses API request failed: {e}")
+        import time
+
+        last_exc: Exception | None = None
+        data: dict | None = None
+        for attempt in range(1, 4):
+            try:
+                resp = requests.post(endpoint, **req_kwargs)
+                if resp.status_code in (429, 500, 502, 503, 504) and attempt < 3:
+                    time.sleep(2 * attempt)
+                    continue
+                resp.raise_for_status()
+                data = resp.json()
+                break
+            except (requests.exceptions.SSLError, requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
+                last_exc = e
+                if attempt < 3:
+                    time.sleep(2 * attempt)
+                    continue
+                if isinstance(e, requests.exceptions.Timeout):
+                    raise APIError("OpenAI Responses API request timed out")
+                raise APIError(f"OpenAI Responses API request failed after retries: {e}")
+            except requests.exceptions.HTTPError as e:
+                status = e.response.status_code if e.response is not None else "unknown"
+                body = e.response.text[:600] if e.response is not None else ""
+                raise APIError(f"OpenAI Responses API HTTP error {status}: {body}")
+            except requests.exceptions.RequestException as e:
+                raise APIError(f"OpenAI Responses API request failed: {e}")
+        if data is None:
+            raise APIError(f"OpenAI Responses API request failed: {last_exc}")
 
         output_items = data.get("output") or []
         text_parts: list[str] = []

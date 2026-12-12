@@ -298,11 +298,70 @@ def _inline_local_images(html_fragment: str, base_dir: Path) -> str:
     return img_pattern.sub(_replace, html_fragment)
 
 
+_PY_KW = {
+    "False", "None", "True", "and", "as", "assert", "async", "await", "break",
+    "class", "continue", "def", "del", "elif", "else", "except", "finally",
+    "for", "from", "global", "if", "import", "in", "is", "lambda", "nonlocal",
+    "not", "or", "pass", "raise", "return", "try", "while", "with", "yield",
+}
+_PY_TOKEN_RE = re.compile(
+    r"(?P<co>#[^\n]*)"
+    r"|(?P<st>\"\"\"[\s\S]*?\"\"\"|'''[\s\S]*?'''|\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*')"
+    r"|(?P<num>\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b)"
+    r"|(?P<id>\b[A-Za-z_][A-Za-z0-9_]*\b)"
+)
+
+
+def _highlight_source(code: str, lang: str) -> str:
+    """Lightweight tokenizer mapping Python/Bash/JSON tokens to OmicsForge syntax classes."""
+    lang_low = (lang or "").lower()
+    if lang_low in {"python", "py"}:
+        out: list[str] = []
+        pos = 0
+        for m in _PY_TOKEN_RE.finditer(code):
+            if m.start() > pos:
+                out.append(_html.escape(code[pos : m.start()]))
+            tok = m.group(0)
+            esc = _html.escape(tok)
+            kind = m.lastgroup
+            if kind == "co":
+                out.append(f'<span class="co">{esc}</span>')
+            elif kind == "st":
+                out.append(f'<span class="st">{esc}</span>')
+            elif kind == "num":
+                out.append(f'<span class="dv">{esc}</span>')
+            elif kind == "id":
+                if tok in _PY_KW:
+                    out.append(f'<span class="kw">{esc}</span>')
+                elif m.end() < len(code) and code[m.end() : m.end() + 1] == "(":
+                    out.append(f'<span class="fu">{esc}</span>')
+                else:
+                    out.append(esc)
+            pos = m.end()
+        if pos < len(code):
+            out.append(_html.escape(code[pos:]))
+        return "".join(out)
+    return _html.escape(code)
+
+
 def _render_markdown_block(md_text: str) -> str:
-    return _md.markdown(
+    rendered = _md.markdown(
         md_text,
-        extensions=["tables", "fenced_code", "sane_lists", "attr_list"],
+        extensions=["tables", "fenced_code", "sane_lists", "attr_list", "md_in_html"],
     )
+
+    def _enhance_fenced(m: re.Match[str]) -> str:
+        lang = m.group(1)
+        raw_code = _html.unescape(m.group(2))
+        highlighted = _highlight_source(raw_code, lang)
+        return f'<pre class="sourceCode {lang}"><code class="sourceCode language-{lang}">{highlighted}</code></pre>'
+
+    rendered = re.sub(
+        r'<pre><code class="language-([a-zA-Z0-9_+-]+)">([\s\S]*?)</code></pre>',
+        _enhance_fenced,
+        rendered,
+    )
+    return rendered
 
 
 def _render_code_cell(cell: dict[str, Any]) -> str:
@@ -311,9 +370,9 @@ def _render_code_cell(cell: dict[str, Any]) -> str:
     tags = set((cell.get("metadata") or {}).get("tags") or [])
     hide_input = "hide-input" in tags or "remove-input" in tags
     if source and not hide_input:
-        escaped = _html.escape(source)
+        highlighted = _highlight_source(source, "python")
         parts.append(
-            f'<pre class="sourceCode python"><code class="sourceCode language-python">{escaped}</code></pre>'
+            f'<pre class="sourceCode python"><code class="sourceCode language-python">{highlighted}</code></pre>'
         )
 
     for out in cell.get("outputs") or []:
@@ -379,11 +438,13 @@ def _split_markdown_by_headings(md_text: str) -> list[tuple[int, str]]:
             m2 = re.match(r"^## (.+?)\s*$", line)
             if m1:
                 _flush()
-                chunks.append((1, m1.group(1).strip()))
+                clean_title = re.sub(r"^\d+(?:\.\d+)*\.?\s+", "", m1.group(1).strip())
+                chunks.append((1, clean_title or m1.group(1).strip()))
                 continue
             if m2:
                 _flush()
-                chunks.append((2, m2.group(1).strip()))
+                clean_title = re.sub(r"^\d+(?:\.\d+)*\.?\s+", "", m2.group(1).strip())
+                chunks.append((2, clean_title or m2.group(1).strip()))
                 continue
         buf.append(line)
     _flush()
@@ -558,7 +619,8 @@ def render_ipynb_to_omicsforge_html(
       const key = item.dataset.unique || '';
       const target = key ? document.getElementById(key) : null;
       if (target) {
-        target.scrollIntoView({behavior: 'smooth', block: 'start'});
+        const y = target.getBoundingClientRect().top + window.scrollY - 18;
+        window.scrollTo({top: Math.max(0, y), behavior: 'smooth'});
         if (history.replaceState) history.replaceState(null, '', '#' + encodeURIComponent(key));
       }
     });
@@ -575,10 +637,67 @@ def render_ipynb_to_omicsforge_html(
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>{_html.escape(header["title"])}</title>
+<style id="plotxy-bootstrap-reset">
+*, *::before, *::after {{ box-sizing: border-box; }}
+html {{ -webkit-text-size-adjust: 100%; }}
+#TOC ul, #TOC li {{ list-style: none !important; margin: 0; padding: 0; }}
+#TOC .list-group {{ padding-left: 0; margin-bottom: 0; }}
+#TOC .list-group-item {{ position: relative; border: 0; }}
+</style>
 <style id="plotxy-report-base-style">
 {base_css}
 </style>
-<style id="plotxy-ipynb-compat">
+<style id="plotxy-gsea-preview-compat">
+.figure-preview-panel {{
+  margin: 24px 0 28px;
+  padding: 22px 24px 24px;
+  background: linear-gradient(180deg, #fbfefd 0%, #f6fbfa 100%);
+  border: 1px solid #d6e9e7;
+  border-radius: 12px;
+  box-shadow: 0 16px 36px rgba(21, 94, 99, 0.10);
+}}
+.figure-preview-header {{
+  max-width: 760px;
+  margin-bottom: 14px;
+}}
+.figure-preview-eyebrow {{
+  display: inline-flex;
+  align-items: center;
+  margin-bottom: 6px;
+  color: #155e63;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}}
+.figure-preview-header h2,
+.figure-preview-header h3 {{
+  margin: 0 0 6px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  color: #12383b;
+  font-size: 20px;
+  line-height: 1.3;
+  font-weight: 700;
+}}
+.figure-preview-header p {{
+  margin: 0;
+  color: #52616f;
+  font-size: 14px;
+}}
+.figure-preview-panel img,
+.figure-preview-image {{
+  display: block;
+  width: min(100%, 520px);
+  max-width: 100%;
+  height: auto;
+  margin: 16px auto 4px;
+  padding: 12px;
+  background: #ffffff;
+  border: 1px solid rgba(21, 94, 99, 0.12);
+  border-radius: 10px;
+  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.07);
+}}
 .nb-html-output .dataframe {{ width: 100%; border-collapse: collapse; }}
 .nb-html-output .dataframe th, .nb-html-output .dataframe td {{ text-align: left; }}
 </style>
@@ -603,6 +722,40 @@ def render_ipynb_to_omicsforge_html(
   </div>
 </div>
 {omicsforge_theme}
+<style id="plotxy-omicsforge-width-align">
+body .container-fluid.main-container > .row > .toc-content {{
+  max-width: 960px !important;
+}}
+body #TOC {{
+  width: 100% !important;
+  box-sizing: border-box !important;
+}}
+#TOC .tocify-item {{
+  box-sizing: border-box !important;
+  width: 100% !important;
+}}
+#TOC .tocify-subheader .tocify-item {{
+  padding: 6px 8px 6px 14px !important;
+}}
+.main-container .of-report-table {{
+  overflow-x: auto !important;
+}}
+.main-container .of-report-table table {{
+  width: max-content;
+  min-width: 100%;
+}}
+.main-container .of-report-table th {{
+  white-space: nowrap;
+}}
+.main-container .of-report-table td {{
+  word-break: normal !important;
+  overflow-wrap: normal !important;
+  max-width: 340px;
+}}
+.main-container .of-report-table td:first-child {{
+  white-space: nowrap;
+}}
+</style>
 {toc_nav_bridge}
 </body>
 </html>

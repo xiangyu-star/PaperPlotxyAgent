@@ -94,6 +94,70 @@ def main() -> int:
             html_text = html_file.read_text(encoding="utf-8", errors="replace")
             if "omicsforge-report-reading-theme" not in html_text:
                 add(findings, "ERROR", "missing_omicsforge_theme", html_file.name, "Rendered HTML must preserve the latest OmicsForge reading theme layer")
+            if 'class="hero-note"' not in html_text and "class='hero-note'" not in html_text:
+                add(findings, "ERROR", "missing_hero_note", html_file.name, "Rendered HTML must include a .hero-note callout inside Section 1 matching the PlotXY reference style")
+            if 'class="hero-callout"' in html_text:
+                add(findings, "ERROR", "invalid_callout_class", html_file.name, "Use class='hero-note' instead of unrecognized 'hero-callout'")
+            summary_cards = html_text.count('class="summary-card"') + html_text.count("class='summary-card'")
+            if 'class="summary-grid"' not in html_text or summary_cards < 4:
+                add(findings, "ERROR", "missing_summary_grid", html_file.name, f"Rendered HTML must include a 4-card .summary-grid inside Section 1 (found {summary_cards} cards)")
+            if 'class="figure-preview-panel"' not in html_text and "class='figure-preview-panel'" not in html_text:
+                add(findings, "ERROR", "missing_figure_preview_panel", html_file.name, "Figure previews must be wrapped in .figure-preview-panel cards matching the GSEA reference style")
+            toc_items = len(re.findall(r'class="[^"]*\btocify-item\b', html_text))
+            toc_subs = len(re.findall(r'class="[^"]*\btocify-subheader\b', html_text))
+            if 'id="TOC"' not in html_text or toc_items < 10 or toc_subs < 2:
+                add(findings, "ERROR", "flat_or_incomplete_toc", html_file.name, f"TOC must have >=10 items and >=2 nested H2 subsection groups (found items={toc_items}, subheaders={toc_subs})")
+            hdr_end = html_text.find('<div id="header"')
+            sec1_pos = html_text.find('class="section level1"')
+            if hdr_end >= 0 and sec1_pos > hdr_end and "<table" in html_text[hdr_end:sec1_pos]:
+                add(findings, "ERROR", "preamble_before_section1", html_file.name, "Do not place loose tables above Section 1; put .hero-note and .summary-grid inside Section 1")
+            h1_texts = [re.sub(r"<[^>]+>", "", m).strip() for m in re.findall(r"<h1\b(?![^>]*\btitle\b)[^>]*>(.*?)</h1>", html_text, re.S | re.I)]
+            joined_h1 = " | ".join(h1_texts)
+            if html_file.name.endswith("_cn.html"):
+                required_cn_h1 = [
+                    "目的", "图形任务概述", "目录结构", "核心输入文件", "参数区",
+                    "命令行接口契约", "输出文件解释", "图形预览", "中间结果表",
+                    "运行方式", "依赖与环境", "随机性和字体", "后续整理和调用说明", "最小自查清单",
+                ]
+                missing_h1 = [k for k in required_cn_h1 if k not in joined_h1]
+                if missing_h1:
+                    add(findings, "ERROR", "nonstandard_cn_section_titles", html_file.name, f"CN H1 titles must align with PlotXY GSEA blueprint; missing: {missing_h1}")
+            elif html_file.name.endswith("_en.html"):
+                joined_low = joined_h1.lower()
+                required_en_h1 = [
+                    "purpose", "task overview", "directory structure", "core input", "parameter",
+                    "cli contract", "output file", "figure preview", "intermediate result",
+                    "how to run", "dependencies", "randomness", "self-check",
+                ]
+                missing_h1 = [k for k in required_en_h1 if k not in joined_low]
+                if missing_h1:
+                    add(findings, "ERROR", "nonstandard_en_section_titles", html_file.name, f"EN H1 titles must align with PlotXY GSEA blueprint; missing: {missing_h1}")
+
+        # Rich PlotXY parameter contract check (target 80-100 meaningful parameters)
+        params_list = contract.get("parameters")
+        if isinstance(params_list, list):
+            if len(params_list) < 80:
+                add(findings, "ERROR", "insufficient_parameter_coverage", "backend_contract.json", f"PlotXY backend must expose 80-100 meaningful user-configurable parameters across path/data/stats/layers/labels/tracks/layout/export (found {len(params_list)})")
+            groups = {str(p.get("group") or "").strip() for p in params_list if isinstance(p, dict) and p.get("group")}
+            if len(groups) < 5:
+                add(findings, "ERROR", "insufficient_parameter_groups", "backend_contract.json", f"Parameters must be organized into >=5 semantic groups (found {sorted(groups)})")
+
+        # Unified inner-package file naming conventions (aligned with PlotXY reference package)
+        fig_ref_dir = root / "figure_ref"
+        if fig_ref_dir.is_dir():
+            ref_imgs = [p for p in fig_ref_dir.iterdir() if p.is_file() and p.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp", ".svg"}]
+            for img in ref_imgs:
+                if img.stem != "original_figure":
+                    add(findings, "ERROR", "nonstandard_reference_filename", f"figure_ref/{img.name}", "Rename reference image to figure_ref/original_figure.<ext>")
+        ex_in_dir = root / "example_input"
+        if ex_in_dir.is_dir():
+            if (ex_in_dir / "default_config.json").is_file():
+                add(findings, "ERROR", "nonstandard_default_params_filename", "example_input/default_config.json", "Use example_input/default_params.json for unified parameter template naming")
+        ex_out_dir = root / "example_output"
+        if ex_out_dir.is_dir():
+            for out_f in ex_out_dir.iterdir():
+                if out_f.is_file() and out_f.name.startswith("preview_"):
+                    add(findings, "ERROR", "nonstandard_preview_output_filename", f"example_output/{out_f.name}", "Use dot-prefixed preview.<role>.<ext> naming (e.g., preview.annotations.tsv) instead of preview_*")
 
         for path in root.rglob("*"):
             rel = path.relative_to(root).as_posix()
