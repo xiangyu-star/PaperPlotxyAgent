@@ -74,6 +74,7 @@ DEFAULT_SYSTEM_PROMPT = (
     "     * Wrap BOTH generated preview and published reference crop inside `<div class=\"figure-preview-panel\">` cards.\n"
     "     * Directory trees in Section 3 MUST use Unicode box-drawing (`├──`, `└──`, `│   `) inside ```` ```text ```` (matching GSEA_cn.html light panel), NEVER ASCII `|--` / `` `-- ``.\n"
     "     * Reproduced figures MUST NOT draw publication subfigure letters (`a`/`b`/`c`/`d`) by default (`panel_tag` defaults to `\"\"`).\n"
+    "     * Visual line-weight hygiene: keep axis spines, tick marks, and subplot/track borders uniform and crisp (e.g., 0.6–0.8 pt consistently across all panels); NEVER leave overly thick black bars on secondary tracks or mismatched spine widths.\n"
     "   - Always render offline HTML via `render_bilingual_reports` and enforce 0 ERROR via `audit_backend_package`.\n"
     "6. NEVER waste steps scraping Google/Bing/DuckDuckGo HTML pages or publisher URLs that already returned 403. "
     "Use the scholarly tools cleanly in order:\n"
