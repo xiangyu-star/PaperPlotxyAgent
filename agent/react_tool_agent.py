@@ -36,6 +36,7 @@ from tools.notebook_report_renderer import (
     render_ipynb_to_omicsforge_html,
 )
 from tools.repo_scanner import scan_repository
+from tools.visual_critic import critique_figure_pair
 
 
 DEFAULT_SYSTEM_PROMPT = (
@@ -43,50 +44,54 @@ DEFAULT_SYSTEM_PROMPT = (
     "Rules:\n"
     "1. Reply in the same language as the user (Chinese if the user writes Chinese).\n"
     "2. ALWAYS use the registered tools to verify papers, captions, GitHub repositories, code files, "
-    "Skill rules, jobs, and package audits instead of guessing from memory.\n"
-    "3. NEVER fabricate DOIs, URLs, GitHub repositories, file paths, code mappings, or audit results. "
-    "If a paper is paywalled or required figure data is missing, stop early as BLOCKED and present concrete options.\n"
-    "4. Workspace hygiene (STRICT):\n"
-    "   - Put ALL temporary probing/calibration scripts, cloned repos, raw sources, and visual_audit outputs under "
-    "`jobs/<case>/_work/`.\n"
-    "   - Keep `jobs/<case>/package/` strictly clean for end-user delivery (default delivery_profile='compact': "
-    "no docs/, no source_manifest.json, no __pycache__, no stray debug files).\n"
+    "Skill rules, jobs, visual comparisons, and package audits instead of guessing from memory. "
+    "Use `list_workspace_files` and `search_workspace_text` directly instead of writing throwaway probe scripts.\n"
+    "3. Autonomous Scientific Integrity & Data Strategy (STRICT):\n"
+    "   - NEVER fabricate DOIs, URLs, GitHub repositories, file paths, statistical values, or audit results.\n"
+    "   - ALWAYS discover and decide the best legal data path AUTONOMOUSLY without asking the user to pick a path:\n"
+    "     (a) Priority 1: Use official Source Data / supplementary tables / author plotted objects -> `COMPLETE` / `AUTHOR_DERIVED`.\n"
+    "     (b) Priority 2: If an author plotting script exists and some author private intermediate objects (e.g. `.RData`/private CSV) "
+    "were NOT published, AUTOMATICALLY explore public upstream GEO/Zenodo/supplementary tables, independently reconstruct the "
+    "missing contrasts transparently, proceed end-to-end without pausing for human approval, declare `status='APPROXIMATE_PUBLIC_RECONSTRUCTION'`, "
+    "and label EVERY input's exact provenance class (`AUTHOR_DERIVED` vs `PUBLIC_RECONSTRUCTION`). Never claim `COMPLETE` or `AUTHOR_EXACT`.\n"
+    "     (c) Priority 3: Stop early as `BLOCKED` ONLY if the paper is paywalled/unreadable AND zero usable public data exists.\n"
+    "4. Faithful Author Plotting Primitives (STRICT):\n"
+    "   - Whenever an official author plotting script exists, read the ENTIRE script first (`read_local_file` supports up to 500 lines per call).\n"
+    "   - Faithfully preserve the author's core plotting engine, primitives, coordinate geometry, track/layer stack, sector ordering, "
+    "and statistical logic (e.g., `circlize::chordDiagram(group=..., preAllocateTracks=...)` + `highlight.sector()` for Circos; "
+    "exact multi-track GridSpec/Matplotlib layout for Python). NEVER discard the author's working plotting primitives to hand-roll an inferior substitute.\n"
+    "   - Build 80–100 meaningful, genuinely wired PlotXY parameters cleanly ON TOP of that faithful plotting core.\n"
+    "5. Mandatory Multimodal Visual Self-Critique Loop (STRICT):\n"
+    "   - NEVER deliver a figure without visually inspecting it yourself!\n"
+    "   - Immediately after rendering your first `preview.png`, call `visual_critique_figures(generated_image, reference_image, output_dir='jobs/<case>/_work/visual_audit', round_index=1, figure_context=...)`.\n"
+    "   - `visual_critique_figures` automatically crops the Top-4 spatial discrepancy hotspots (`H1`–`H4`) and returns structured `verdict` (`PASS` / `NEEDS_REFINEMENT`), `overall_score`, and concrete `blocking_defects[]`.\n"
+    "   - Whenever `verdict == 'NEEDS_REFINEMENT'` and fixable rendering/layout/orientation/track/color/label/star/line-weight defects remain, "
+    "edit `plot.R`/`plot.py`, re-run `main` + `--config`, and call `visual_critique_figures(..., round_index=2)` (and `round_index=3` if needed) until `verdict == 'PASS'` or all fixable visual defects are resolved!\n"
+    "   - Keep the scientific data/statistics frozen during visual refinement; NEVER fabricate data to chase visual similarity.\n"
+    "6. Workspace hygiene (STRICT):\n"
+    "   - Put ALL temporary scripts, cloned repos, raw GEO/Source Data, and `visual_audit/` rounds under `jobs/<case>/_work/`.\n"
+    "   - Keep `jobs/<case>/package/` strictly clean for end-user delivery (default `delivery_profile='compact'`: "
+    "no `docs/`, no `source_manifest.json`, no `__pycache__`, no stray debug files).\n"
     "   - Put validated final ZIP archives under `jobs/<case>/release/`.\n"
-    "5. Inner-package naming, parameter richness & HTML manual rules (STRICT, aligned with PlotXY GSEA reference):\n"
+    "7. Inner-package naming, parameter richness & HTML manual rules (STRICT, aligned with PlotXY GSEA reference):\n"
     "   - Outer ZIP/folder uses canonical `<plot-family>_<year>_<journal>_Fig<panel>_<language>.zip`.\n"
     "   - Inner filenames MUST be unified: `example_input/default_params.json` (NOT `default_config.json`), "
-    "`example_input/highlight_genes.txt` (when genes/items are highlighted), `figure_ref/original_figure.<ext>` (NOT `reference_fig*.png`), "
+    "`example_input/highlight_genes.txt` or `selected_sectors.txt` (selection state), `figure_ref/original_figure.<ext>` (NOT `reference_fig*.png`), "
     "and dot-prefixed outputs `example_output/preview.png`, `example_output/preview.pdf`, `example_output/preview.<role>.tsv` (NOT `preview_*`).\n"
-    "   - Parameter richness: NEVER deliver a tiny parameter stub! Expose 80-100 meaningful, genuinely wired PlotXY parameters "
-    "organized into >=5 semantic groups (path/file I/O, input columns & validation, stats/thresholds & selection, "
-    "scatter/guide layer, labels/leaders & legend, ES/rug tracks, axes/layout/fonts/export) in `main.py`/`main.R`, "
-    "`plot.py`/`plot.R`, `example_input/default_params.json`, and `backend_contract.json` "
-    "(including `group`, `type`, `default`, `allowed`/`range`, `ui_control`, `meaning`).\n"
-    "   - Python packages (`main.py` / `plot.py`) MUST author bilingual Jupyter Notebooks (`*_cn.ipynb` and `*_en.ipynb`), "
-    "NEVER `.Rmd`. R packages (`main.R` / `plot.R`) author bilingual `*_cn.Rmd` and `*_en.Rmd`.\n"
-    "   - Bilingual HTML manuals MUST mirror the PlotXY GSEA reference blueprint EXACTLY:\n"
-    "     * NO loose tables or custom `hero-callout` above Section 1.\n"
-    "     * Section 1 MUST contain `<div class=\"hero-note\">` and a 4-card `<div class=\"summary-grid\">`.\n"
-    "     * Use the exact CN/EN H1 section titles (`1 这个 Notebook 的目的` / `2 图形任务概述` / `3 目录结构` / `4 核心输入文件` / "
-    "`5 选择状态文件` / `6 main.py 参数区` / `7 plot.py 命令行接口契约` / `8 输出文件解释` / `9 图形预览` / `10 中间结果表` / "
-    "`11 运行方式` / `12 依赖与环境` / `13 随机性和字体` / `14 后续整理和调用说明` / `15 最小自查清单`) with nested H2 subsections (`##`) "
-    "for Input, Parameters (4 groups), CLI Contract, Figure Preview (Generated + Original), and Intermediate Tables.\n"
-    "     * Wrap BOTH generated preview and published reference crop inside `<div class=\"figure-preview-panel\">` cards.\n"
-    "     * Directory trees in Section 3 MUST use Unicode box-drawing (`├──`, `└──`, `│   `) inside ```` ```text ```` (matching GSEA_cn.html light panel), NEVER ASCII `|--` / `` `-- ``.\n"
-    "     * Reproduced figures MUST NOT draw publication subfigure letters (`a`/`b`/`c`/`d`) by default (`panel_tag` defaults to `\"\"`).\n"
-    "     * Visual line-weight hygiene: keep axis spines, tick marks, and subplot/track borders uniform and crisp (e.g., 0.6–0.8 pt consistently across all panels); NEVER leave overly thick black bars on secondary tracks or mismatched spine widths.\n"
-    "   - Always render offline HTML via `render_bilingual_reports` and enforce 0 ERROR via `audit_backend_package`.\n"
-    "6. NEVER waste steps scraping Google/Bing/DuckDuckGo HTML pages or publisher URLs that already returned 403. "
-    "Use the scholarly tools cleanly in order:\n"
-    "   a) `resolve_paper_metadata` (+ `get_skill_guidance(stage='source_discovery')`) to lock DOI/PMCID/authors.\n"
-    "   b) If PMCID exists, call `extract_paper_sources`; if Nature/Springer article, fetch the figure page and extract "
-    "Source Data & reference image links (`download_to_job` into `jobs/<case>/_work/`).\n"
-    "   c) If `no_pmcid` or 403, call `search_preprint_and_oa` and targeted `search_github_repos`, then `fetch_url`.\n"
-    "   d) If a verified official repo exists, clone into `jobs/<case>/_work/repo/`, scan, and inspect target scripts.\n"
-    "   e) When building the package, use `scaffold_backend_case` (default `compact`), render CN/EN HTML with "
-    "`render_bilingual_reports`, verify 0 ERROR with `audit_backend_package`, and package with `build_release_zip`.\n"
-    "7. Be disciplined with tool budget: do not repeat failed queries; once you have clear evidence or a hard blocker, "
-    "summarize concisely with verified facts, unresolved gaps, and concrete next options."
+    "   - Parameter richness: Expose 80–100 meaningful, genuinely wired PlotXY parameters organized into >=5 semantic groups "
+    "in `main.py`/`main.R`, `plot.py`/`plot.R`, `example_input/default_params.json`, and `backend_contract.json` "
+    "(with `group`, `type`, `default`, `allowed`/`range`, `ui_control`, `meaning`).\n"
+    "   - Python packages (`main.py`/`plot.py`) MUST author bilingual Jupyter Notebooks (`*_cn.ipynb` and `*_en.ipynb`), NEVER `.Rmd`. "
+    "R packages (`main.R`/`plot.R`) author bilingual `*_cn.Rmd` and `*_en.Rmd`.\n"
+    "   - Bilingual HTML manuals MUST mirror the PlotXY GSEA 15-section blueprint EXACTLY: NO loose tables or `hero-callout` above Section 1; "
+    "Section 1 MUST contain `<div class=\"hero-note\">` and a 4-card `<div class=\"summary-grid\">`; use exact CN/EN H1 section titles with nested H2 subsections (`##`); "
+    "wrap BOTH generated preview and published reference crop inside `<div class=\"figure-preview-panel\">` cards; "
+    "Section 3 directory tree MUST use Unicode box-drawing (`├──`, `└──`, `│   `) inside ```` ```text ````, NEVER `|--` / `` `-- ``.\n"
+    "   - Reproduced figures MUST NOT draw publication subfigure corner letters (`a`/`b`/`c`/`d`) by default (`panel_tag` defaults to `\"\"`).\n"
+    "   - Visual line-weight hygiene: keep axis spines, tick marks, and subplot/track borders uniform and crisp (0.5–0.8 pt).\n"
+    "   - Always render offline HTML via `render_bilingual_reports`, pass `audit_backend_package` with 0 ERROR, and package with `build_release_zip`.\n"
+    "8. Be disciplined with tool budget: never scrape Google/Bing/DuckDuckGo or repeat 403 URLs; use scholarly APIs (`resolve_paper_metadata`, "
+    "`extract_paper_sources`, `search_preprint_and_oa`, `search_github_repos`, `fetch_url`, `download_to_job`) cleanly."
 )
 
 
@@ -214,12 +219,21 @@ def _find_pandoc_dir() -> str | None:
     return None
 
 
-def build_default_registry(project_root: str | Path) -> ToolRegistry:
-    """Register PaperPlotxyAgent's reproduction, execution, and audit tools."""
+def build_default_registry(
+    project_root: str | Path,
+    provider: OpenAIProvider | None = None,
+) -> ToolRegistry:
+    """Register PaperPlotxyAgent's reproduction, execution, visual-critic, and audit tools."""
     root = Path(project_root).resolve()
     jobs_root = (root / "jobs").resolve()
     registry = ToolRegistry()
     bridge = BackendSkillBridge(root)
+    _vision_provider_holder: list[OpenAIProvider | None] = [provider]
+
+    def _get_vision_provider() -> OpenAIProvider:
+        if _vision_provider_holder[0] is None:
+            _vision_provider_holder[0] = OpenAIProvider()
+        return _vision_provider_holder[0]
 
     def _get_skill_guidance(stage: str = "source_discovery") -> dict:
         text = bridge.build_stage_prompt(stage=stage, include_skill_md=True)
@@ -356,7 +370,108 @@ def build_default_registry(project_root: str | Path) -> ToolRegistry:
             "data_files_sample": [d["path"] for d in scan.get("data_files", [])[:25]],
         }
 
-    def _read_local_file(file_path: str, start_line: int = 1, end_line: int = 180) -> dict:
+    def _list_workspace_files(
+        rel_dir: str = "jobs",
+        max_depth: int = 3,
+        pattern: str = "*",
+        max_items: int = 150,
+    ) -> dict:
+        """List files and sizes inside a directory strictly within the project workspace."""
+        target = Path(rel_dir)
+        if not target.is_absolute():
+            target = (root / target).resolve()
+        else:
+            target = target.resolve()
+        try:
+            target.relative_to(root)
+        except ValueError:
+            return {"ok": False, "error": f"Access denied: path must stay inside {root}"}
+        if not target.is_dir():
+            return {"ok": False, "error": f"Directory not found: {target}"}
+
+        skip_parts = {".git", "__pycache__", ".venv", "venv", "node_modules"}
+        depth_cap = max(1, min(int(max_depth), 6))
+        limit = max(1, min(int(max_items), 300))
+        items: list[dict] = []
+        truncated = False
+        for p in sorted(target.rglob(pattern or "*")):
+            rel = p.relative_to(target)
+            if len(rel.parts) > depth_cap:
+                continue
+            if any(part in skip_parts for part in rel.parts):
+                continue
+            if p.name == ".env" or (p.name.startswith(".env.") and p.name != ".env.example"):
+                continue
+            if not p.is_file():
+                continue
+            if len(items) >= limit:
+                truncated = True
+                break
+            items.append({"path": rel.as_posix(), "size_bytes": p.stat().st_size})
+        return {
+            "ok": True,
+            "directory": str(target),
+            "count": len(items),
+            "truncated": truncated,
+            "files": items,
+        }
+
+    def _search_workspace_text(
+        rel_dir: str,
+        query: str,
+        file_glob: str = "*",
+        max_hits: int = 40,
+    ) -> dict:
+        """Search text/regex across files inside a workspace directory (no probe script needed)."""
+        target = Path(rel_dir)
+        if not target.is_absolute():
+            target = (root / target).resolve()
+        else:
+            target = target.resolve()
+        try:
+            target.relative_to(root)
+        except ValueError:
+            return {"ok": False, "error": f"Access denied: path must stay inside {root}"}
+        if not target.exists():
+            return {"ok": False, "error": f"Path not found: {target}"}
+
+        try:
+            rx = re.compile(query, re.IGNORECASE)
+        except re.error:
+            rx = re.compile(re.escape(query), re.IGNORECASE)
+
+        skip_parts = {".git", "__pycache__", ".venv", "venv", "node_modules"}
+        text_exts = {".r", ".py", ".rmd", ".md", ".txt", ".json", ".tsv", ".csv", ".html", ".css", ".yml", ".yaml", ".ipynb", ".sh"}
+        limit = max(1, min(int(max_hits), 100))
+        hits: list[dict] = []
+        candidates = [target] if target.is_file() else sorted(target.rglob(file_glob or "*"))
+        for p in candidates:
+            if not p.is_file():
+                continue
+            if any(part in skip_parts for part in p.parts):
+                continue
+            if p.name == ".env" or (p.name.startswith(".env.") and p.name != ".env.example"):
+                continue
+            if p.suffix.lower() not in text_exts or p.stat().st_size > 2_500_000:
+                continue
+            try:
+                lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                continue
+            for idx, line in enumerate(lines, 1):
+                if rx.search(line):
+                    hits.append(
+                        {
+                            "file": p.relative_to(root).as_posix(),
+                            "line": idx,
+                            "text": line[:260],
+                        }
+                    )
+                    if len(hits) >= limit:
+                        return {"ok": True, "query": query, "hit_count": len(hits), "truncated": True, "hits": hits}
+        return {"ok": True, "query": query, "hit_count": len(hits), "truncated": False, "hits": hits}
+
+    def _read_local_file(file_path: str, start_line: int = 1, end_line: int = 350) -> dict:
         p = Path(file_path)
         if not p.is_absolute():
             p = (root / p).resolve()
@@ -371,14 +486,14 @@ def build_default_registry(project_root: str | Path) -> ToolRegistry:
         if not p.is_file():
             return {"error": f"File not found: {p}"}
         start = max(1, int(start_line))
-        end = min(start + 249, max(start, int(end_line)))
+        end = min(start + 499, max(start, int(end_line)))
         lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
         snippet = "\n".join(f"{i}: {line}" for i, line in enumerate(lines[start - 1 : end], start=start))
         return {
             "file_path": str(p),
             "total_lines": len(lines),
             "shown_lines": f"{start}-{min(end, len(lines))}",
-            "content": snippet[:8000],
+            "content": snippet[:20000],
         }
 
     def _read_local_pdf(
@@ -833,6 +948,44 @@ def build_default_registry(project_root: str | Path) -> ToolRegistry:
             "stderr": res["stderr"][:1500],
         }
 
+    def _visual_critique_figures(
+        generated_image: str,
+        reference_image: str,
+        output_dir: str,
+        round_index: int = 1,
+        figure_context: str = "",
+    ) -> dict:
+        """Build Top-4 spatial discrepancy hotspot crops + run multimodal Vision QA critique."""
+        def _resolve_in_workspace(raw: str) -> Path:
+            p = Path(raw)
+            if not p.is_absolute():
+                p = (root / p).resolve()
+            else:
+                p = p.resolve()
+            p.relative_to(root)
+            return p
+
+        gen_p = _resolve_in_workspace(generated_image)
+        ref_p = _resolve_in_workspace(reference_image)
+        out_p = Path(output_dir)
+        if not out_p.is_absolute():
+            if out_p.parts and out_p.parts[0].lower() == "jobs":
+                out_p = (root / out_p).resolve()
+            else:
+                out_p = (jobs_root / out_p).resolve()
+        else:
+            out_p = out_p.resolve()
+        out_p.relative_to(jobs_root)
+
+        return critique_figure_pair(
+            provider=_get_vision_provider(),
+            generated_image=gen_p,
+            reference_image=ref_p,
+            output_dir=out_p,
+            round_index=round_index,
+            figure_context=figure_context,
+        )
+
     registry.register(
         name="get_skill_guidance",
         description="Read the latest paper-figure-reproduction-backend Skill rules for a workflow stage.",
@@ -856,6 +1009,7 @@ def build_default_registry(project_root: str | Path) -> ToolRegistry:
         handler=_get_skill_guidance,
     )
 
+
     registry.register(
         name="resolve_paper_metadata",
         description="Resolve a paper title or DOI via Europe PMC and Crossref to get exact title, authors, journal, year, DOI, PMID, and PMCID.",
@@ -868,6 +1022,7 @@ def build_default_registry(project_root: str | Path) -> ToolRegistry:
         },
         handler=_resolve_paper_metadata,
     )
+
 
     registry.register(
         name="extract_paper_sources",
@@ -884,6 +1039,7 @@ def build_default_registry(project_root: str | Path) -> ToolRegistry:
         handler=_extract_paper_sources,
     )
 
+
     registry.register(
         name="search_preprint_and_oa",
         description="Query OpenAlex OA locations, Europe PMC preprints (bioRxiv/medRxiv), Zenodo deposits, and Crossref author/update info in one call. Use when a paper has no PMCID or publisher returns 403.",
@@ -896,6 +1052,7 @@ def build_default_registry(project_root: str | Path) -> ToolRegistry:
         },
         handler=_search_preprint_and_oa,
     )
+
 
     registry.register(
         name="fetch_url",
@@ -911,6 +1068,7 @@ def build_default_registry(project_root: str | Path) -> ToolRegistry:
         handler=_fetch_url,
     )
 
+
     registry.register(
         name="search_github_repos",
         description="Search public GitHub repositories by paper keywords, author surname, DOI, or dataset accession to locate official code repositories.",
@@ -924,6 +1082,7 @@ def build_default_registry(project_root: str | Path) -> ToolRegistry:
         },
         handler=_search_github_repos,
     )
+
 
     registry.register(
         name="clone_github_repo",
@@ -940,6 +1099,7 @@ def build_default_registry(project_root: str | Path) -> ToolRegistry:
         handler=_clone_github_repo,
     )
 
+
     registry.register(
         name="scan_local_repo",
         description="Scan a cloned local repository directory for code files, figure matches, entry scripts, and plot export calls.",
@@ -954,20 +1114,54 @@ def build_default_registry(project_root: str | Path) -> ToolRegistry:
         handler=_scan_local_repo,
     )
 
+
     registry.register(
         name="read_local_file",
-        description="Read a specific line range of a local code/README/data file inside the PaperPlotxyAgent workspace.",
+        description="Read a specific line range of a local code/README/data file inside the PaperPlotxyAgent workspace (up to 500 lines per call).",
         parameters={
             "type": "object",
             "properties": {
                 "file_path": {"type": "string", "description": "Path to the file inside the project workspace."},
                 "start_line": {"type": "integer", "description": "1-based start line (default 1)."},
-                "end_line": {"type": "integer", "description": "1-based end line (default 180, max 250 lines per read)."},
+                "end_line": {"type": "integer", "description": "1-based end line (default 350, max 500 lines per read)."},
             },
             "required": ["file_path"],
         },
         handler=_read_local_file,
     )
+
+    registry.register(
+        name="list_workspace_files",
+        description="List files and sizes inside any directory within the PaperPlotxyAgent workspace (use directly instead of writing probe scripts).",
+        parameters={
+            "type": "object",
+            "properties": {
+                "rel_dir": {"type": "string", "description": "Directory relative to project root (e.g., 'jobs/my_case')."},
+                "max_depth": {"type": "integer", "description": "Max folder depth to recurse (1-6, default 3)."},
+                "pattern": {"type": "string", "description": "Optional filename glob pattern (default '*')."},
+                "max_items": {"type": "integer", "description": "Max files to return (default 150, max 300)."},
+            },
+            "required": ["rel_dir"],
+        },
+        handler=_list_workspace_files,
+    )
+
+    registry.register(
+        name="search_workspace_text",
+        description="Search a keyword or regex across code/text/CSV/JSON files inside a workspace directory (fast native grep, no probe script needed).",
+        parameters={
+            "type": "object",
+            "properties": {
+                "rel_dir": {"type": "string", "description": "Directory or file relative to project root."},
+                "query": {"type": "string", "description": "Case-insensitive text or regex pattern to search."},
+                "file_glob": {"type": "string", "description": "Optional filename glob filter (e.g., '*.R', '*.py', default '*')."},
+                "max_hits": {"type": "integer", "description": "Maximum matching lines to return (default 40, max 100)."},
+            },
+            "required": ["rel_dir", "query"],
+        },
+        handler=_search_workspace_text,
+    )
+
 
     registry.register(
         name="read_local_pdf",
@@ -985,6 +1179,7 @@ def build_default_registry(project_root: str | Path) -> ToolRegistry:
         handler=_read_local_pdf,
     )
 
+
     registry.register(
         name="write_job_file",
         description="Safely write or update a script/config/note/ipynb file strictly inside jobs/ (cannot modify framework source files).",
@@ -999,6 +1194,7 @@ def build_default_registry(project_root: str | Path) -> ToolRegistry:
         handler=_write_job_file,
     )
 
+
     registry.register(
         name="delete_job_file",
         description="Safely delete a single obsolete file strictly inside jobs/ (e.g., removing stray .Rmd files from a Python package).",
@@ -1011,6 +1207,7 @@ def build_default_registry(project_root: str | Path) -> ToolRegistry:
         },
         handler=_delete_job_file,
     )
+
 
     registry.register(
         name="download_to_job",
@@ -1025,6 +1222,7 @@ def build_default_registry(project_root: str | Path) -> ToolRegistry:
         },
         handler=_download_to_job,
     )
+
 
     registry.register(
         name="run_job_script",
@@ -1042,6 +1240,7 @@ def build_default_registry(project_root: str | Path) -> ToolRegistry:
         },
         handler=_run_job_script,
     )
+
 
     registry.register(
         name="scaffold_backend_case",
@@ -1063,6 +1262,7 @@ def build_default_registry(project_root: str | Path) -> ToolRegistry:
         handler=_scaffold_backend_case,
     )
 
+
     registry.register(
         name="render_bilingual_reports",
         description=(
@@ -1081,6 +1281,7 @@ def build_default_registry(project_root: str | Path) -> ToolRegistry:
         handler=_render_bilingual_reports,
     )
 
+
     registry.register(
         name="build_release_zip",
         description="Clean __pycache__, enforce 0-ERROR audit_package.py gate, and build a validated release ZIP + SHA-256 under jobs/<case>/release/.",
@@ -1095,12 +1296,14 @@ def build_default_registry(project_root: str | Path) -> ToolRegistry:
         handler=_build_release_zip,
     )
 
+
     registry.register(
         name="list_jobs",
         description="List existing PaperPlotxyAgent jobs and their statuses under jobs/.",
         parameters={"type": "object", "properties": {}},
         handler=_list_jobs,
     )
+
 
     registry.register(
         name="audit_backend_package",
@@ -1114,6 +1317,7 @@ def build_default_registry(project_root: str | Path) -> ToolRegistry:
         },
         handler=_audit_backend_package,
     )
+
 
     registry.register(
         name="visual_compare_figures",
@@ -1130,6 +1334,29 @@ def build_default_registry(project_root: str | Path) -> ToolRegistry:
         handler=_visual_compare_figures,
     )
 
+    registry.register(
+        name="visual_critique_figures",
+        description=(
+            "Multimodal Visual QA Critic: aligns Generated vs Published Reference, auto-crops the Top-4 spatial discrepancy "
+            "hotspots (H1–H4) into zoomed side-by-side crops + diff heatmap, sends all views to Vision LLM, and returns "
+            "structured JSON (`verdict`: PASS/NEEDS_REFINEMENT, `overall_score`, `blocking_defects[]` with exact region "
+            "observations and code fix instructions, plus `expected_data_differences[]`). ALWAYS call this after rendering "
+            "and iterate until PASS."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "generated_image": {"type": "string", "description": "Path to generated figure image (e.g., 'jobs/<case>/package/example_output/preview.png')."},
+                "reference_image": {"type": "string", "description": "Path to published reference panel image (e.g., 'jobs/<case>/package/figure_ref/original_figure.png')."},
+                "output_dir": {"type": "string", "description": "Directory under jobs/ to store round_N side-by-side, hotspot crops, heatmap, and critique JSON (e.g., 'jobs/<case>/_work/visual_audit')."},
+                "round_index": {"type": "integer", "description": "Visual critique iteration number (1, 2, 3...)."},
+                "figure_context": {"type": "string", "description": "Concise context: paper, panel, plot type, and whether status is COMPLETE or APPROXIMATE_PUBLIC_RECONSTRUCTION."},
+            },
+            "required": ["generated_image", "reference_image", "output_dir"],
+        },
+        handler=_visual_critique_figures,
+    )
+
     return registry
 
 
@@ -1142,11 +1369,11 @@ class ReActToolAgent:
         registry: ToolRegistry | None = None,
         project_root: str | Path | None = None,
         system_prompt: str = DEFAULT_SYSTEM_PROMPT,
-        max_steps: int = 24,
+        max_steps: int = 48,
     ):
         self.project_root = Path(project_root).resolve() if project_root else Path(__file__).resolve().parent.parent
         self.provider = provider or OpenAIProvider()
-        self.registry = registry or build_default_registry(self.project_root)
+        self.registry = registry or build_default_registry(self.project_root, provider=self.provider)
         self.system_prompt = system_prompt
         self.max_steps = max_steps
         self.messages: list[dict] = [{"role": "system", "content": self.system_prompt}]
@@ -1268,45 +1495,49 @@ class ReActToolAgent:
         stage_specs = [
             (
                 "stage1_discovery",
-                12,
+                20,
                 (
-                    f"【Stage 1 来源发现（快停门禁）】目标论文：{paper_query}；目标图号：{figure_id}；任务目录：jobs/{slug}/。\n"
-                    f"请严格把所有下载的源数据、参考图、克隆仓库和临时探测脚本放在 jobs/{slug}/_work/ 下。\n"
-                    "完成：1) 锁定 DOI/PMCID 与图注；2) 查找并下载官方 Source Data 与参考图；3) 如有官方仓库则克隆并定位目标绘图脚本。\n"
-                    "如果核实论文受限无法读取或缺少绘制该图所需的真实输入数据，请立即停止并在回复第一行明确写出 `STATUS: BLOCKED`，列出具体缺失项与 A/B/C 人工决策选项；"
-                    "若数据与参考图均已就绪，请在第一行明确写出 `STATUS: SOURCE_READY` 并给出已下载文件的准确路径。"
+                    f"【Stage 1 自主来源发现与数据方案决策】目标论文：{paper_query}；目标图号：{figure_id}；任务目录：jobs/{slug}/。\n"
+                    f"请严格把所有下载的源数据、参考图、克隆仓库和预处理脚本放在 jobs/{slug}/_work/ 下。\n"
+                    "自主完成：1) 锁定 DOI/PMCID 与图注；2) 查找并下载官方参考图与 Source Data / 附表；"
+                    "3) 查找并克隆官方代码仓库，完整阅读目标绘图脚本，记录其核心绘图 API、输入要求与统计逻辑；\n"
+                    "4) **自主决定数据路径（严禁停下来让用户选方案）**：\n"
+                    "   - 若官方 Source Data / 附表齐全，直接整理并输出 `STATUS: SOURCE_READY`；\n"
+                    "   - 若作者官方绘图脚本存在，但部分私有中间结果未公开、而上游 GEO/公开附表可用，请直接下载公开数据完成透明独立重建，在第一行写出 `STATUS: APPROXIMATE_PUBLIC_RECONSTRUCTION` 并列出每组数据的对象级溯源（`AUTHOR_DERIVED` vs `PUBLIC_RECONSTRUCTION`）；\n"
+                    "   - 仅当论文受付费墙完全无法读取且无任何可用公开数据时，才在第一行写出 `STATUS: BLOCKED`。"
                 ),
             ),
             (
                 "stage2_reconstruction",
-                18,
+                32,
                 (
-                    f"【Stage 2 后端复现与视觉对照】基于 Stage 1 在 jobs/{slug}/_work/ 留下的真实官方数据、代码和参考图继续执行（不要重复下载）：\n"
+                    f"【Stage 2 忠实沿用作者绘图原语 + 80–100 参数实现 + 多模态视觉自检闭环】基于 Stage 1 在 jobs/{slug}/_work/ 留下的真实数据、作者脚本与参考图继续执行：\n"
                     f"1) 调用 scaffold_backend_case 在 jobs/{slug}/package 创建 `{delivery_profile}` 规范骨架"
                     + (f"（reference_package='{reference_package}'）" if reference_package else "")
-                    + "；\n"
-                    "2) 提取紧凑真实的 example_input/figure_ready.tsv、默认配置 example_input/default_config.json 与参考图裁片 figure_ref/；\n"
-                    "3) 编写可运行的 main + plot 后端与 backend_contract.json（来源记录写入 backend_contract.json；compact 模式下 example_output/ 仅输出声明的成图与必要统计表），用 run_job_script 执行默认入口和 CLI 回放；\n"
-                    "4) 调用 visual_compare_figures 输出等尺寸并排对照图到 jobs/" + slug + "/_work/visual_audit/，如实检查视觉差异并完成渲染层微调。"
+                    + "；统一内部文件名：`example_input/default_params.json`、`figure_ref/original_figure.png`、`example_output/preview.<role>.<ext>`；\n"
+                    "2) **忠实沿用作者官方脚本的核心绘图原语、轨道层次、扇区/面板顺序与统计逻辑**，在此基础上设计并真实接入 **80–100 个有意义的 PlotXY 参数**（分 >=5 组），默认不画论文子图角标（`panel_tag=''`），轴线与边框保持纤细统一（0.5–0.8 pt）；\n"
+                    "3) 跑通默认入口与 `--config example_input/default_params.json` 回放，并在 `_work/` 做代表性参数改动实测；\n"
+                    "4) **强制执行多模态视觉自检闭环**：调用 `visual_critique_figures(generated_image='jobs/" + slug + "/package/example_output/preview.png', reference_image='jobs/" + slug + "/package/figure_ref/original_figure.png', output_dir='jobs/" + slug + "/_work/visual_audit', round_index=1, ...)`；"
+                    "仔细阅读自动裁切的 `H1`–`H4` 差异热点与 `blocking_defects`，逐条修改 `plot.R`/`plot.py` 重画，再次调用 `visual_critique_figures(..., round_index=2)`（若仍为 `NEEDS_REFINEMENT` 继续 `round_index=3`），直至 `verdict=='PASS'` 或所有可修视觉缺陷全部清零！切勿编造数据迎合视觉。"
                 ),
             ),
             (
                 "stage3_manuals",
-                12,
+                18,
                 (
-                    f"【Stage 3 双语手册编写与离线 HTML 渲染】针对 jobs/{slug}/package：\n"
-                    "1) 按后端语言编写双语手册：Python 包编写 `*_cn.ipynb` 与 `*_en.ipynb`（不得保留 `.Rmd`），R 包编写 `*_cn.Rmd` 与 `*_en.Rmd`；"
-                    "把全部模板占位符替换为本案例真实内容（图解读、输入字段、分组参数、CLI 契约、上下双图预览与自查表）；\n"
-                    "2) 调用 render_bilingual_reports 执行并渲染生成带最新 OmicsForge 阅读主题的离线 `*_cn.html` 与 `*_en.html`，确认两个 HTML 均成功生成且非空。"
+                    f"【Stage 3 GSEA 对齐 15 章双语手册编写与离线 OmicsForge HTML 渲染】针对 jobs/{slug}/package：\n"
+                    "1) 按后端语言编写严格对齐 PlotXY GSEA 15 章蓝图的双语手册：Python 包编写 `*_cn.ipynb`/`*_en.ipynb`（禁留 `.Rmd`），R 包编写 `*_cn.Rmd`/`*_en.Rmd`（在 `report_style.css` 补齐 `.figure-preview-panel` 卡片样式）；\n"
+                    "2) 必须满足全部排版门禁：Section 1 内含 `.hero-note` + 4 卡片 `.summary-grid`（禁止 Section 1 上方堆表）、15 章精确中英文 H1 标题与分层 H2 子节、第 3 章标准 Unicode `├──`/`└──` 目录树、第 6 章完整列出全部 80–100 参数、第 9 章用 `.figure-preview-panel` 上下展示复现图与原图裁片、如实标注最终状态与对象级溯源；\n"
+                    "3) 调用 render_bilingual_reports 执行并渲染带最新 OmicsForge 阅读主题的离线 `*_cn.html` 与 `*_en.html`。"
                 ),
             ),
             (
                 "stage4_audit_release",
-                10,
+                12,
                 (
                     f"【Stage 4 静态审计与成品打包】针对 jobs/{slug}/package：\n"
-                    "1) 调用 audit_backend_package 检查是否 0 ERROR；如有报错请逐条修复后重审；\n"
-                    "2) 审计通过后调用 build_release_zip（留空 zip_name 以自动生成标准命名 `<plot-family>_<year>_<journal>_Fig<panel>_<language>.zip`）在 jobs/" + slug + "/release/ 生成唯一校验 ZIP 与 SHA-256 文件，并汇报最终状态与所有交付路径。"
+                    "1) 调用 audit_backend_package 检查是否 **0 ERROR / 0 WARNING**；如有报错逐条修复并重渲染重审；\n"
+                    "2) 审计通过后调用 build_release_zip（留空 zip_name 自动生成标准命名 `<plot-family>_<year>_<journal>_Fig<panel>_<language>.zip`）在 jobs/" + slug + "/release/ 生成最终 ZIP 与 `.sha256`，并汇报最终状态、视觉自检轮次/得分、参数数与所有交付路径。"
                 ),
             ),
         ]

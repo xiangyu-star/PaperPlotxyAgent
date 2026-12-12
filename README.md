@@ -9,7 +9,7 @@
 - **领域 Skill 规范驱动**：集成 [`paper-figure-reproduction-backend`](https://github.com/xiangyu-star/paper-figure-reproduction-backend) Skill，要求源码与数据来源可追溯，Python 包统一使用双语 Jupyter Notebook（`*_cn.ipynb`/`*_en.ipynb`）、R 包使用双语 `.Rmd`，均渲染为带最新 OmicsForge 阅读主题的离线 HTML，遇到缺数据或付费墙时如实报告状态而非编造结果。
 - **状态机与回归测试**：内置编排与状态引擎测试套件（`test_orchestrator.py` 49 项 + `test_state_engine.py` 51 项）。
 
-## 内置工具列表（`agent/react_tool_agent.py`，共 20 项）
+## 内置工具列表（`agent/react_tool_agent.py`，共 23 项）
 
 | 工具名 | 功能说明 |
 | :--- | :--- |
@@ -22,16 +22,19 @@
 | `search_github_repos` | 检索 GitHub 公开仓库以核验作者官方代码仓 |
 | `clone_github_repo` | 浅克隆（`--depth 1`）已核验仓库至 `jobs/<job_id>/_work/repo/` |
 | `scan_local_repo` | 扫描本地仓库脚本、图号关键词匹配与绘图导出函数 |
-| `read_local_file` | 受限于项目工作区内的安全代码/文档片段读取（禁止读取 `.env`） |
+| `list_workspace_files` | 原生列举工作区内目录文件与大小（禁止访问 `.env`，无需写探测脚本） |
+| `search_workspace_text` | 原生正则/关键词全文检索工作区内代码与数据文件 |
+| `read_local_file` | 受限于项目工作区内的安全代码/文档片段读取（单次最高 500 行，禁止读取 `.env`） |
 | `write_job_file` | 严格限定在 `jobs/` 目录内写入脚本、配置或 `.ipynb` 文件（无法改动框架源码） |
 | `delete_job_file` | 严格限定在 `jobs/` 目录内删除单个过期/冗余文件（禁止删目录或框架源码） |
 | `run_job_script` | 严格限定在 `jobs/` 内以 `python -B`（不生成 `__pycache__`）或 `Rscript` 带超时运行脚本 |
 | `get_skill_guidance` | 按阶段读取 `paper-figure-reproduction-backend` Skill 规则与参考规范 |
 | `scaffold_backend_case` | 调用 Skill `scripts/new_case.py` 生成标准复现包骨架（Python 生成双语 `.ipynb`，R 生成双语 `.Rmd`，默认 `compact` 规格） |
 | `render_bilingual_reports` | 双模式渲染器：Python 包执行 `*_cn.ipynb`/`*_en.ipynb` 并注入最新 OmicsForge 主题；R 包自动补齐 OmicsForge 主题并用 `Rscript` + `pandoc` 渲染离线 HTML |
-| `audit_backend_package` | 调用 Skill `scripts/audit_package.py` 执行静态合规与防泄漏检查 |
+| `audit_backend_package` | 调用 Skill `scripts/audit_package.py` 执行静态合规、参数覆盖、GSEA 排版门禁与防泄漏检查 |
 | `build_release_zip` | 清理缓存、强制执行 0-ERROR 静态审计门禁并打包输出 `jobs/<case>/release/*.zip` 及 `.sha256` |
 | `visual_compare_figures` | 调用 Skill `scripts/visual_compare.py` 生成等尺寸并排对照图与差异诊断指标 |
+| `visual_critique_figures` | 两阶段多模态视觉自审：自动裁切 Top-4 空间差异热点（`H1`–`H4`）+ 差异热力图 + 多模态视觉 Rubric 审查，输出结构化 `PASS/NEEDS_REFINEMENT` 与代码级修改建议 |
 | `list_jobs` | 查看 `jobs/` 下已有任务状态 |
 
 ## 目录结构
@@ -48,6 +51,7 @@ PaperPlotxyAgent/
 ├── tools/
 │   ├── literature_resolver.py   # Europe PMC / Crossref / GitHub 文献与代码发现
 │   ├── notebook_report_renderer.py  # Python .ipynb 执行与 OmicsForge 离线 HTML 双模式渲染器
+│   ├── visual_critic.py         # Top-4 差异热点自动裁片 + 多模态视觉自审引擎
 │   ├── repo_manager.py          # Git 仓库克隆管理
 │   ├── repo_scanner.py          # 仓库脚本与图号扫描
 │   ├── r_runner.py              # Rscript 执行封装

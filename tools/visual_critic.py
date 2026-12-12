@@ -1,0 +1,424 @@
+"""Multimodal Visual Critic & Spatial Discrepancy Cropper for PaperPlotxyAgent.
+
+Two-stage visual verification architecture:
+1. Deterministic CV Stage (Pillow + NumPy):
+   - Aligns Generated (LEFT) and Published Reference (RIGHT) onto equal-size canvases
+     (`equal_size_side_by_side.png`).
+   - Computes spatial RGB discrepancy map + annotated heatmap (`abs_diff_heatmap.png`).
+   - Automatically detects Top-4 non-overlapping discrepancy hotspot regions (`H1..H4`),
+     crops zoomed side-by-side pairs (`hotspot_H1.png`..`hotspot_H4.png`), and stitches
+     a high-resolution 2x2 inspection sheet (`hotspot_grid.png`).
+2. Multimodal Vision Critic Stage (`OpenAIProvider.analyze_images_prompt`):
+   - Inspects the global side-by-side, the 2x2 zoomed hotspot grid, and the discrepancy
+     heatmap simultaneously under a strict 8-dimension scientific-figure QA Rubric.
+   - Outputs structured JSON (`verdict`, `overall_score`, `dimension_scores`,
+     `blocking_defects[]` with region + reference vs generated observation + actionable
+     fix instructions, and `expected_data_differences[]` separating style from data).
+"""
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+
+
+VISUAL_CRITIC_SYSTEM_PROMPT = """You are an exacting Scientific Figure Visual QA Reviewer for top-tier biomedical journals (Nature / Cell / Science).
+You will be given three diagnostic images comparing a reproduced figure (LEFT) against the published reference panel (RIGHT):
+1. `equal_size_side_by_side`: Full figure comparison (LEFT = Generated, RIGHT = Reference).
+2. `hotspot_grid`: 2x2 zoomed side-by-side crops (`H1`..`H4`) of the top spatial discrepancy regions (each sub-panel has Generated on LEFT, Reference on RIGHT).
+3. `abs_diff_heatmap`: Pixel discrepancy map highlighting regions `H1`..`H4`.
+
+Your job is to give the plotting agent crystal-clear, brutally honest, spatially grounded visual feedback so it can fix every rendering, layout, geometry, color, track-order, label, annotation, and line-weight defect autonomously in code.
+
+STRICT RULES:
+1. NEVER hallucinate unseen details; only report what is visibly present in the images.
+2. Separate **fixable rendering/layout/styling defects** (`blocking_defects`) from **legitimate data differences** (`expected_data_differences`, e.g., when status is `APPROXIMATE_PUBLIC_RECONSTRUCTION`, total gene count or sector arc ratios may differ slightly and MUST NOT be fabricated to mimic the reference).
+3. Publication subfigure corner letters (`a`, `b`, `c`, `d`) MUST NOT appear on the reproduced figure by default: if the Generated figure still draws a corner panel letter (`a`/`b`/`c`/`d`), flag it as a defect; if the Reference has `a`/`d` and the Generated omits it, that is CORRECT (do NOT ask the agent to add `a`/`b`/`c`/`d`!).
+4. Axis spines, panel borders, and ticks on the Generated figure should be uniform and crisp (0.5–0.8 pt); flag any mismatched thick black divider bars or jagged borders.
+5. Be concrete and geometric in every defect: name the exact region (`H1`–`H4` or clock position / subplot), describe what Reference shows vs what Generated shows, and give an exact actionable fix instruction (e.g., rotation angle `start.degree`, track order inner-to-outer, radial vs tangential text facing, moving significance stars outside gene labels, matching color family/saturation/alpha, removing label overlap/clipping, fixing legend placement).
+6. Set `verdict = "PASS"` ONLY when `overall_score >= 85` AND `blocking_defects` is empty (all major layout, orientation, track-hierarchy, color-family, label-legibility, and line-weight issues are resolved). Otherwise set `verdict = "NEEDS_REFINEMENT"`.
+
+Return ONLY a valid JSON object (no markdown prose outside JSON) with this exact schema:
+{
+  "verdict": "NEEDS_REFINEMENT" | "PASS",
+  "overall_score": 0-100,
+  "dimension_scores": {
+    "global_orientation_and_geometry": 0-100,
+    "tracks_and_layers_hierarchy": 0-100,
+    "color_palette_and_opacity": 0-100,
+    "labels_and_typography": 0-100,
+    "annotations_and_significance": 0-100,
+    "axes_ticks_and_line_weights": 0-100,
+    "cleanliness_and_no_corner_tag": 0-100
+  },
+  "summary_zh": "2-4 sentences in Chinese summarizing overall visual fidelity and the top priority visual fixes.",
+  "blocking_defects": [
+    {
+      "id": "V1",
+      "priority": "high" | "medium",
+      "region": "e.g., H1 Top-Center (12 o'clock)",
+      "category": "global_orientation_and_geometry | tracks_and_layers_hierarchy | color_palette_and_opacity | labels_and_typography | annotations_and_significance | axes_ticks_and_line_weights | cleanliness_and_no_corner_tag",
+      "reference_observation": "Exact visual description of the published reference in this region.",
+      "generated_observation": "Exact visual description of the generated figure in this region.",
+      "fix_instruction": "Concrete, actionable plotting/parameter fix in R or Python."
+    }
+  ],
+  "minor_polish": ["Optional small non-blocking improvements"],
+  "expected_data_differences": ["Observed differences attributable to approximate/public data reconstruction rather than rendering bugs"]
+}
+"""
+
+
+def _load_font(size: int = 18) -> ImageFont.ImageFont:
+    for candidate in (
+        r"C:\Windows\Fonts\arialbd.ttf",
+        r"C:\Windows\Fonts\arial.ttf",
+        r"C:\Windows\Fonts\segoeui.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    ):
+        if Path(candidate).is_file():
+            try:
+                return ImageFont.truetype(candidate, size=size)
+            except Exception:
+                pass
+    return ImageFont.load_default()
+
+
+def _fit_on_white_canvas(img: Image.Image, target_w: int, target_h: int) -> Image.Image:
+    """Resize `img` preserving aspect ratio and center on a white `(target_w, target_h)` canvas."""
+    img = img.convert("RGB")
+    scale = min(target_w / max(img.width, 1), target_h / max(img.height, 1))
+    new_w = max(1, int(round(img.width * scale)))
+    new_h = max(1, int(round(img.height * scale)))
+    resized = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
+    canvas = Image.new("RGB", (target_w, target_h), (255, 255, 255))
+    ox = (target_w - new_w) // 2
+    oy = (target_h - new_h) // 2
+    canvas.paste(resized, (ox, oy))
+    return canvas
+
+
+def _region_label(cx: float, cy: float) -> str:
+    horiz = "Left" if cx < 0.36 else ("Right" if cx > 0.64 else "Center")
+    vert = "Top" if cy < 0.36 else ("Bottom" if cy > 0.64 else "Middle")
+    if vert == "Middle" and horiz == "Center":
+        return "Center"
+    return f"{vert}-{horiz}"
+
+
+def _box_iou(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> float:
+    ix0 = max(a[0], b[0])
+    iy0 = max(a[1], b[1])
+    ix1 = min(a[2], b[2])
+    iy1 = min(a[3], b[3])
+    inter = max(0, ix1 - ix0) * max(0, iy1 - iy0)
+    if inter <= 0:
+        return 0.0
+    area_a = max(1, (a[2] - a[0]) * (a[3] - a[1]))
+    area_b = max(1, (b[2] - b[0]) * (b[3] - b[1]))
+    return inter / float(area_a + area_b - inter)
+
+
+def build_visual_diff_artifacts(
+    generated_image: str | Path,
+    reference_image: str | Path,
+    output_dir: str | Path,
+    num_hotspots: int = 4,
+) -> dict[str, Any]:
+    """Build equal-size side-by-side, annotated diff heatmap, and Top-4 zoomed hotspot crops."""
+    gen_p = Path(generated_image).resolve()
+    ref_p = Path(reference_image).resolve()
+    out_dir = Path(output_dir).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    if not gen_p.is_file():
+        raise FileNotFoundError(f"Generated image not found: {gen_p}")
+    if not ref_p.is_file():
+        raise FileNotFoundError(f"Reference image not found: {ref_p}")
+
+    gen_raw = Image.open(gen_p).convert("RGB")
+    ref_raw = Image.open(ref_p).convert("RGB")
+
+    # Normalize both onto an equal comparison canvas anchored to the reference aspect (max side 1100px)
+    max_side = 1100
+    ref_scale = min(1.0, max_side / max(ref_raw.width, ref_raw.height, 1))
+    cw = max(400, int(round(ref_raw.width * ref_scale)))
+    ch = max(400, int(round(ref_raw.height * ref_scale)))
+
+    gen_img = _fit_on_white_canvas(gen_raw, cw, ch)
+    ref_img = _fit_on_white_canvas(ref_raw, cw, ch)
+
+    gen_arr = np.asarray(gen_img, dtype=np.float32)
+    ref_arr = np.asarray(ref_img, dtype=np.float32)
+    diff_map = np.mean(np.abs(gen_arr - ref_arr), axis=2)  # H x W in [0, 255]
+
+    # Active content mask (ignore shared pure-white background)
+    non_white = (np.min(gen_arr, axis=2) < 245) | (np.min(ref_arr, axis=2) < 245)
+    mean_abs_diff = float(np.mean(diff_map))
+    active_mean_diff = float(np.mean(diff_map[non_white])) if np.any(non_white) else mean_abs_diff
+    pct_diff_gt20 = float(np.mean(diff_map > 20.0) * 100.0)
+
+    # 1. Equal-size side-by-side with clear headers
+    header_h = 40
+    gap = 12
+    sbs = Image.new("RGB", (cw * 2 + gap, ch + header_h), (245, 247, 250))
+    draw_sbs = ImageDraw.Draw(sbs)
+    font_hdr = _load_font(20)
+    draw_sbs.rectangle([0, 0, cw, header_h], fill=(232, 240, 254))
+    draw_sbs.rectangle([cw + gap, 0, cw * 2 + gap, header_h], fill=(230, 244, 234))
+    draw_sbs.text((16, 10), "GENERATED (LEFT)", fill=(25, 55, 109), font=font_hdr)
+    draw_sbs.text((cw + gap + 16, 10), "PUBLISHED REFERENCE (RIGHT)", fill=(20, 83, 45), font=font_hdr)
+    sbs.paste(gen_img, (0, header_h))
+    sbs.paste(ref_img, (cw + gap, header_h))
+    draw_sbs.rectangle([cw, header_h, cw + gap, ch + header_h], fill=(203, 213, 225))
+    sbs_path = out_dir / "equal_size_side_by_side.png"
+    sbs.save(sbs_path)
+
+    # 2. Detect Top-4 non-overlapping spatial discrepancy hotspots (sliding ~34% x 34% windows)
+    win_w = max(120, int(round(cw * 0.34)))
+    win_h = max(120, int(round(ch * 0.34)))
+    step_x = max(24, int(round((cw - win_w) / 5.0))) if cw > win_w else 1
+    step_y = max(24, int(round((ch - win_h) / 5.0))) if ch > win_h else 1
+
+    candidates: list[tuple[float, tuple[int, int, int, int]]] = []
+    xs = list(range(0, max(1, cw - win_w + 1), step_x))
+    if xs[-1] != max(0, cw - win_w):
+        xs.append(max(0, cw - win_w))
+    ys = list(range(0, max(1, ch - win_h + 1), step_y))
+    if ys[-1] != max(0, ch - win_h):
+        ys.append(max(0, ch - win_h))
+
+    for y0 in ys:
+        y1 = min(ch, y0 + win_h)
+        for x0 in xs:
+            x1 = min(cw, x0 + win_w)
+            patch_mask = non_white[y0:y1, x0:x1]
+            coverage = float(np.mean(patch_mask))
+            if coverage < 0.05:
+                continue
+            score = float(np.mean(diff_map[y0:y1, x0:x1])) * (0.65 + 0.35 * min(1.0, coverage * 3.0))
+            candidates.append((score, (x0, y0, x1, y1)))
+
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    selected: list[tuple[float, tuple[int, int, int, int]]] = []
+    for score, box in candidates:
+        if all(_box_iou(box, prev_box) < 0.22 for _, prev_box in selected):
+            selected.append((score, box))
+        if len(selected) >= num_hotspots:
+            break
+
+    # Fallback quadrant boxes if image was nearly blank
+    if not selected:
+        selected = [
+            (0.0, (0, 0, cw // 2, ch // 2)),
+            (0.0, (cw // 2, 0, cw, ch // 2)),
+            (0.0, (0, ch // 2, cw // 2, ch)),
+            (0.0, (cw // 2, ch // 2, cw, ch)),
+        ][:num_hotspots]
+
+    # 3. Annotated difference heatmap
+    ref_gray = np.mean(ref_arr, axis=2, keepdims=True)
+    base_vis = ref_gray * 0.45 + 255.0 * 0.55
+    heat_strength = np.clip(diff_map / 110.0, 0.0, 1.0)[..., None]
+    magenta = np.array([[[220.0, 38.0, 127.0]]], dtype=np.float32)
+    heat_arr = np.clip(base_vis * (1.0 - heat_strength) + magenta * heat_strength, 0, 255).astype(np.uint8)
+    heat_img = Image.fromarray(heat_arr, mode="RGB")
+    draw_heat = ImageDraw.Draw(heat_img)
+    font_tag = _load_font(18)
+
+    hotspots_meta: list[dict[str, Any]] = []
+    crop_tiles: list[Image.Image] = []
+    crop_paths: list[str] = []
+    tile_w, tile_h = 460, 460
+
+    for idx, (score, (x0, y0, x1, y1)) in enumerate(selected, 1):
+        hid = f"H{idx}"
+        cx = (x0 + x1) / (2.0 * cw)
+        cy = (y0 + y1) / (2.0 * ch)
+        loc_name = _region_label(cx, cy)
+
+        # Draw box on heatmap
+        draw_heat.rectangle([x0, y0, x1, y1], outline=(185, 28, 28), width=3)
+        draw_heat.rectangle([x0, y0, min(cw, x0 + 96), min(ch, y0 + 28)], fill=(185, 28, 28))
+        draw_heat.text((x0 + 6, y0 + 4), f"{hid} {loc_name[:6]}", fill=(255, 255, 255), font=_load_font(14))
+
+        # Build individual zoomed side-by-side pair
+        gen_crop = _fit_on_white_canvas(gen_img.crop((x0, y0, x1, y1)), tile_w, tile_h)
+        ref_crop = _fit_on_white_canvas(ref_img.crop((x0, y0, x1, y1)), tile_w, tile_h)
+        banner_h = 34
+        pair = Image.new("RGB", (tile_w * 2 + 8, tile_h + banner_h), (255, 255, 255))
+        dp = ImageDraw.Draw(pair)
+        dp.rectangle([0, 0, tile_w * 2 + 8, banner_h], fill=(30, 41, 59))
+        dp.text(
+            (12, 7),
+            f"{hid}: {loc_name}  |  LEFT = Generated  vs  RIGHT = Reference  (diff={score:.1f})",
+            fill=(248, 250, 252),
+            font=_load_font(15),
+        )
+        pair.paste(gen_crop, (0, banner_h))
+        pair.paste(ref_crop, (tile_w + 8, banner_h))
+        dp.rectangle([tile_w, banner_h, tile_w + 8, tile_h + banner_h], fill=(220, 38, 127))
+
+        crop_p = out_dir / f"hotspot_{hid}.png"
+        pair.save(crop_p)
+        crop_paths.append(str(crop_p))
+        crop_tiles.append(pair)
+        hotspots_meta.append(
+            {
+                "id": hid,
+                "location": loc_name,
+                "bbox_norm": [round(x0 / cw, 3), round(y0 / ch, 3), round(x1 / cw, 3), round(y1 / ch, 3)],
+                "mean_diff": round(score, 2),
+                "crop_path": str(crop_p),
+            }
+        )
+
+    heat_path = out_dir / "abs_diff_heatmap.png"
+    heat_img.save(heat_path)
+
+    # 4. Stitch 2x2 hotspot composite sheet (`hotspot_grid.png`)
+    cols = 2
+    rows = max(1, (len(crop_tiles) + 1) // 2)
+    pw, ph = crop_tiles[0].size
+    pad = 14
+    grid = Image.new("RGB", (cols * pw + (cols + 1) * pad, rows * ph + (rows + 1) * pad), (241, 245, 249))
+    for idx, tile in enumerate(crop_tiles):
+        r, c = divmod(idx, cols)
+        grid.paste(tile, (pad + c * (pw + pad), pad + r * (ph + pad)))
+    grid_path = out_dir / "hotspot_grid.png"
+    grid.save(grid_path)
+
+    return {
+        "metrics": {
+            "canvas_size": [cw, ch],
+            "generated_size": [gen_raw.width, gen_raw.height],
+            "reference_size": [ref_raw.width, ref_raw.height],
+            "aspect_ratio_generated": round(gen_raw.width / max(gen_raw.height, 1), 4),
+            "aspect_ratio_reference": round(ref_raw.width / max(ref_raw.height, 1), 4),
+            "mean_abs_diff_0_255": round(mean_abs_diff, 2),
+            "active_region_mean_diff_0_255": round(active_mean_diff, 2),
+            "pct_pixels_diff_gt_20": round(pct_diff_gt20, 2),
+        },
+        "hotspots": hotspots_meta,
+        "artifacts": {
+            "side_by_side": str(sbs_path),
+            "hotspot_grid": str(grid_path),
+            "diff_heatmap": str(heat_path),
+            "hotspot_crops": crop_paths,
+        },
+    }
+
+
+def _parse_json_lenient(raw_text: str) -> dict[str, Any]:
+    text = raw_text.strip()
+    m = re.search(r"```(?:json)?\s*([\s\S]*?)```", text)
+    if m:
+        text = m.group(1).strip()
+    try:
+        obj = json.loads(text)
+        if isinstance(obj, dict):
+            return obj
+    except ValueError:
+        pass
+    first = text.find("{")
+    last = text.rfind("}")
+    if first >= 0 and last > first:
+        try:
+            obj = json.loads(text[first : last + 1])
+            if isinstance(obj, dict):
+                return obj
+        except ValueError:
+            pass
+    return {
+        "verdict": "NEEDS_REFINEMENT",
+        "overall_score": 0,
+        "parse_error": True,
+        "raw_response": raw_text[:3000],
+        "blocking_defects": [],
+    }
+
+
+def critique_figure_pair(
+    provider: Any,
+    generated_image: str | Path,
+    reference_image: str | Path,
+    output_dir: str | Path,
+    round_index: int = 1,
+    figure_context: str = "",
+) -> dict[str, Any]:
+    """Run deterministic diff cropping + multimodal LLM visual QA critique and persist report."""
+    out_dir = Path(output_dir).resolve()
+    round_dir = out_dir / f"round_{int(round_index)}"
+    diff_info = build_visual_diff_artifacts(
+        generated_image=generated_image,
+        reference_image=reference_image,
+        output_dir=round_dir,
+        num_hotspots=4,
+    )
+
+    hotspots_desc = "\n".join(
+        f"- {h['id']} ({h['location']}, norm_box={h['bbox_norm']}, diff={h['mean_diff']})"
+        for h in diff_info["hotspots"]
+    )
+    user_prompt = (
+        f"Visual QA Round: {round_index}\n"
+        f"Figure Context: {figure_context or 'Scientific figure reproduction'}\n"
+        f"Quantitative Alignment Metrics: {json.dumps(diff_info['metrics'], ensure_ascii=False)}\n"
+        f"Auto-Detected Top-4 Discrepancy Hotspots:\n{hotspots_desc}\n\n"
+        "Carefully compare the Generated figure (LEFT) against the Published Reference (RIGHT) across the global "
+        "side-by-side, all four zoomed hotspot crops (H1–H4), and the discrepancy heatmap. "
+        "Identify every concrete visual/layout/orientation/track/color/label/annotation/line-weight defect with exact "
+        "region coordinates and actionable plotting fixes, while separating legitimate data differences from rendering bugs. "
+        "Return ONLY the structured JSON object specified in the system prompt."
+    )
+
+    image_inputs = [
+        ("equal_size_side_by_side (LEFT=Generated, RIGHT=Reference)", diff_info["artifacts"]["side_by_side"]),
+        ("hotspot_grid (2x2 zoomed H1-H4 crops, LEFT=Generated, RIGHT=Reference)", diff_info["artifacts"]["hotspot_grid"]),
+        ("abs_diff_heatmap (spatial discrepancy map with H1-H4 boxes)", diff_info["artifacts"]["diff_heatmap"]),
+    ]
+
+    raw_response = provider.analyze_images_prompt(
+        image_paths=image_inputs,
+        user_prompt=user_prompt,
+        system_prompt=VISUAL_CRITIC_SYSTEM_PROMPT,
+        max_tokens=5000,
+        timeout=180,
+    )
+    critique = _parse_json_lenient(raw_response)
+
+    # Enforce strict verdict consistency: never PASS if blocking_defects is non-empty or score < 85
+    blocking = critique.get("blocking_defects") or []
+    score = critique.get("overall_score")
+    if blocking or (isinstance(score, (int, float)) and score < 85):
+        critique["verdict"] = "NEEDS_REFINEMENT"
+
+    result = {
+        "ok": not critique.get("parse_error", False),
+        "round_index": int(round_index),
+        "verdict": critique.get("verdict", "NEEDS_REFINEMENT"),
+        "overall_score": critique.get("overall_score", 0),
+        "dimension_scores": critique.get("dimension_scores") or {},
+        "summary_zh": critique.get("summary_zh", ""),
+        "blocking_defects": blocking,
+        "minor_polish": critique.get("minor_polish") or [],
+        "expected_data_differences": critique.get("expected_data_differences") or [],
+        "metrics": diff_info["metrics"],
+        "hotspots": diff_info["hotspots"],
+        "artifacts": {
+            **diff_info["artifacts"],
+            "critique_json": str(round_dir / f"critique_round_{int(round_index)}.json"),
+        },
+    }
+    if critique.get("parse_error"):
+        result["raw_response"] = critique.get("raw_response", "")
+
+    (round_dir / f"critique_round_{int(round_index)}.json").write_text(
+        json.dumps(result, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    return result

@@ -322,6 +322,130 @@ class OpenAIProvider(LLMProvider):
     def chat(self, messages: list[dict], **kwargs) -> str:
         return self._call_api(messages, **kwargs)
 
+    def analyze_images_prompt(
+        self,
+        image_paths: list[tuple[str, str | Path]],
+        user_prompt: str,
+        system_prompt: str = "",
+        max_tokens: int = 6000,
+        timeout: int = 180,
+    ) -> str:
+        """Send one or more labeled images + structured prompt to OpenAI Vision.
+
+        Automatically uses `/v1/responses` (with `input_image` + transient retry) for
+        reasoning models (`gpt-5` / `gpt-6`), or `/v1/chat/completions` otherwise.
+        """
+        import time
+        from tools.image_utils import encode_image_base64, get_image_mime_type
+
+        encoded: list[tuple[str, str, str]] = []
+        for label, raw_path in image_paths:
+            p = Path(raw_path).resolve()
+            if not p.is_file():
+                continue
+            p = self._resize_image_if_large(p, max_pixels=1800)
+            b64 = encode_image_base64(p)
+            mime = get_image_mime_type(p)
+            encoded.append((label, mime, b64))
+        if not encoded:
+            raise FileNotFoundError("No valid image files provided to analyze_images_prompt")
+
+        use_responses = self._supports_reasoning_effort()
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+        }
+        req_base: dict = {"headers": headers, "timeout": timeout}
+        if self.disable_proxy:
+            req_base["proxies"] = {"http": "", "https": ""}
+
+        if use_responses:
+            content_parts: list[dict] = []
+            for label, mime, b64 in encoded:
+                content_parts.append({"type": "input_text", "text": f"Image [{label}]:"})
+                content_parts.append(
+                    {
+                        "type": "input_image",
+                        "image_url": f"data:{mime};base64,{b64}",
+                        "detail": "high",
+                    }
+                )
+            content_parts.append({"type": "input_text", "text": user_prompt})
+            payload: dict = {
+                "model": self.model,
+                "input": [{"role": "user", "content": content_parts}],
+                "max_output_tokens": max_tokens,
+            }
+            if system_prompt:
+                payload["instructions"] = system_prompt
+            if self.reasoning_effort:
+                # Medium effort is faster and ideal for visual inspection while still thorough
+                effort = "medium" if self.reasoning_effort == "high" else self.reasoning_effort
+                payload["reasoning"] = {"effort": effort}
+
+            base = self.base_url
+            if base.endswith("/chat/completions"):
+                endpoint = base[: -len("/chat/completions")] + "/responses"
+            elif base.endswith("/responses"):
+                endpoint = base
+            else:
+                endpoint = f"{base}/responses"
+
+            last_exc: Exception | None = None
+            data: dict | None = None
+            for attempt in range(1, 4):
+                try:
+                    resp = requests.post(endpoint, json=payload, **req_base)
+                    if resp.status_code in (429, 500, 502, 503, 504) and attempt < 3:
+                        time.sleep(2 * attempt)
+                        continue
+                    resp.raise_for_status()
+                    data = resp.json()
+                    break
+                except (
+                    requests.exceptions.SSLError,
+                    requests.exceptions.ConnectionError,
+                    requests.exceptions.Timeout,
+                ) as e:
+                    last_exc = e
+                    if attempt < 3:
+                        time.sleep(2 * attempt)
+                        continue
+                    raise APIError(f"OpenAI Vision Responses API failed after retries: {e}")
+                except requests.exceptions.HTTPError as e:
+                    status = e.response.status_code if e.response is not None else "unknown"
+                    body = e.response.text[:600] if e.response is not None else ""
+                    raise APIError(f"OpenAI Vision Responses HTTP error {status}: {body}")
+                except requests.exceptions.RequestException as e:
+                    raise APIError(f"OpenAI Vision Responses API failed: {e}")
+
+            if data is None:
+                raise APIError(f"OpenAI Vision Responses API returned no data: {last_exc}")
+            text_parts: list[str] = []
+            for item in data.get("output") or []:
+                if item.get("type") == "message":
+                    for part in item.get("content") or []:
+                        if part.get("type") in ("output_text", "text") and part.get("text"):
+                            text_parts.append(part["text"])
+            return "\n".join(text_parts).strip()
+
+        # Fallback: standard Chat Completions vision format
+        user_content: list[dict] = []
+        for label, mime, b64 in encoded:
+            user_content.append({"type": "text", "text": f"Image [{label}]:"})
+            user_content.append(
+                {
+                    "type": "image_url",
+                    "image_url": {"url": f"data:{mime};base64,{b64}", "detail": "high"},
+                }
+            )
+        user_content.append({"type": "text", "text": user_prompt})
+        msgs: list[dict] = []
+        if system_prompt:
+            msgs.append({"role": "system", "content": system_prompt})
+        msgs.append({"role": "user", "content": user_content})
+        return self._call_api(msgs, max_tokens=max_tokens, timeout=timeout)
+
     def chat_with_tools(
         self,
         messages: list[dict],

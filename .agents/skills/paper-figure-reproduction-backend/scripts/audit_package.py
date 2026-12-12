@@ -105,8 +105,13 @@ def main() -> int:
                 add(findings, "ERROR", "missing_figure_preview_panel", html_file.name, "Figure previews must be wrapped in .figure-preview-panel cards matching the GSEA reference style")
             toc_items = len(re.findall(r'class="[^"]*\btocify-item\b', html_text))
             toc_subs = len(re.findall(r'class="[^"]*\btocify-subheader\b', html_text))
-            if 'id="TOC"' not in html_text or toc_items < 10 or toc_subs < 2:
-                add(findings, "ERROR", "flat_or_incomplete_toc", html_file.name, f"TOC must have >=10 items and >=2 nested H2 subsection groups (found items={toc_items}, subheaders={toc_subs})")
+            # R Markdown toc_float populates .tocify-item dynamically via JS from .section.level1 / .section.level2
+            sec_l1 = len(re.findall(r'class="[^"]*\bsection level1\b', html_text))
+            sec_l2 = len(re.findall(r'class="[^"]*\bsection level2\b', html_text))
+            eff_items = max(toc_items, sec_l1)
+            eff_subs = max(toc_subs, sec_l2)
+            if 'id="TOC"' not in html_text or eff_items < 10 or eff_subs < 2:
+                add(findings, "ERROR", "flat_or_incomplete_toc", html_file.name, f"TOC must have >=10 sections and >=2 H2 subsections (found items={eff_items}, sublevels={eff_subs})")
             hdr_end = html_text.find('<div id="header"')
             sec1_pos = html_text.find('class="section level1"')
             if hdr_end >= 0 and sec1_pos > hdr_end and "<table" in html_text[hdr_end:sec1_pos]:
