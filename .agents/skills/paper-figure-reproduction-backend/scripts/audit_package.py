@@ -118,7 +118,7 @@ def main() -> int:
                 add(findings, "ERROR", "preamble_before_section1", html_file.name, "Do not place loose tables above Section 1; put .hero-note and .summary-grid inside Section 1")
             if "|-- " in html_text or "`-- " in html_text:
                 add(findings, "ERROR", "ascii_directory_tree", html_file.name, "Use Unicode box-drawing characters (├──, └──, │) in directory trees matching GSEA_cn.html, not |-- / `--")
-            h1_texts = [re.sub(r"<[^>]+>", "", m).strip() for m in re.findall(r"<h1\b(?![^>]*\btitle\b)[^>]*>(.*?)</h1>", html_text, re.S | re.I)]
+            h1_texts = [re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", m)).strip() for m in re.findall(r"<h1\b(?![^>]*\btitle\b)[^>]*>(.*?)</h1>", html_text, re.S | re.I)]
             joined_h1 = " | ".join(h1_texts)
             if html_file.name.endswith("_cn.html"):
                 required_cn_h1 = [

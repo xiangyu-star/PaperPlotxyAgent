@@ -1533,7 +1533,7 @@ class ReActToolAgent:
             ),
             (
                 "stage4_audit_release",
-                12,
+                20,
                 (
                     f"【Stage 4 静态审计与成品打包】针对 jobs/{slug}/package：\n"
                     "1) 调用 audit_backend_package 检查是否 **0 ERROR / 0 WARNING**；如有报错逐条修复并重渲染重审；\n"
