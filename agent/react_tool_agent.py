@@ -33,7 +33,9 @@ from tools.literature_resolver import (
 from tools.notebook_report_renderer import (
     detect_locale,
     ensure_rmd_has_omicsforge_theme,
+    inspect_rendered_html_health,
     render_ipynb_to_omicsforge_html,
+    sync_package_report_style_css,
 )
 from tools.repo_scanner import scan_repository
 from tools.visual_critic import critique_figure_pair
@@ -88,9 +90,15 @@ DEFAULT_SYSTEM_PROMPT = (
     "Section 1 MUST contain `<div class=\"hero-note\">` and a 4-card `<div class=\"summary-grid\">`; use exact CN/EN H1 section titles with nested H2 subsections (`##`); "
     "wrap BOTH generated preview and published reference crop inside `<div class=\"figure-preview-panel\">` cards; "
     "Section 3 directory tree MUST use Unicode box-drawing (`├──`, `└──`, `│   `) inside ```` ```text ````, NEVER `|--` / `` `-- ``.\n"
-    "   - Reproduced figures MUST NOT draw publication subfigure corner letters (`a`/`b`/`c`/`d`) by default (`panel_tag` defaults to `\"\"`).\n"
-    "   - Visual line-weight hygiene: keep axis spines, tick marks, and subplot/track borders uniform and crisp (0.5–0.8 pt).\n"
-    "   - Always render offline HTML via `render_bilingual_reports`, pass `audit_backend_package` with 0 ERROR, and package with `build_release_zip`.\n"
+    "   - Standard Rmd/Notebook tables (STRICT): In R `.Rmd` manuals, render ALL parameter and summary tables with standard `knitr::kable(df, format='html', row.names=FALSE)` "
+    "or clean R `data.frame` / Markdown tables (matching `GSEA_cn.Rmd`). NEVER hand-roll `htmltools::tags` widgets inside `results='asis'` (Pandoc escapes indented HTML tags into ugly raw `<table>` code blocks!).\n"
+    "   - Clean, idiomatic delivered code (STRICT): Write clean, human-readable `main.R`/`plot.R`/`main.py`/`plot.py` with one statement per line, clear section comments, and consistent indentation. NEVER code-golf or chain multiple statements per line with `;`.\n"
+    "   - Publication Artwork & Adobe Illustrator Standards (STRICT, aligned with Nature Portfolio official guidelines — see `references/publication-artwork-standards.md`):\n"
+    "     * Design natively at 1:1 real panel print size so Adobe Illustrator requires ZERO global shrinking: estimate the target panel's real share of the published figure width (e.g., `panel_px_w / full_fig_px_w * 183 mm` for a double-column figure: compact subpanel **60–89 mm**, medium subpanel **90–136 mm**, full-width/dense panel **150–183 mm**, max height **<= 220 mm**) while matching the cropped panel's exact aspect ratio (never oversized `260+ mm` canvases!).\n"
+    "     * Typography at 1:1 native PDF scale: sans-serif **Arial** or **Helvetica**, final text **5–7 pt** (6.5–7 pt titles/headers, 6–7 pt axes/ticks, 5–5.5 pt dense peripheral gene labels; floor >= 5 pt). Omit corner letters (`a`/`b`/`c`/`d`) by default (`panel_tag = \"\"`).\n"
+    "     * Line weights at 1:1 native PDF scale: uniform crisp **0.5–0.75 pt** for axis spines, ticks, borders, and track dividers; >= **0.25 pt** for fine interior curves/ribbons.\n"
+    "     * Adobe Illustrator live-editable vector PDF: in Python ALWAYS set `matplotlib.rcParams['pdf.fonttype'] = 42`, `ps.fonttype = 42`, `svg.fonttype = 'none'` (NEVER Type 3!). In R prefer `grDevices::pdf(..., family='Helvetica', useDingbats=FALSE)` (pure vector, live editable text, no `q`-glyph circles) or `cairo_pdf()` when UTF-8/system fonts are required. Export PNG preview at **300 DPI** (RGB).\n"
+    "   - Always render offline HTML via `render_bilingual_reports` (which verifies zero leaked raw HTML and synced GSEA CSS), pass `audit_backend_package` with 0 ERROR / 0 WARNING, and package with `build_release_zip`.\n"
     "8. Be disciplined with tool budget: never scrape Google/Bing/DuckDuckGo or repeat 403 URLs; use scholarly APIs (`resolve_paper_metadata`, "
     "`extract_paper_sources`, `search_preprint_and_oa`, `search_github_repos`, `fetch_url`, `download_to_job`) cleanly."
 )
@@ -772,6 +780,8 @@ def build_default_registry(
         ipynbs = sorted(list(pkg.glob("*_cn.ipynb")) + list(pkg.glob("*_en.ipynb")))
         rmds = sorted(list(pkg.glob("*_cn.Rmd")) + list(pkg.glob("*_en.Rmd")))
 
+        css_synced = sync_package_report_style_css(pkg, bridge.skill_dir)
+
         if is_python:
             if not ipynbs:
                 return {
@@ -794,7 +804,10 @@ def build_default_registry(
                         execute=True,
                         timeout_seconds=180,
                     )
-                    if not res.get("ok"):
+                    health = inspect_rendered_html_health(out_html) if out_html.is_file() else {"ok": False, "issues": ["HTML not generated"]}
+                    res["html_health"] = health
+                    if not res.get("ok") or not health.get("ok"):
+                        res["ok"] = False
                         all_ok = False
                     rendered.append(res)
                 except Exception as e:
@@ -804,6 +817,7 @@ def build_default_registry(
                 "ok": all_ok,
                 "mode": "python_ipynb_omicsforge",
                 "package_dir": str(pkg),
+                "css_synced": css_synced,
                 "reports": rendered,
             }
 
@@ -838,11 +852,9 @@ def build_default_registry(
                     errors="replace",
                     timeout=180,
                 )
-                has_theme = (
-                    out_html.is_file()
-                    and "omicsforge-report-reading-theme" in out_html.read_text(encoding="utf-8", errors="replace")
-                )
-                ok = proc.returncode == 0 and out_html.is_file() and out_html.stat().st_size > 1000 and has_theme
+                health = inspect_rendered_html_health(out_html) if out_html.is_file() else {"ok": False, "issues": ["HTML not generated"]}
+                has_theme = bool(health.get("has_omicsforge_theme"))
+                ok = proc.returncode == 0 and out_html.is_file() and out_html.stat().st_size > 1000 and bool(health.get("ok"))
                 if not ok:
                     all_ok = False
                 rendered.append(
@@ -852,6 +864,8 @@ def build_default_registry(
                         "ok": ok,
                         "omicsforge_theme": has_theme,
                         "theme_injected_before_knit": theme_injected,
+                        "css_synced": css_synced,
+                        "html_health": health,
                         "size_bytes": out_html.stat().st_size if out_html.is_file() else 0,
                         "stderr": proc.stderr[:1200],
                     }
@@ -864,6 +878,7 @@ def build_default_registry(
             "ok": all_ok,
             "mode": "r_rmd_omicsforge",
             "package_dir": str(pkg),
+            "css_synced": css_synced,
             "pandoc_dir": pandoc_dir,
             "reports": rendered,
         }

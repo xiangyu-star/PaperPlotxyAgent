@@ -29,6 +29,7 @@ Before every case, read:
 3. [delivery and file contract](references/delivery-and-file-contract.md)
 4. [scientific backend and parameterization](references/scientific-backend-and-parameters.md)
 5. [visual, report, and release gates](references/visual-report-release.md)
+6. [publication artwork, typography & Adobe Illustrator standards](references/publication-artwork-standards.md)
 
 When the user supplies an example package or requests workspace conformity, first read [reference-package alignment](references/reference-package-alignment.md). Select the compact or evidence delivery profile before scaffolding; the example and user constraints take precedence over the generic tree.
 

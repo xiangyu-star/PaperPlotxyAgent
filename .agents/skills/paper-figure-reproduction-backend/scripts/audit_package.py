@@ -25,6 +25,94 @@ SECRET_PATTERNS = [
     re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"),
 ]
 PLACEHOLDER = re.compile(r"__[A-Z][A-Z0-9_]+__")
+RAW_HTML_LEAK_RE = re.compile(
+    r"&lt;(?:table|thead|tbody|tr|td|th|button)\b|&lt;(?:span|div)\s+class=",
+    re.I,
+)
+
+
+def _strip_quoted_strings(line: str) -> str:
+    return re.sub(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', "", line)
+
+
+def _count_semicolon_crammed_lines(text: str) -> int:
+    count = 0
+    for raw in text.splitlines():
+        s = raw.strip()
+        if not s or s.startswith("#"):
+            continue
+        code_only = _strip_quoted_strings(s).split("#", 1)[0]
+        # Strip trailing semicolon; flag only lines chaining multiple statements with ';'
+        code_only = code_only.rstrip().rstrip(";")
+        if ";" in code_only:
+            count += 1
+    return count
+
+
+def _audit_preview_pdf(pdf_path: Path, findings: list[dict]) -> None:
+    if not pdf_path.is_file():
+        return
+    try:
+        import pymupdf as fitz  # type: ignore
+    except Exception:
+        try:
+            import fitz  # type: ignore
+        except Exception:
+            return
+    try:
+        with fitz.open(str(pdf_path)) as doc:
+            if doc.page_count < 1:
+                add(findings, "ERROR", "empty_preview_pdf", "example_output/preview.pdf", "PDF has zero pages")
+                return
+            page = doc[0]
+            w_mm = page.rect.width * 25.4 / 72.0
+            h_mm = page.rect.height * 25.4 / 72.0
+            fonts = page.get_fonts(full=True)
+            if any("type3" in str(f[2]).lower() for f in fonts):
+                add(
+                    findings,
+                    "ERROR",
+                    "pdf_type3_noneditable_fonts",
+                    "example_output/preview.pdf",
+                    "PDF uses Type 3 fonts (not live-editable in Adobe Illustrator); set matplotlib pdf.fonttype=42 or use TrueType/Helvetica PDF export",
+                )
+            text_dict = page.get_text("dict")
+            spans = [
+                s
+                for b in text_dict.get("blocks", [])
+                if b.get("type") == 0
+                for line in b.get("lines", [])
+                for s in line.get("spans", [])
+                if str(s.get("text", "")).strip()
+            ]
+            if not spans:
+                add(
+                    findings,
+                    "WARNING",
+                    "pdf_no_live_editable_text",
+                    "example_output/preview.pdf",
+                    "PDF contains no live editable text spans (text may have been outlined or rasterized)",
+                )
+            else:
+                sizes = [float(s.get("size", 0.0)) for s in spans if float(s.get("size", 0.0)) > 0]
+                if sizes and min(sizes) < 4.5:
+                    add(
+                        findings,
+                        "WARNING",
+                        "pdf_subminimum_font_size",
+                        "example_output/preview.pdf",
+                        f"Smallest live PDF font is {min(sizes):.2f} pt (< 4.5 pt; Nature print standard is 5-7 pt at 1:1 final size)",
+                    )
+            if w_mm > 195.0 or h_mm > 255.0:
+                add(
+                    findings,
+                    "WARNING",
+                    "pdf_oversized_beyond_nature_page",
+                    "example_output/preview.pdf",
+                    f"PDF canvas is {w_mm:.1f} x {h_mm:.1f} mm (> Nature double-column 183 x 247 mm max); design natively at 1:1 print width (89/120/183 mm) so Adobe Illustrator scaling does not shrink fonts/strokes",
+                )
+    except Exception as exc:
+        add(findings, "WARNING", "pdf_inspection_failed", "example_output/preview.pdf", str(exc))
 
 
 def add(findings: list[dict], severity: str, code: str, path: str, detail: str = "") -> None:
@@ -84,8 +172,31 @@ def main() -> int:
             for rmd in stray_rmds:
                 add(findings, "ERROR", "unexpected_rmd_in_python_package", rmd.name, "Use .ipynb for Python packages instead of .Rmd")
         else:
+            rmd_files = list(root.glob("*_cn.Rmd")) + list(root.glob("*_en.Rmd"))
             if not list(root.glob("*_cn.Rmd")) or not list(root.glob("*_en.Rmd")):
                 add(findings, "ERROR", "missing_bilingual_rmd", ".")
+            for rmd_f in rmd_files:
+                rmd_txt = rmd_f.read_text(encoding="utf-8", errors="replace")
+                rmd_body = rmd_txt.split('<style id="omicsforge-report-reading-theme">', 1)[0]
+                if ("htmltools::tags" in rmd_body or "of-parameter-panel" in rmd_body) and "results='asis'" in rmd_body.replace('"', "'"):
+                    add(
+                        findings,
+                        "ERROR",
+                        "custom_htmltools_widget_in_rmd",
+                        rmd_f.name,
+                        "Do not emit indented htmltools::tags widgets inside results='asis' (Pandoc escapes them into raw HTML code blocks); use standard knitr::kable() or data.frame tables matching GSEA_cn.Rmd",
+                    )
+        css_file = root / "report_style.css"
+        if css_file.is_file():
+            css_txt = css_file.read_text(encoding="utf-8", errors="replace")
+            if ".figure-preview-header" not in css_txt or ".figure-preview-image" not in css_txt:
+                add(
+                    findings,
+                    "ERROR",
+                    "outdated_report_style_css",
+                    "report_style.css",
+                    "report_style.css is missing GSEA .figure-preview-header / .figure-preview-image rules; sync from the Skill protected template",
+                )
         cn_htmls = list(root.glob("*_cn.html"))
         en_htmls = list(root.glob("*_en.html"))
         if not cn_htmls or not en_htmls:
@@ -94,6 +205,21 @@ def main() -> int:
             html_text = html_file.read_text(encoding="utf-8", errors="replace")
             if "omicsforge-report-reading-theme" not in html_text:
                 add(findings, "ERROR", "missing_omicsforge_theme", html_file.name, "Rendered HTML must preserve the latest OmicsForge reading theme layer")
+            if ".figure-preview-header" not in html_text or ".figure-preview-image" not in html_text:
+                add(findings, "ERROR", "missing_figure_preview_css", html_file.name, "Rendered HTML is missing GSEA .figure-preview-header / .figure-preview-image CSS rules")
+            leaked_pre_blocks = [
+                m.group(0)
+                for m in re.finditer(r"<pre\b[^>]*>[\s\S]*?</pre>", html_text, re.I)
+                if RAW_HTML_LEAK_RE.search(m.group(0))
+            ]
+            if leaked_pre_blocks:
+                add(
+                    findings,
+                    "ERROR",
+                    "leaked_raw_html_in_pre",
+                    html_file.name,
+                    f"Detected {len(leaked_pre_blocks)} <pre> code blocks containing leaked raw HTML tags (e.g., <table>/<tr>/<span>); replace custom htmltools widgets with standard knitr::kable() or Markdown tables",
+                )
             if 'class="hero-note"' not in html_text and "class='hero-note'" not in html_text:
                 add(findings, "ERROR", "missing_hero_note", html_file.name, "Rendered HTML must include a .hero-note callout inside Section 1 matching the PlotXY reference style")
             if 'class="hero-callout"' in html_text:
@@ -165,6 +291,22 @@ def main() -> int:
             for out_f in ex_out_dir.iterdir():
                 if out_f.is_file() and out_f.name.startswith("preview_"):
                     add(findings, "ERROR", "nonstandard_preview_output_filename", f"example_output/{out_f.name}", "Use dot-prefixed preview.<role>.<ext> naming (e.g., preview.annotations.tsv) instead of preview_*")
+
+        # Code readability check (forbid semicolon-crammed code-golfing in delivered scripts)
+        for code_file in mains + plots:
+            code_txt = code_file.read_text(encoding="utf-8", errors="replace")
+            semi_lines = _count_semicolon_crammed_lines(code_txt)
+            if semi_lines >= 8:
+                add(
+                    findings,
+                    "ERROR",
+                    "cramped_code_formatting",
+                    code_file.name,
+                    f"Found {semi_lines} lines chaining multiple statements with ';'; format scripts cleanly with one statement per line and clear section structure",
+                )
+
+        # Publication PDF artwork & Adobe Illustrator editable-text check
+        _audit_preview_pdf(root / "example_output" / "preview.pdf", findings)
 
         for path in root.rglob("*"):
             rel = path.relative_to(root).as_posix()

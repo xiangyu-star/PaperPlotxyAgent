@@ -217,13 +217,73 @@ def extract_omicsforge_theme_block(skill_dir: Path, locale: str) -> str:
     return text[idx:].strip()
 
 
-def ensure_rmd_has_omicsforge_theme(rmd_path: Path, skill_dir: Path, locale: str | None = None) -> bool:
-    """Append the verbatim OmicsForge reading theme block to an Rmd if it was omitted."""
-    text = rmd_path.read_text(encoding="utf-8")
-    if "omicsforge-report-reading-theme" in text:
+def sync_package_report_style_css(package_dir: Path, skill_dir: Path) -> bool:
+    """Ensure `package_dir/report_style.css` has the full GSEA-aligned CSS from the Skill template."""
+    tpl_css = skill_dir / "assets" / "protected-template" / "report_style.css"
+    if not tpl_css.is_file():
         return False
+    target = package_dir / "report_style.css"
+    if target.is_file():
+        cur = target.read_text(encoding="utf-8", errors="replace")
+        if ".figure-preview-header" in cur and ".figure-preview-image" in cur and "#2c7a7b" in cur:
+            return False
+    target.write_bytes(tpl_css.read_bytes())
+    return True
+
+
+def inspect_rendered_html_health(html_path: Path) -> dict[str, Any]:
+    """Deterministic post-render HTML health check catching leaked raw HTML and missing theme CSS."""
+    if not html_path.is_file():
+        return {"ok": False, "error": f"HTML file missing: {html_path}"}
+    text = html_path.read_text(encoding="utf-8", errors="replace")
+    leak_re = re.compile(
+        r"&lt;(?:table|thead|tbody|tr|td|th|button)\b|&lt;(?:span|div)\s+class=",
+        re.I,
+    )
+    leaked_pre = [
+        m.group(0)[:120]
+        for m in re.finditer(r"<pre\b[^>]*>[\s\S]*?</pre>", text, re.I)
+        if leak_re.search(m.group(0))
+    ]
+    has_theme = "omicsforge-report-reading-theme" in text
+    has_preview_css = ".figure-preview-header" in text and ".figure-preview-image" in text
+    img_srcs = re.findall(r'<img\b[^>]*\bsrc="([^"]+)"', text, re.I)
+    broken_imgs = [s for s in img_srcs if not s.startswith("data:image/") and not (html_path.parent / s).is_file()]
+    issues: list[str] = []
+    if leaked_pre:
+        issues.append(
+            f"Found {len(leaked_pre)} <pre> blocks with leaked raw HTML tags (do not emit indented htmltools::tags in results='asis'; use standard knitr::kable() or Markdown tables)."
+        )
+    if not has_theme:
+        issues.append("Missing omicsforge-report-reading-theme style layer.")
+    if not has_preview_css:
+        issues.append("Missing GSEA .figure-preview-header / .figure-preview-image CSS rules.")
+    if broken_imgs:
+        issues.append(f"Unembedded or missing <img> sources: {broken_imgs[:4]}")
+    return {
+        "ok": len(issues) == 0,
+        "leaked_html_pre_blocks": len(leaked_pre),
+        "leaked_snippets": leaked_pre[:3],
+        "has_omicsforge_theme": has_theme,
+        "has_figure_preview_css": has_preview_css,
+        "image_count": len(img_srcs),
+        "broken_images": len(broken_imgs),
+        "issues": issues,
+    }
+
+
+def ensure_rmd_has_omicsforge_theme(rmd_path: Path, skill_dir: Path, locale: str | None = None) -> bool:
+    """Ensure an Rmd carries the verbatim OmicsForge reading theme block from the protected template."""
+    text = rmd_path.read_text(encoding="utf-8")
     loc = locale or detect_locale(rmd_path)
     theme_block = extract_omicsforge_theme_block(skill_dir, loc)
+    idx = text.find(OMICSFORGE_THEME_MARKER)
+    if idx >= 0:
+        existing_tail = text[idx:].strip()
+        if existing_tail == theme_block:
+            return False
+        rmd_path.write_text(text[:idx].rstrip() + "\n\n\n" + theme_block + "\n", encoding="utf-8")
+        return True
     rmd_path.write_text(text.rstrip() + "\n\n\n" + theme_block + "\n", encoding="utf-8")
     return True
 

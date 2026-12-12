@@ -26,6 +26,7 @@ STAGE_REFERENCES = {
     "reconstruction_r": [
         "references/scientific-backend-and-parameters.md",
         "references/delivery-and-file-contract.md",
+        "references/publication-artwork-standards.md",
         "references/user-driven-repair-patterns.md",
         "references/panel-style-and-cache.md",
     ],
@@ -33,10 +34,12 @@ STAGE_REFERENCES = {
         "references/python-architecture.md",
         "references/scientific-backend-and-parameters.md",
         "references/delivery-and-file-contract.md",
+        "references/publication-artwork-standards.md",
         "references/panel-style-and-cache.md",
     ],
     "visual_release": [
         "references/visual-report-release.md",
+        "references/publication-artwork-standards.md",
         "references/panel-style-and-cache.md",
         "references/compact-package-and-manuals.md",
         "references/delivery-and-file-contract.md",
