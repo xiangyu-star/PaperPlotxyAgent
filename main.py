@@ -318,11 +318,11 @@ def main():
 
     p_react = sub.add_parser("react-run", help="Run the GPT Function-Calling ReAct tool agent")
     p_react.add_argument("goal", help="Natural language task for the ReAct tool agent")
-    p_react.add_argument("--max-steps", type=int, default=10, help="Maximum ReAct iterations")
+    p_react.add_argument("--max-steps", type=int, default=24, help="Maximum ReAct iterations (default 24)")
     p_react.add_argument("--save-trace", default="", help="Optional JSON path to save tool-calling trace")
 
     p_chat = sub.add_parser("react-chat", help="Start an interactive multi-turn ReAct chat session")
-    p_chat.add_argument("--max-steps", type=int, default=10, help="Maximum tool-calling steps per turn")
+    p_chat.add_argument("--max-steps", type=int, default=24, help="Maximum tool-calling steps per turn (default 24)")
     p_chat.add_argument("--save-trace", default="", help="Optional JSON path to save session trace on exit")
 
     p_rpipe = sub.add_parser("react-pipeline", help="Run the 4-stage auto-handoff ReAct reproduction pipeline")

@@ -112,6 +112,51 @@ def _safe_slug(name: str) -> str:
     return slug or "unnamed_job"
 
 
+def _derive_canonical_package_name(pkg: Path, fallback: str) -> str:
+    """Build <plot-family>_<year>_<journal>_Fig<panel>_<language> from backend_contract.json."""
+    contract_path = pkg / "backend_contract.json"
+    if not contract_path.is_file():
+        return _safe_slug(fallback)
+    try:
+        contract = json.loads(contract_path.read_text(encoding="utf-8"))
+        ident = contract.get("package_identity") or {}
+        plot_family = _safe_slug(str(ident.get("plot_family") or ""))
+        language = _safe_slug(str(ident.get("language") or ""))
+        paper_str = str(ident.get("paper") or "")
+        panel_raw = str(ident.get("figure_panel") or "")
+
+        year_m = re.search(r"\b(19|20)\d{2}\b", paper_str)
+        year = year_m.group(0) if year_m else ""
+
+        journal = ""
+        for j_pat, j_name in (
+            (r"Nature\s+Communications", "NatCommun"),
+            (r"Nature\s+Immunology", "NatImmunol"),
+            (r"Nature\s+Medicine", "NatMed"),
+            (r"Nature\s+Biotechnology", "NatBiotechnol"),
+            (r"Nature\s+Genetics", "NatGenet"),
+            (r"Nature\s+Methods", "NatMethods"),
+            (r"Cancer\s+Cell", "CancerCell"),
+            (r"Cell", "Cell"),
+            (r"Science", "Science"),
+            (r"Nature", "Nature"),
+        ):
+            if re.search(rf"\b{j_pat}\b", paper_str, re.I):
+                journal = j_name
+                break
+
+        panel_clean = re.sub(r"(?i)^\s*(?:extended\s+data\s+)?fig(?:ure)?\.?\s*", "", panel_raw).strip()
+        is_ed = bool(re.search(r"(?i)extended\s+data", panel_raw))
+        panel_tok = f"EDFig{_safe_slug(panel_clean)}" if is_ed and panel_clean else (f"Fig{_safe_slug(panel_clean)}" if panel_clean else "")
+
+        parts = [p for p in (plot_family, year, journal, panel_tok, language) if p]
+        if len(parts) >= 4:
+            return "_".join(parts)
+    except Exception:
+        pass
+    return _safe_slug(fallback)
+
+
 def _find_rscript() -> str | None:
     found = shutil.which("Rscript")
     if found:
@@ -643,7 +688,7 @@ def build_default_registry(project_root: str | Path) -> ToolRegistry:
         case_dir = pkg.parent
         release_dir = (case_dir / "release").resolve()
         release_dir.mkdir(parents=True, exist_ok=True)
-        stem = _safe_slug(zip_name or f"{case_dir.name}_package")
+        stem = _safe_slug(zip_name) if zip_name.strip() else _derive_canonical_package_name(pkg, f"{case_dir.name}_package")
         if stem.endswith(".zip"):
             stem = stem[:-4]
         zip_path = release_dir / f"{stem}.zip"
@@ -973,7 +1018,7 @@ class ReActToolAgent:
         registry: ToolRegistry | None = None,
         project_root: str | Path | None = None,
         system_prompt: str = DEFAULT_SYSTEM_PROMPT,
-        max_steps: int = 10,
+        max_steps: int = 24,
     ):
         self.project_root = Path(project_root).resolve() if project_root else Path(__file__).resolve().parent.parent
         self.provider = provider or OpenAIProvider()
@@ -1099,7 +1144,7 @@ class ReActToolAgent:
         stage_specs = [
             (
                 "stage1_discovery",
-                10,
+                12,
                 (
                     f"【Stage 1 来源发现（快停门禁）】目标论文：{paper_query}；目标图号：{figure_id}；任务目录：jobs/{slug}/。\n"
                     f"请严格把所有下载的源数据、参考图、克隆仓库和临时探测脚本放在 jobs/{slug}/_work/ 下。\n"
@@ -1110,20 +1155,20 @@ class ReActToolAgent:
             ),
             (
                 "stage2_reconstruction",
-                14,
+                18,
                 (
                     f"【Stage 2 后端复现与视觉对照】基于 Stage 1 在 jobs/{slug}/_work/ 留下的真实官方数据、代码和参考图继续执行（不要重复下载）：\n"
                     f"1) 调用 scaffold_backend_case 在 jobs/{slug}/package 创建 `{delivery_profile}` 规范骨架"
                     + (f"（reference_package='{reference_package}'）" if reference_package else "")
                     + "；\n"
-                    "2) 提取紧凑真实的 example_input/figure_ready.tsv 与参考图裁片 figure_ref/；\n"
-                    "3) 编写可运行的 main + plot 后端与 backend_contract.json（来源记录写入 backend_contract.json），用 run_job_script 执行默认入口和 CLI 回放；\n"
+                    "2) 提取紧凑真实的 example_input/figure_ready.tsv、默认配置 example_input/default_config.json 与参考图裁片 figure_ref/；\n"
+                    "3) 编写可运行的 main + plot 后端与 backend_contract.json（来源记录写入 backend_contract.json；compact 模式下 example_output/ 仅输出声明的成图与必要统计表），用 run_job_script 执行默认入口和 CLI 回放；\n"
                     "4) 调用 visual_compare_figures 输出等尺寸并排对照图到 jobs/" + slug + "/_work/visual_audit/，如实检查视觉差异并完成渲染层微调。"
                 ),
             ),
             (
                 "stage3_manuals",
-                10,
+                12,
                 (
                     f"【Stage 3 双语手册编写与离线 HTML 渲染】针对 jobs/{slug}/package：\n"
                     "1) 按 Skill 规范把 *_cn.Rmd 与 *_en.Rmd 中的全部模板占位符替换为本案例真实内容（图解读、输入字段、分组参数、CLI 契约、上下双图预览与自查表）；\n"
@@ -1132,11 +1177,11 @@ class ReActToolAgent:
             ),
             (
                 "stage4_audit_release",
-                8,
+                10,
                 (
                     f"【Stage 4 静态审计与成品打包】针对 jobs/{slug}/package：\n"
                     "1) 调用 audit_backend_package 检查是否 0 ERROR；如有报错请逐条修复后重审；\n"
-                    "2) 审计通过后调用 build_release_zip 在 jobs/" + slug + "/release/ 生成唯一校验 ZIP 与 SHA-256 文件，并汇报最终状态与所有交付路径。"
+                    "2) 审计通过后调用 build_release_zip（留空 zip_name 以自动生成标准命名 `<plot-family>_<year>_<journal>_Fig<panel>_<language>.zip`）在 jobs/" + slug + "/release/ 生成唯一校验 ZIP 与 SHA-256 文件，并汇报最终状态与所有交付路径。"
                 ),
             ),
         ]
