@@ -40,19 +40,23 @@ DEFAULT_SYSTEM_PROMPT = (
     "2. ALWAYS use the registered tools to verify papers, captions, GitHub repositories, code files, "
     "Skill rules, jobs, and package audits instead of guessing from memory.\n"
     "3. NEVER fabricate DOIs, URLs, GitHub repositories, file paths, code mappings, or audit results. "
-    "If a paper is paywalled or a link cannot be verified, state that honestly as BLOCKED/UNRESOLVED.\n"
-    "4. NEVER waste steps scraping Google/Bing/DuckDuckGo HTML pages or publisher URLs that already returned 403. "
+    "If a paper is paywalled or required figure data is missing, stop early as BLOCKED and present concrete options.\n"
+    "4. Workspace hygiene (STRICT):\n"
+    "   - Put ALL temporary probing/calibration scripts, cloned repos, raw sources, and visual_audit outputs under "
+    "`jobs/<case>/_work/`.\n"
+    "   - Keep `jobs/<case>/package/` strictly clean for end-user delivery (default delivery_profile='compact': "
+    "no docs/, no source_manifest.json, no __pycache__, no stray debug files).\n"
+    "   - Put validated final ZIP archives under `jobs/<case>/release/`.\n"
+    "5. NEVER waste steps scraping Google/Bing/DuckDuckGo HTML pages or publisher URLs that already returned 403. "
     "Use the scholarly tools cleanly in order:\n"
-    "   a) `resolve_paper_metadata` (+ `get_skill_guidance(stage='source_discovery')` when needed) to lock DOI/PMCID/authors.\n"
-    "   b) If PMCID exists, call `extract_paper_sources(pmcid=..., figure_id=...)`.\n"
-    "   c) If `no_pmcid` or paywalled (403), call `search_preprint_and_oa(title=..., doi=...)` and targeted "
-    "`search_github_repos` queries (using author surnames, DOI, or key acronyms), then use `fetch_url` on raw GitHub READMEs "
-    "or GEO brief text (`https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE...&targ=self&form=text&view=brief`).\n"
-    "   d) If a candidate official GitHub repository is verified to match the paper (check author names, title/DOI, or dataset match), "
-    "clone it (`clone_github_repo`), scan it (`scan_local_repo`), and inspect the target figure script (`read_local_file`).\n"
-    "   e) If the paper is paywalled with no open preprint and no verified official repo, STOP early and ask the user to place "
-    "the legally downloaded PDF in `jobs/` so you can inspect it with `read_local_pdf`.\n"
-    "5. Be disciplined with tool budget: do not repeat failed queries; once you have clear evidence or a hard blocker, "
+    "   a) `resolve_paper_metadata` (+ `get_skill_guidance(stage='source_discovery')`) to lock DOI/PMCID/authors.\n"
+    "   b) If PMCID exists, call `extract_paper_sources`; if Nature/Springer article, fetch the figure page and extract "
+    "Source Data & reference image links (`download_to_job` into `jobs/<case>/_work/`).\n"
+    "   c) If `no_pmcid` or 403, call `search_preprint_and_oa` and targeted `search_github_repos`, then `fetch_url`.\n"
+    "   d) If a verified official repo exists, clone into `jobs/<case>/_work/repo/`, scan, and inspect target scripts.\n"
+    "   e) When building the package, use `scaffold_backend_case` (default `compact`), render CN/EN HTML with "
+    "`render_bilingual_reports`, verify 0 ERROR with `audit_backend_package`, and package with `build_release_zip`.\n"
+    "6. Be disciplined with tool budget: do not repeat failed queries; once you have clear evidence or a hard blocker, "
     "summarize concisely with verified facts, unresolved gaps, and concrete next options."
 )
 
@@ -120,6 +124,22 @@ def _find_rscript() -> str | None:
     return None
 
 
+def _find_pandoc_dir() -> str | None:
+    found = shutil.which("pandoc")
+    if found:
+        return str(Path(found).parent)
+    candidates = [
+        Path(r"C:\Program Files\RStudio\resources\app\bin\quarto\bin\tools\pandoc.exe"),
+        Path(r"C:\Program Files\RStudio\bin\quarto\bin\tools\pandoc.exe"),
+        Path(r"C:\Program Files\Quarto\bin\tools\pandoc.exe"),
+        Path.home() / "AppData" / "Local" / "Pandoc" / "pandoc.exe",
+    ]
+    for cand in candidates:
+        if cand.is_file():
+            return str(cand.parent)
+    return None
+
+
 def build_default_registry(project_root: str | Path) -> ToolRegistry:
     """Register PaperPlotxyAgent's reproduction, execution, and audit tools."""
     root = Path(project_root).resolve()
@@ -161,7 +181,7 @@ def build_default_registry(project_root: str | Path) -> ToolRegistry:
         if not re.match(r"^https?://(github\.com|gitlab\.com|bitbucket\.org)/", repo_url.strip(), re.I):
             return {"clone_success": False, "error": f"Unsupported repository URL: {repo_url}"}
         safe_job = _safe_slug(job_id)
-        target_dir = (jobs_root / safe_job / "repo").resolve()
+        target_dir = (jobs_root / safe_job / "_work" / "repo").resolve()
         target_dir.parent.mkdir(parents=True, exist_ok=True)
         if target_dir.exists() and (target_dir / ".git").exists() and not overwrite:
             head = ""
@@ -435,14 +455,21 @@ def build_default_registry(project_root: str | Path) -> ToolRegistry:
         except ValueError:
             wd = sp.parent
 
+        import os
+
         lang = language.strip().lower()
+        env = os.environ.copy()
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
         if lang == "r":
             rscript = _find_rscript()
             if not rscript:
                 return {"ok": False, "error": "Rscript executable not found on PATH or standard R folders."}
+            pandoc_dir = _find_pandoc_dir()
+            if pandoc_dir:
+                env["RSTUDIO_PANDOC"] = pandoc_dir
             cmd = [rscript, str(sp), *(args or [])]
         elif lang == "python":
-            cmd = [sys.executable, str(sp), *(args or [])]
+            cmd = [sys.executable, "-B", str(sp), *(args or [])]
         else:
             return {"ok": False, "error": f"Unsupported language: {language}"}
 
@@ -450,6 +477,7 @@ def build_default_registry(project_root: str | Path) -> ToolRegistry:
             proc = subprocess.run(
                 cmd,
                 cwd=str(wd),
+                env=env,
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
@@ -476,7 +504,8 @@ def build_default_registry(project_root: str | Path) -> ToolRegistry:
         panel: str,
         plot_family: str,
         language: str = "R",
-        delivery_profile: str = "evidence",
+        delivery_profile: str = "compact",
+        reference_package: str = "",
     ) -> dict:
         dest = (jobs_root / _safe_slug(case_name) / "package").resolve()
         args = [
@@ -488,9 +517,12 @@ def build_default_registry(project_root: str | Path) -> ToolRegistry:
             "--language", language,
             "--delivery-profile", delivery_profile,
         ]
+        if reference_package.strip():
+            args.extend(["--reference-package", reference_package.strip()])
         res = bridge.run_new_case(args)
         return {
             "package_dir": str(dest),
+            "delivery_profile": delivery_profile,
             "passed": res["passed"],
             "returncode": res["returncode"],
             "stdout": res["stdout"][:2000],
@@ -498,13 +530,144 @@ def build_default_registry(project_root: str | Path) -> ToolRegistry:
         }
 
     def _audit_backend_package(package_dir: str) -> dict:
-        res = bridge.run_audit_package(package_dir)
+        pkg = Path(package_dir)
+        if not pkg.is_absolute():
+            pkg = (root / pkg).resolve()
+        res = bridge.run_audit_package(pkg)
         return {
-            "package_dir": str(Path(package_dir).resolve()),
+            "package_dir": str(pkg.resolve()),
             "passed": res["passed"],
             "returncode": res["returncode"],
             "stdout": res["stdout"][:4000],
             "stderr": res["stderr"][:2000],
+        }
+
+    def _render_bilingual_reports(package_dir: str) -> dict:
+        """Render *_cn.Rmd and *_en.Rmd in package_dir into offline HTML using Rscript + pandoc."""
+        import os
+
+        pkg = Path(package_dir)
+        if not pkg.is_absolute():
+            pkg = (root / pkg).resolve()
+        else:
+            pkg = pkg.resolve()
+        try:
+            pkg.relative_to(jobs_root)
+        except ValueError:
+            return {"ok": False, "error": f"Access denied: package_dir must reside inside {jobs_root}"}
+        if not pkg.is_dir():
+            return {"ok": False, "error": f"Package directory not found: {pkg}"}
+
+        rscript = _find_rscript()
+        pandoc_dir = _find_pandoc_dir()
+        if not rscript:
+            return {"ok": False, "error": "Rscript not found on this machine."}
+        if not pandoc_dir:
+            return {"ok": False, "error": "pandoc not found (checked PATH, RStudio, Quarto)."}
+
+        rmds = sorted(list(pkg.glob("*_cn.Rmd")) + list(pkg.glob("*_en.Rmd")))
+        if not rmds:
+            return {"ok": False, "error": f"No *_cn.Rmd or *_en.Rmd found in {pkg}"}
+
+        env = os.environ.copy()
+        env["RSTUDIO_PANDOC"] = pandoc_dir
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+
+        rendered = []
+        all_ok = True
+        for rmd in rmds:
+            out_html = rmd.with_suffix(".html")
+            expr = f"rmarkdown::render('{rmd.name}', output_file='{out_html.name}', quiet=TRUE)"
+            try:
+                proc = subprocess.run(
+                    [rscript, "-e", expr],
+                    cwd=str(pkg),
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=180,
+                )
+                ok = proc.returncode == 0 and out_html.is_file() and out_html.stat().st_size > 1000
+                if not ok:
+                    all_ok = False
+                rendered.append(
+                    {
+                        "rmd": rmd.name,
+                        "html": str(out_html),
+                        "ok": ok,
+                        "size_bytes": out_html.stat().st_size if out_html.is_file() else 0,
+                        "stderr": proc.stderr[:1200],
+                    }
+                )
+            except Exception as e:
+                all_ok = False
+                rendered.append({"rmd": rmd.name, "ok": False, "error": str(e)})
+
+        return {"ok": all_ok, "package_dir": str(pkg), "pandoc_dir": pandoc_dir, "reports": rendered}
+
+    def _build_release_zip(package_dir: str, zip_name: str = "") -> dict:
+        """Clean __pycache__, enforce 0-ERROR audit_package.py gate, and build release ZIP + SHA-256."""
+        import hashlib
+        import zipfile
+
+        pkg = Path(package_dir)
+        if not pkg.is_absolute():
+            pkg = (root / pkg).resolve()
+        else:
+            pkg = pkg.resolve()
+        try:
+            pkg.relative_to(jobs_root)
+        except ValueError:
+            return {"ok": False, "error": f"Access denied: package_dir must reside inside {jobs_root}"}
+        if not pkg.is_dir():
+            return {"ok": False, "error": f"Package directory not found: {pkg}"}
+
+        # Clean stray Python bytecode caches inside package before audit
+        for cache_dir in list(pkg.rglob("__pycache__")):
+            if cache_dir.is_dir():
+                shutil.rmtree(cache_dir, ignore_errors=True)
+        for pyc in list(pkg.rglob("*.pyc")):
+            pyc.unlink(missing_ok=True)
+
+        audit = bridge.run_audit_package(pkg)
+        if not audit["passed"]:
+            return {
+                "ok": False,
+                "error": "Release blocked: audit_package.py did not pass (0 ERROR required).",
+                "audit_stdout": audit["stdout"][:3000],
+                "audit_stderr": audit["stderr"][:1000],
+            }
+
+        case_dir = pkg.parent
+        release_dir = (case_dir / "release").resolve()
+        release_dir.mkdir(parents=True, exist_ok=True)
+        stem = _safe_slug(zip_name or f"{case_dir.name}_package")
+        if stem.endswith(".zip"):
+            stem = stem[:-4]
+        zip_path = release_dir / f"{stem}.zip"
+        root_folder = stem
+
+        file_count = 0
+        with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for item in sorted(pkg.rglob("*")):
+                if item.is_file():
+                    rel = item.relative_to(pkg).as_posix()
+                    zf.write(item, arcname=f"{root_folder}/{rel}")
+                    file_count += 1
+
+        sha256 = hashlib.sha256(zip_path.read_bytes()).hexdigest()
+        sha_path = release_dir / f"{stem}.zip.sha256"
+        sha_path.write_text(f"{sha256}  {zip_path.name}\n", encoding="utf-8")
+        return {
+            "ok": True,
+            "zip_path": str(zip_path),
+            "sha256": sha256,
+            "sha256_file": str(sha_path),
+            "size_bytes": zip_path.stat().st_size,
+            "file_count": file_count,
+            "audit_passed": True,
         }
 
     def _visual_compare_figures(generated_image: str, reference_image: str, output_dir: str) -> dict:
@@ -718,21 +881,49 @@ def build_default_registry(project_root: str | Path) -> ToolRegistry:
 
     registry.register(
         name="scaffold_backend_case",
-        description="Initialize a compliant PlotXY backend reproduction case directory under jobs/<case_name>/package using the latest Skill's scripts/new_case.py.",
+        description="Initialize a compliant PlotXY backend reproduction case directory under jobs/<case_name>/package using the latest Skill's scripts/new_case.py (defaults to compact delivery profile).",
         parameters={
             "type": "object",
             "properties": {
                 "case_name": {"type": "string", "description": "Short folder slug under jobs/."},
-                "paper": {"type": "string", "description": "Paper identity (e.g., 'Liu et al., Cancer Cell 2025')."},
+                "paper": {"type": "string", "description": "Paper identity (e.g., 'Neiswender et al., Nature 2026')."},
                 "doi": {"type": "string", "description": "Paper DOI."},
-                "panel": {"type": "string", "description": "Figure panel (e.g., 'Figure 7A')."},
-                "plot_family": {"type": "string", "description": "Concise plot family slug (e.g., 'dotplot', 'heatmap', 'violin_box')."},
+                "panel": {"type": "string", "description": "Figure panel (e.g., 'Figure 4d')."},
+                "plot_family": {"type": "string", "description": "Concise plot family slug (e.g., 'rank_scatter_gsea')."},
                 "language": {"type": "string", "enum": ["R", "Python"], "description": "Backend implementation language."},
-                "delivery_profile": {"type": "string", "enum": ["evidence", "compact"], "description": "Delivery profile."},
+                "delivery_profile": {"type": "string", "enum": ["compact", "evidence"], "description": "Delivery profile (default 'compact')."},
+                "reference_package": {"type": "string", "description": "Optional path to a reference PlotXY package directory for manual/CSS alignment."},
             },
             "required": ["case_name", "paper", "doi", "panel", "plot_family", "language"],
         },
         handler=_scaffold_backend_case,
+    )
+
+    registry.register(
+        name="render_bilingual_reports",
+        description="Render *_cn.Rmd and *_en.Rmd inside jobs/<case>/package into self-contained offline HTML manuals using Rscript + pandoc.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "package_dir": {"type": "string", "description": "Path to package directory inside jobs/."}
+            },
+            "required": ["package_dir"],
+        },
+        handler=_render_bilingual_reports,
+    )
+
+    registry.register(
+        name="build_release_zip",
+        description="Clean __pycache__, enforce 0-ERROR audit_package.py gate, and build a validated release ZIP + SHA-256 under jobs/<case>/release/.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "package_dir": {"type": "string", "description": "Path to validated package directory inside jobs/."},
+                "zip_name": {"type": "string", "description": "Optional output ZIP stem name (without .zip)."},
+            },
+            "required": ["package_dir"],
+        },
+        handler=_build_release_zip,
     )
 
     registry.register(
@@ -813,7 +1004,7 @@ class ReActToolAgent:
             if not tool_calls:
                 final_answer = assistant_msg.get("content") or ""
                 if verbose:
-                    print(f"\n[Step {step} | FINAL ANSWER]\n{final_answer}")
+                    print(f"\n[Step {step} | FINAL ANSWER]\n{final_answer}", flush=True)
                 self.trace.extend(turn_trace)
                 return {
                     "status": "completed",
@@ -832,12 +1023,12 @@ class ReActToolAgent:
                     parsed_args = {}
 
                 if verbose:
-                    print(f"[Step {step} | TOOL CALL] {fn_name}({json.dumps(parsed_args, ensure_ascii=False)})")
+                    print(f"[Step {step} | TOOL CALL] {fn_name}({json.dumps(parsed_args, ensure_ascii=False)})", flush=True)
 
                 observation = self.registry.execute(fn_name, parsed_args)
                 if verbose:
                     preview = observation.replace("\n", " ")[:220]
-                    print(f"[Step {step} | OBSERVATION] {preview}...")
+                    print(f"[Step {step} | OBSERVATION] {preview}...", flush=True)
 
                 self.messages.append(
                     {
@@ -874,7 +1065,7 @@ class ReActToolAgent:
         self.messages.append(summary_msg)
         final_summary = summary_msg.get("content") or "已达到单轮最大工具调用步数，请确认下一步。"
         if verbose:
-            print(f"\n[Step {self.max_steps + 1} | FINAL SUMMARY (max_steps reached)]\n{final_summary}")
+            print(f"\n[Step {self.max_steps + 1} | FINAL SUMMARY (max_steps reached)]\n{final_summary}", flush=True)
 
         self.trace.extend(turn_trace)
         return {
@@ -888,3 +1079,107 @@ class ReActToolAgent:
         """One-shot stateless run (resets history first for backward compatibility)."""
         self.reset()
         return self.chat_turn(user_goal, verbose=verbose)
+
+    def run_staged_reproduction(
+        self,
+        paper_query: str,
+        figure_id: str,
+        case_name: str,
+        delivery_profile: str = "compact",
+        reference_package: str = "",
+        verbose: bool = True,
+    ) -> dict:
+        """Run a 4-stage auto-handoff pipeline with isolated context per stage and fast-stop on BLOCKED."""
+        slug = _safe_slug(case_name)
+        work_dir = (self.project_root / "jobs" / slug / "_work").resolve()
+        work_dir.mkdir(parents=True, exist_ok=True)
+        handoff_path = work_dir / "stage_handoff.json"
+        stages_summary: dict[str, dict] = {}
+
+        stage_specs = [
+            (
+                "stage1_discovery",
+                10,
+                (
+                    f"【Stage 1 来源发现（快停门禁）】目标论文：{paper_query}；目标图号：{figure_id}；任务目录：jobs/{slug}/。\n"
+                    f"请严格把所有下载的源数据、参考图、克隆仓库和临时探测脚本放在 jobs/{slug}/_work/ 下。\n"
+                    "完成：1) 锁定 DOI/PMCID 与图注；2) 查找并下载官方 Source Data 与参考图；3) 如有官方仓库则克隆并定位目标绘图脚本。\n"
+                    "如果核实论文受限无法读取或缺少绘制该图所需的真实输入数据，请立即停止并在回复第一行明确写出 `STATUS: BLOCKED`，列出具体缺失项与 A/B/C 人工决策选项；"
+                    "若数据与参考图均已就绪，请在第一行明确写出 `STATUS: SOURCE_READY` 并给出已下载文件的准确路径。"
+                ),
+            ),
+            (
+                "stage2_reconstruction",
+                14,
+                (
+                    f"【Stage 2 后端复现与视觉对照】基于 Stage 1 在 jobs/{slug}/_work/ 留下的真实官方数据、代码和参考图继续执行（不要重复下载）：\n"
+                    f"1) 调用 scaffold_backend_case 在 jobs/{slug}/package 创建 `{delivery_profile}` 规范骨架"
+                    + (f"（reference_package='{reference_package}'）" if reference_package else "")
+                    + "；\n"
+                    "2) 提取紧凑真实的 example_input/figure_ready.tsv 与参考图裁片 figure_ref/；\n"
+                    "3) 编写可运行的 main + plot 后端与 backend_contract.json（来源记录写入 backend_contract.json），用 run_job_script 执行默认入口和 CLI 回放；\n"
+                    "4) 调用 visual_compare_figures 输出等尺寸并排对照图到 jobs/" + slug + "/_work/visual_audit/，如实检查视觉差异并完成渲染层微调。"
+                ),
+            ),
+            (
+                "stage3_manuals",
+                10,
+                (
+                    f"【Stage 3 双语手册编写与离线 HTML 渲染】针对 jobs/{slug}/package：\n"
+                    "1) 按 Skill 规范把 *_cn.Rmd 与 *_en.Rmd 中的全部模板占位符替换为本案例真实内容（图解读、输入字段、分组参数、CLI 契约、上下双图预览与自查表）；\n"
+                    "2) 调用 render_bilingual_reports 渲染生成离线 *_cn.html 与 *_en.html，确认两个 HTML 均成功生成且非空。"
+                ),
+            ),
+            (
+                "stage4_audit_release",
+                8,
+                (
+                    f"【Stage 4 静态审计与成品打包】针对 jobs/{slug}/package：\n"
+                    "1) 调用 audit_backend_package 检查是否 0 ERROR；如有报错请逐条修复后重审；\n"
+                    "2) 审计通过后调用 build_release_zip 在 jobs/" + slug + "/release/ 生成唯一校验 ZIP 与 SHA-256 文件，并汇报最终状态与所有交付路径。"
+                ),
+            ),
+        ]
+
+        prior_handoff = ""
+        overall_status = "COMPLETED"
+        for stage_name, step_budget, prompt in stage_specs:
+            if verbose:
+                print(f"\n{'=' * 66}\n[PIPELINE] Starting {stage_name} (budget={step_budget} steps)\n{'=' * 66}", flush=True)
+            self.max_steps = step_budget
+            self.reset()
+            full_prompt = prompt if not prior_handoff else f"上一阶段交接摘要：\n{prior_handoff}\n\n{prompt}"
+            res = self.chat_turn(full_prompt, verbose=verbose)
+            answer = res.get("final_answer", "")
+            stages_summary[stage_name] = {
+                "status": res["status"],
+                "steps_used": res["steps_used"],
+                "answer_excerpt": answer[:2500],
+            }
+            prior_handoff = f"[{stage_name}]\n{answer[:2000]}"
+            handoff_path.write_text(
+                json.dumps(
+                    {
+                        "case_name": slug,
+                        "paper_query": paper_query,
+                        "figure_id": figure_id,
+                        "delivery_profile": delivery_profile,
+                        "stages": stages_summary,
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+            if stage_name == "stage1_discovery" and "STATUS: BLOCKED" in answer.upper():
+                overall_status = "BLOCKED_AT_STAGE1"
+                if verbose:
+                    print("\n[PIPELINE] Fast-stop triggered at Stage 1 (BLOCKED). Awaiting human decision.", flush=True)
+                break
+
+        return {
+            "overall_status": overall_status,
+            "case_name": slug,
+            "handoff_file": str(handoff_path),
+            "stages": stages_summary,
+        }

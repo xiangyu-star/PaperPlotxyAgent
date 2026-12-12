@@ -5,11 +5,11 @@
 ## 核心特点
 
 - **动态工具调用（ReAct + OpenAI Responses / Chat Completions API）**：默认接入 OpenAI `gpt-6.2-sol`（`reasoning_effort=high`，自动路由 `/v1/responses` 以支持高强度推理与 Function Calling），同时兼容 DeepSeek / Kimi Vision。
-- **单轮执行与多轮对话双模式**：支持命令行单次执行（`react-run`）与终端多轮有状态交互对话（`react-chat`）。
+- **单轮执行、多轮对话与四阶段流水线三模式**：支持单次执行（`react-run`）、交互对话（`react-chat`）与 4 阶段自动接力流水线（`react-pipeline`：Stage 1 溯源发现与快停门禁 → Stage 2 紧凑后端出图与视觉对照 → Stage 3 双语 Rmd/HTML 离线手册渲染 → Stage 4 静态审计与成品 ZIP 打包）。
 - **领域 Skill 规范驱动**：集成 [`paper-figure-reproduction-backend`](https://github.com/xiangyu-star/paper-figure-reproduction-backend) Skill，要求源码与数据来源可追溯，遇到缺数据或付费墙时如实报告状态而非编造结果。
 - **状态机与回归测试**：内置编排与状态引擎测试套件（`test_orchestrator.py` 49 项 + `test_state_engine.py` 51 项）。
 
-## 内置工具列表（`agent/react_tool_agent.py`，共 17 项）
+## 内置工具列表（`agent/react_tool_agent.py`，共 19 项）
 
 | 工具名 | 功能说明 |
 | :--- | :--- |
@@ -20,14 +20,16 @@
 | `download_to_job` | 安全下载公开数据/参考图文件至 `jobs/` 目录内并自动计算 SHA-256 哈希 |
 | `read_local_pdf` | 读取或关键词检索本地合法下载的论文 PDF（支持按页读取或全文检索图注与 Methods） |
 | `search_github_repos` | 检索 GitHub 公开仓库以核验作者官方代码仓 |
-| `clone_github_repo` | 浅克隆（`--depth 1`）已核验仓库至 `jobs/<job_id>/repo/` |
+| `clone_github_repo` | 浅克隆（`--depth 1`）已核验仓库至 `jobs/<job_id>/_work/repo/` |
 | `scan_local_repo` | 扫描本地仓库脚本、图号关键词匹配与绘图导出函数 |
 | `read_local_file` | 受限于项目工作区内的安全代码/文档片段读取（禁止读取 `.env`） |
 | `write_job_file` | 严格限定在 `jobs/` 目录内写入脚本或配置文件（无法改动框架源码） |
-| `run_job_script` | 严格限定在 `jobs/` 目录内带超时运行 Python 或 R 脚本并捕获 `stdout/stderr` |
+| `run_job_script` | 严格限定在 `jobs/` 内以 `python -B`（不生成 `__pycache__`）或 `Rscript` 带超时运行脚本 |
 | `get_skill_guidance` | 按阶段读取 `paper-figure-reproduction-backend` Skill 规则与参考规范 |
-| `scaffold_backend_case` | 调用 Skill `scripts/new_case.py` 生成标准复现工程骨架与 `backend_contract.json` |
+| `scaffold_backend_case` | 调用 Skill `scripts/new_case.py` 生成标准复现包骨架（默认 `compact` 紧凑交付规格，支持 `--reference-package`） |
+| `render_bilingual_reports` | 自动探测 `Rscript` 与 `pandoc`，将 `*_cn.Rmd`/`*_en.Rmd` 渲染为离线双语 HTML 手册 |
 | `audit_backend_package` | 调用 Skill `scripts/audit_package.py` 执行静态合规与防泄漏检查 |
+| `build_release_zip` | 清理缓存、强制执行 0-ERROR 静态审计门禁并打包输出 `jobs/<case>/release/*.zip` 及 `.sha256` |
 | `visual_compare_figures` | 调用 Skill `scripts/visual_compare.py` 生成等尺寸并排对照图与差异诊断指标 |
 | `list_jobs` | 查看 `jobs/` 下已有任务状态 |
 
@@ -93,7 +95,13 @@ python main.py react-chat
 请解析论文 <Paper Title 或 DOI> 的 Figure 7A：查找官方代码仓库与数据来源，克隆到本地并定位绘图脚本。
 ```
 
-### 4. 单次命令模式
+### 4. 四阶段自动接力流水线（推荐用于完整复现与打 ZIP）
+
+```bash
+python main.py react-pipeline "A dependency map enhanced with next-generation 3D cancer models" "Figure 4d" --case-name nature2026_3d_fig4d
+```
+
+### 5. 单次命令模式
 
 ```bash
 python main.py react-run "请列出当前 jobs 目录下的任务，并总结 visual_release 阶段的交付检查项"

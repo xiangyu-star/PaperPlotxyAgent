@@ -244,6 +244,20 @@ def cmd_react_chat(args):
         print(f"Trace saved to: {out}")
 
 
+def cmd_react_pipeline(args):
+    from agent.react_tool_agent import ReActToolAgent
+    agent = ReActToolAgent(project_root=PROJECT_ROOT)
+    result = agent.run_staged_reproduction(
+        paper_query=args.paper,
+        figure_id=args.figure,
+        case_name=args.case_name,
+        delivery_profile=args.profile,
+        reference_package=args.reference_package,
+        verbose=True,
+    )
+    print(f"\n[PIPELINE DONE] status={result['overall_status']} | handoff={result['handoff_file']}")
+
+
 def main():
     parser = argparse.ArgumentParser(description="PaperPlotxyAgent")
     sub = parser.add_subparsers(dest="command")
@@ -311,6 +325,13 @@ def main():
     p_chat.add_argument("--max-steps", type=int, default=10, help="Maximum tool-calling steps per turn")
     p_chat.add_argument("--save-trace", default="", help="Optional JSON path to save session trace on exit")
 
+    p_rpipe = sub.add_parser("react-pipeline", help="Run the 4-stage auto-handoff ReAct reproduction pipeline")
+    p_rpipe.add_argument("paper", help="Paper title or DOI")
+    p_rpipe.add_argument("figure", help="Target figure/panel (e.g., 'Figure 4d')")
+    p_rpipe.add_argument("--case-name", required=True, help="Case folder slug under jobs/")
+    p_rpipe.add_argument("--profile", choices=["compact", "evidence"], default="compact", help="Delivery profile (default compact)")
+    p_rpipe.add_argument("--reference-package", default="", help="Optional reference package path for manual/CSS alignment")
+
     args = parser.parse_args()
 
     handlers = {
@@ -332,6 +353,7 @@ def main():
         "skill-audit": cmd_skill_audit,
         "react-run": cmd_react_run,
         "react-chat": cmd_react_chat,
+        "react-pipeline": cmd_react_pipeline,
     }
 
     handler = handlers.get(args.command)
