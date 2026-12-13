@@ -366,6 +366,72 @@ class ReproductionTests(unittest.TestCase):
             self.assertEqual([x["href"] for x in result["supplementary_files"] if x["matches_figure"]],
                              [f"f{i}.xlsx" for i in expected])
 
+    def test_html_fallback_preserves_family_relative_urls_and_provenance(self):
+        html = b"""
+        <figure><figcaption>Fig. 7: Includes Extended Data Fig. 7.</figcaption>
+        <img src="/main.png"></figure>
+        <h3><a data-supp-info-image="//images.test/17.jpg" href="figures/17">
+        Extended Data Fig. 7 <i>Label</i></a></h3><div>Panel a and panel b</div>
+        <figure><h3>Figure S7</h3><img src="extra.jpg"><figcaption>Extra</figcaption></figure>
+        <a href="raw/a.xlsx">Source data for Extended Data Fig. 7</a>
+        <a href="b.xlsx">Source Data Figure 7</a>
+        <a href="c.xlsx">Table about Extended Data Fig. 7</a>
+        <a href="javascript:void(0)">Source data</a>
+        """
+        registry = build_default_registry(self.root)
+        registry.active_work = self.work
+        with patch("tools.literature_resolver.requests.get") as get:
+            response = get.return_value.__enter__.return_value
+            response.status_code, response.encoding = 200, "utf-8"
+            response.url = "https://journal.test/paper/"
+            response.headers = {"Content-Type": "text/html"}
+            response.iter_content.return_value = [html]
+            def extract(label):
+                return json.loads(registry.execute("extract_paper_sources", {
+                    "url": "https://doi.org/test", "figure_id": label}))
+            data = extract("Extended Data Fig. 7a")
+            self.assertEqual(data["figure_count"], 3)
+            self.assertEqual(data["attachment_count"], 3)
+            self.assertEqual([a["href"] for a in data["supplementary_files"] if a["matches_figure"]],
+                             ["https://journal.test/paper/raw/a.xlsx"])
+            (fig,) = data["matched_figures"]
+            self.assertEqual(fig["graphic"], "https://images.test/17.jpg")
+            self.assertEqual(fig["page_url"], "https://journal.test/paper/figures/17")
+            self.assertIn("Panel a", fig["caption"])
+            path = Path(data["saved_html"]["file_path"])
+            self.assertEqual(path.read_bytes(), html)
+            self.assertTrue(extract("Extended Data Fig. 7a")["reused_in_current_run"])
+            self.assertEqual(get.call_count, 1)
+            self.assertEqual(extract("Fig 7")["matched_figures"][0]["graphic"], "https://journal.test/main.png")
+            self.assertEqual(extract("Fig S7b")["matched_figures"][0]["graphic"], response.url + "extra.jpg")
+            self.assertEqual(extract("Fig 70")["matched_figures"], [])
+            response.iter_content.return_value = [html, b" " * (2 * 1024 * 1024)]
+            self.assertNotIn("saved_html", extract("Fig 99"))
+
+    def test_clones_stay_in_active_job_and_check_origin(self):
+        registry = build_default_registry(self.root)
+        registry.active_work = self.work
+        repo = self.work / "repo"
+        (repo / ".git").mkdir(parents=True)
+        origin = "https://github.com/test/first"
+        def clone(job, url=origin):
+            return json.loads(registry.execute("clone_github_repo", {"job_id": job, "repo_url": url}))
+        with patch("agent.react_tool_agent.subprocess.run") as run:
+            run.side_effect = lambda cmd, **kw: Mock(returncode=0, stdout=(
+                origin + ".git" if "config" in cmd else "abc123"))
+            for job in ("test", "test/_work", "jobs/test/_work", str(self.work)):
+                result = clone(job)
+                self.assertTrue(result["reused_existing"])
+                self.assertEqual(Path(result["local_path"]), repo)
+            other = clone("test", "https://github.com/test/other")
+            self.assertFalse(other["reused_existing"])
+            self.assertNotEqual(Path(other["local_path"]), repo)
+            self.assertEqual(Path(other["local_path"]).parent, self.work)
+            self.assertFalse(clone("jobs/wrong")["clone_success"])
+            self.assertFalse((self.root / "jobs/test__work").exists())
+            self.assertFalse(json.loads(registry.execute("download_to_job", {
+                "url": "https://example.org/data", "rel_path": "jobs/wrong/data"}))["ok"])
+
     def test_fulltext_is_preserved_in_current_case_only(self):
         xml = "<article><fig><label>Fig. 8</label></fig></article>"
         registry = build_default_registry(self.root)

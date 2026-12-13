@@ -15,6 +15,8 @@ import xml.etree.ElementTree as ET
 from typing import Any
 
 import requests
+from urllib.parse import urljoin, urlsplit
+from tools.repo_scanner import figure_key
 from bs4 import BeautifulSoup
 
 USER_AGENT = (
@@ -330,18 +332,7 @@ def extract_paper_sources(
             if resp.status_code == 200 and "<article" in resp.text[:1000]:
                 parsed = _parse_epmc_xml(resp.text, figure_id=figure_id)
                 if evidence_dir is not None:
-                    digest = hashlib.sha256(resp.content).hexdigest()
-                    target = evidence_dir / ("fulltext-" + digest[:16] + ".xml")
-                    try:
-                        evidence_dir.mkdir(parents=True, exist_ok=True)
-                        with tempfile.TemporaryDirectory(dir=evidence_dir) as tmp:
-                            pending = Path(tmp) / target.name
-                            pending.write_bytes(resp.content)
-                            pending.replace(target)
-                        parsed["saved_xml"] = {"file_path": str(target), "sha256": digest,
-                                               "size_bytes": len(resp.content)}
-                    except OSError as exc:
-                        parsed["xml_save_error"] = type(exc).__name__
+                    _save_evidence(parsed, evidence_dir, resp.content, "xml")
                 return {
                     "access_status": "open_access_xml",
                     "source_url": xml_url,
@@ -361,12 +352,91 @@ def extract_paper_sources(
             "error": f"No accessible full-text XML ({xml_err}) and no URL/DOI provided.",
         }
 
-    fetched = fetch_url(target_url, max_chars=5000)
+    fetched = fetch_url(target_url, max_chars=5000, figure_id=figure_id, evidence_dir=evidence_dir)
+    fetched["figure_id"] = figure_id
     fetched["xml_fallback_reason"] = xml_err
     return fetched
 
 
-def fetch_url(url: str, max_chars: int = 8000) -> dict[str, Any]:
+def _save_evidence(result, directory: Path, data: bytes, kind: str):
+    digest = hashlib.sha256(data).hexdigest()
+    target = directory / ("fulltext-" + digest[:16] + "." + kind)
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=directory) as tmp:
+            pending = Path(tmp) / target.name
+            pending.write_bytes(data)
+            pending.replace(target)
+        result["saved_" + kind] = {"file_path": str(target), "sha256": digest, "size_bytes": len(data)}
+    except OSError as exc:
+        result[kind + "_save_error"] = type(exc).__name__
+
+
+def _web_link(base, href):
+    if not href or href.strip().startswith("#"):
+        return ""
+    try:
+        url = urljoin(base, href.strip())
+        parts = urlsplit(url)
+        if parts.scheme in ("http", "https") and parts.hostname and not parts.username:
+            return url
+    except ValueError:
+        pass
+    return ""
+
+
+def _html_sources(soup, base, figure_id):
+    """Use the visible figure label. Internal figure numbers may count all families together."""
+    target = figure_key(figure_id)
+    heading = re.compile(r"(?i)^(?:(?:extended[ ._-]*data|ed|supp(?:lementary|lemental)?)[ ._-]*)?"
+                         r"fig(?:ure)?[ ._-]*s?[ ._-]*\d+[a-z]?\b")
+    figures, attachments = {}, {}
+    for node in soup.select("figure, h2, h3, h4, h5, h6"):
+        is_figure = node.name == "figure"
+        if not is_figure and node.find_parent("figure"):
+            continue
+        title = node.select_one("h2,h3,h4,h5,h6,figcaption") if is_figure else node
+        if not title:
+            continue
+        label = title.get_text(" ", strip=True)
+        match = heading.match(label)
+        if not match:
+            continue
+        key = figure_key(match[0])
+        if not key:
+            continue
+        link = node.select_one("a[data-supp-info-image], a[href*='/figures/'], a[href^='figure/']")
+        if not link:
+            link = title.find("a", href=True)
+        caption = node.find("figcaption") if is_figure else node.find_next_sibling(["p", "div"])
+        text = caption.get_text(" ", strip=True) if caption else ""
+        img = node.find("img", src=True)
+        graphic = (link.get("data-supp-info-image") if link else "") or (img.get("src") if img else "")
+        entry = {"label": match[0], "caption": (label if text == label else label + " " + text)[:3500],
+                 "graphic": _web_link(base, graphic), "page_url": _web_link(base, link.get("href") if link else "")}
+        if key not in figures or (entry["graphic"] and not figures[key]["graphic"]):
+            figures[key] = entry
+
+    for anchor in soup.select("a[href]"):
+        href = _web_link(base, anchor["href"])
+        label = anchor.get_text(" ", strip=True)
+        if not href or not (re.match(r"(?i)^(?:source data|supplement(?:ary|al)?|additional file)\b", label)
+                            or re.search(r"(?i)\.(?:xlsx?|csv|tsv|zip|rds|h5ad)(?:[?#]|$)", href)):
+            continue
+        title = re.sub(r"(?i)^source\s+data\s*(?:for\s+)?[:\-–]?\s*", "", label)
+        match = heading.match(title)
+        key = figure_key(match[0]) if match else None
+        related = bool(key and target and key[:2] == target[:2])
+        if href not in attachments or related:
+            attachments[href] = {"href": href, "label": label[:300], "matches_figure": related}
+    files = sorted(attachments.values(), key=lambda item: not item["matches_figure"])
+    return {"figure_count": len(figures), "matched_figures": [v for k, v in figures.items()
+            if target and k[:2] == target[:2] and (not k[2] or not target[2] or k[2] == target[2])][:3],
+            "all_figure_labels": [v["label"] for v in figures.values()][:25],
+            "attachment_count": len(files), "supplementary_files": files[:40]}
+
+
+def fetch_url(url: str, max_chars: int = 8000, *, figure_id: str = "", evidence_dir: Path | None = None) -> dict[str, Any]:
     """Cleanly fetch a JSON, XML, Markdown, plain-text, or HTML URL with Accept: */*."""
     target = url.strip()
     if not target.startswith(("http://", "https://")):
@@ -456,11 +526,14 @@ def fetch_url(url: str, max_chars: int = 8000) -> dict[str, Any]:
             "note": "Page requires browser/CAPTCHA verification; do not scrape.",
         }
 
-    hrefs = [a["href"] for a in soup.find_all("a", href=True) if a["href"].startswith(("http", "//"))]
-    srcs = [img["src"] for img in soup.find_all("img", src=True) if img["src"].startswith(("http", "//"))]
-    norm_urls = [("https:" + u if u.startswith("//") else u) for u in (hrefs + srcs)]
+    norm_urls = [_web_link(resp.url, node.get("href") or node.get("src"))
+                 for node in soup.select("a[href], img[src]")]
     extracted = _extract_links_and_accessions(plain + "\n" + "\n".join(norm_urls))
+    details = _html_sources(soup, resp.url, figure_id) if figure_id or evidence_dir else {}
+    if evidence_dir is not None and not capped:
+        _save_evidence(details, evidence_dir, bytes(data), "html")
     return {
+        **details,
         "ok": True,
         "access_status": "html_ok",
         "source_url": resp.url,

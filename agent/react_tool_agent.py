@@ -312,13 +312,14 @@ def build_default_registry(
         key = (evidence_dir, pmcid, doi, url, figure_id)
         saved = registry._paper_evidence.get(key)
         if saved is not None:
-            xml = Path(saved["saved_xml"]["file_path"])
-            if (not xml.is_symlink() and xml.is_file()
-                    and hashlib.sha256(xml.read_bytes()).hexdigest() == saved["saved_xml"]["sha256"]):
+            record = saved.get("saved_xml") or saved["saved_html"]
+            path = Path(record["file_path"])
+            if (not path.is_symlink() and path.is_file()
+                    and hashlib.sha256(path.read_bytes()).hexdigest() == record["sha256"]):
                 return {**saved, "reused_in_current_run": True}
         result = extract_paper_sources(pmcid=pmcid, doi=doi, url=url, figure_id=figure_id,
                                        evidence_dir=evidence_dir)
-        if evidence_dir and "saved_xml" in result:
+        if evidence_dir and ("saved_xml" in result or "saved_html" in result):
             registry._paper_evidence[key] = result
         return result
 
@@ -334,30 +335,49 @@ def build_default_registry(
     def _clone_github_repo(repo_url: str, job_id: str, overwrite: bool = False) -> dict:
         if not re.match(r"^https?://(github\.com|gitlab\.com|bitbucket\.org)/", repo_url.strip(), re.I):
             return {"clone_success": False, "error": f"Unsupported repository URL: {repo_url}"}
-        safe_job = _safe_slug(job_id)
-        target_dir = (jobs_root / safe_job / "_work" / "repo").resolve()
-        target_dir.parent.mkdir(parents=True, exist_ok=True)
-        if target_dir.exists() and (target_dir / ".git").exists() and not overwrite:
-            head = ""
+        # A stage already owns its case. A path-shaped job_id must never
+        # create a second case or allow reuse of somebody else's clone.
+        repo_url = repo_url.strip()
+        case = _resolve_path(job_id, job=True)
+        if case.name == "_work":
+            case = case.parent
+        if case.parent != jobs_root or (registry.active_work is not None
+                                        and case != registry.active_work.resolve().parent):
+            return {"clone_success": False, "error": "Pass the current job name, not a different case."}
+        work = case / "_work"
+        if work.is_symlink() or work.resolve().parent != case:
+            return {"clone_success": False, "error": "Unsafe work directory."}
+        work.mkdir(parents=True, exist_ok=True)
+
+        def git_info(folder, *args):
             try:
-                proc = subprocess.run(
-                    ["git", "rev-parse", "HEAD"],
-                    cwd=str(target_dir),
-                    capture_output=True,
-                    text=True,
-                    timeout=15,
-                )
-                if proc.returncode == 0:
-                    head = proc.stdout.strip()
-            except Exception:
-                pass
-            return {
-                "repository_url": repo_url,
-                "local_path": str(target_dir),
-                "commit": head,
-                "clone_success": True,
-                "reused_existing": True,
-            }
+                proc = subprocess.run(["git", *args], cwd=str(folder), capture_output=True,
+                                      text=True, timeout=15)
+                return proc.stdout.strip() if not proc.returncode else ""
+            except (OSError, subprocess.SubprocessError):
+                return ""
+
+        canonical = repo_url.rstrip("/").removesuffix(".git")
+        suffix = hashlib.sha256(canonical.encode()).hexdigest()[:12]
+        for target_dir in (work / "repo", work / ("repo-" + suffix)):
+            if target_dir.is_symlink() or target_dir.resolve().parent != work:
+                return {"clone_success": False, "error": "Unsafe clone directory."}
+            if not target_dir.exists():
+                break
+            if not (target_dir / ".git").is_dir():
+                continue
+            origin = git_info(target_dir, "config", "--local", "--get", "remote.origin.url")
+            if origin.rstrip("/").removesuffix(".git") != canonical:
+                continue
+            if overwrite:
+                break
+            head = git_info(target_dir, "rev-parse", "HEAD")
+            if not head:
+                return {"clone_success": False, "error": "Cannot verify existing checkout HEAD."}
+            return {"repository_url": repo_url, "local_path": str(target_dir), "commit": head,
+                    "clone_success": True, "reused_existing": True}
+        else:
+            return {"clone_success": False, "error": "Clone locations occupied by unrelated files."}
 
         if target_dir.exists() and overwrite:
             shutil.rmtree(target_dir)
@@ -740,9 +760,9 @@ def build_default_registry(
             return {"ok": False, "error": f"Invalid URL: {url}"}
         target = _resolve_path(rel_path, job=True)
         try:
-            target.relative_to(jobs_root)
+            target.relative_to(registry.active_work.resolve().parent if registry.active_work else jobs_root)
         except ValueError:
-            return {"ok": False, "error": f"Access denied: download_to_job may only write inside {jobs_root}"}
+            return {"ok": False, "error": "Access denied: download_to_job must stay inside the current case."}
         target.parent.mkdir(parents=True, exist_ok=True)
         limit = max(1, min(int(max_mb), 2048)) * 1024 * 1024
         identity = hashlib.sha256(target_url.encode()).hexdigest()
@@ -1255,7 +1275,7 @@ def build_default_registry(
 
     registry.register(
         name="extract_paper_sources",
-        description="Fetch Europe PMC full-text XML (when PMCID exists) or an article URL to extract figure captions, GitHub/Zenodo links, and GEO/GSA accessions. Staged runs save the XML under saved_xml.file_path. Reuse that file and inspect supplementary_files before downloading attachments.",
+        description="Fetch Europe PMC full-text XML (when PMCID exists) or an article URL to extract figure captions, GitHub/Zenodo links, and GEO/GSA accessions. Staged runs save XML or complete HTML under saved_xml.file_path or saved_html.file_path. Reuse that file and inspect supplementary_files before downloading attachments.",
         parameters={
             "type": "object",
             "properties": {
@@ -1315,12 +1335,12 @@ def build_default_registry(
 
     registry.register(
         name="clone_github_repo",
-        description="Shallow-clone a verified GitHub/GitLab repository into jobs/<job_id>/repo/ for code inspection.",
+        description="Shallow-clone a verified GitHub/GitLab repository in the current jobs/<job_id>/_work directory. Use the returned local_path for inspection.",
         parameters={
             "type": "object",
             "properties": {
                 "repo_url": {"type": "string", "description": "Verified HTTPS repository URL."},
-                "job_id": {"type": "string", "description": "Short job folder name under jobs/."},
+                "job_id": {"type": "string", "description": "Current job folder name under jobs/, without _work."},
                 "overwrite": {"type": "boolean", "description": "Whether to overwrite an existing cloned repo."},
             },
             "required": ["repo_url", "job_id"],
@@ -2267,7 +2287,7 @@ class ReActToolAgent:
                     f"【Stage 1 自主来源发现与数据方案决策】目标论文：{paper_query}；目标图号：{figure_id}；任务目录：jobs/{slug}/。\n"
                     f"请严格把所有下载的源数据、参考图、克隆仓库和预处理脚本放在 jobs/{slug}/_work/ 下。\n"
                     "自主完成：1) 锁定 DOI/PMCID 与图注；2) 查找并下载官方参考图与 Source Data / 附表；"
-                    "已保存的 saved_xml 直接读取，先核对附件包的成员清单，用 inspect_workbook 直接查看包内表格，再单独下载缺失项；3) 查找并克隆官方代码仓库，完整阅读目标绘图脚本，记录其核心绘图 API、输入要求与统计逻辑；\n"
+                    "已保存的 saved_xml 或 saved_html 直接读取，先核对附件包的成员清单，用 inspect_workbook 直接查看包内表格，再单独下载缺失项；3) 查找并克隆官方代码仓库，完整阅读目标绘图脚本，记录其核心绘图 API、输入要求与统计逻辑；\n"
                     "4) **自主决定数据路径（严禁停下来让用户选方案）**：\n"
                     "   - 若官方 Source Data / 附表齐全，直接整理并输出 `STATUS: SOURCE_READY`；\n"
                     "   - 若作者官方绘图脚本存在，但部分私有中间结果未公开、而上游 GEO/公开附表可用，请直接下载公开数据完成透明独立重建，在第一行写出 `STATUS: APPROXIMATE_PUBLIC_RECONSTRUCTION` 并列出每组数据的对象级溯源（`AUTHOR_DERIVED` vs `PUBLIC_RECONSTRUCTION`）；\n"
