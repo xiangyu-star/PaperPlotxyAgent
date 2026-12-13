@@ -358,7 +358,7 @@ def _slugify(text: str, used: set[str]) -> str:
 
 def _inline_local_images(html_fragment: str, base_dir: Path) -> str:
     """Replace relative `<img src="...">` paths with base64 data URIs for offline HTML."""
-    img_pattern = re.compile(r'(<img\b[^>]*?\bsrc=")([^"]+)(")', re.IGNORECASE)
+    img_pattern = re.compile(r"""(<img\b[^>]*?\bsrc\s*=\s*["'])([^"']+)(["'])""", re.IGNORECASE)
 
     def _replace(match: re.Match[str]) -> str:
         prefix, src, suffix = match.group(1), match.group(2), match.group(3)

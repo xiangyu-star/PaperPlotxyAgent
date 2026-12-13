@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import hashlib
+from functools import lru_cache
 import json
 import zipfile
 import re
@@ -562,17 +563,19 @@ def build_default_registry(
             "content": snippet[:20000],
         }
 
+    @lru_cache(maxsize=3)
+    def _index_pdf(path: Path, mtime_ns: int, size: int) -> tuple[str, ...]:
+        """Cache text only. An updated file at the same path must be re-indexed."""
+        import pymupdf
+        with pymupdf.open(path) as document:
+            return tuple(page.get_text("text") or "" for page in document)
+
     def _read_local_pdf(
         file_path: str,
         start_page: int = 1,
         end_page: int = 6,
         search_query: str = "",
     ) -> dict:
-        try:
-            import pypdf
-        except ImportError:
-            return {"error": "pypdf is not installed. Run `pip install pypdf`."}
-
         p = Path(file_path)
         if not p.is_absolute():
             p = (root / p).resolve()
@@ -587,14 +590,15 @@ def build_default_registry(
         if not p.is_file() or p.suffix.lower() != ".pdf":
             return {"error": f"PDF file not found: {p}"}
 
-        reader = pypdf.PdfReader(str(p))
-        total_pages = len(reader.pages)
+        stat = p.stat()
+        pages = _index_pdf(p, stat.st_mtime_ns, stat.st_size)
+        total_pages = len(pages)
 
         if search_query.strip():
-            q = search_query.strip().lower()
+            q = " ".join(search_query.lower().split())
             hits = []
-            for idx, page in enumerate(reader.pages, start=1):
-                txt = page.extract_text() or ""
+            for idx, page in enumerate(pages, start=1):
+                txt = " ".join(page.split())
                 pos = txt.lower().find(q)
                 if pos != -1:
                     s = max(0, pos - 300)
@@ -614,8 +618,8 @@ def build_default_registry(
         ep = min(total_pages, sp + 7, max(sp, int(end_page)))
         pages_out = []
         for idx in range(sp, ep + 1):
-            txt = (reader.pages[idx - 1].extract_text() or "").strip()
-            pages_out.append({"page": idx, "text": txt[:2500]})
+            txt = pages[idx - 1].strip()
+            pages_out.append({"page": idx, "text": txt[:12000], "truncated": len(txt) > 12000})
         return {
             "file_path": str(p),
             "total_pages": total_pages,
@@ -975,7 +979,7 @@ def build_default_registry(
 
         case_dir = pkg.parent
         if (case_dir / "_work" / "stage_handoff.json").exists():
-            issue = visual_issue(pkg)
+            issue = visual_issue(pkg) or stage_issue("stage3_manuals", case_dir, {})
             if issue:
                 return {"ok": False, "error": issue}
         release_dir = (case_dir / "release").resolve()
@@ -1523,6 +1527,9 @@ def stage_issue(stage: str, case: Path, result: dict) -> str:
             pages = list(package.glob(f"*_{locale}.html"))
             if len(pages) != 1 or not pages[0].stat().st_size:
                 return f"Render a single non-empty {locale} report."
+            issue = report_preview_issue(pages[0])
+            if issue:
+                return f"{pages[0].name}: {issue}"
     elif stage == "stage4_audit_release":
         for step in reversed(result.get("trace", [])):
             for call in reversed(step["calls"]):
@@ -1547,6 +1554,34 @@ def stage_issue(stage: str, case: Path, result: dict) -> str:
                         return "Package changed since release. Rebuild the ZIP."
                 return ""
         return "Run build_release_zip for this case and verify its checksum."
+    return ""
+
+
+def report_preview_issue(html: Path) -> str:
+    """Check that chapter 8 actually contains this run's preview and original, in order."""
+    import base64
+    from bs4 import BeautifulSoup
+    soup = BeautifulSoup(html.read_bytes(), "html.parser", from_encoding="utf-8")
+    headings = soup.select("h1:not(.title)")
+    if len(headings) != 14:
+        return f"Expected 14 chapters, found {len(headings)}."
+    images = []
+    for node in headings[7].find_all_next(["h1", "img"]):
+        if node.name == "h1":
+            break
+        if node.find_parent("a", href=True):
+            return "Remove links from preview images."
+        images.append(node.get("src", ""))
+    for idx, rel in enumerate(("example_output/preview.png", "figure_ref/original_figure.png")):
+        path = html.parent / rel
+        if idx >= len(images) or not images[idx].startswith("data:image/"):
+            return f"Embed {rel} in chapter 8 at position {idx + 1}."
+        try:
+            data = base64.b64decode(images[idx].split(",", 1)[1])
+        except (ValueError, IndexError):
+            return "Invalid data URI in chapter 8."
+        if not path.is_file() or path.read_bytes() != data:
+            return f"Image {idx + 1} is stale or out of order. Embed {rel} unchanged."
     return ""
 
 

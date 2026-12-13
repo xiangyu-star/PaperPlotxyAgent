@@ -98,6 +98,39 @@ class ReproductionTests(unittest.TestCase):
             self.assertNotIn("old-title", doc)
             self.assertNotIn("# comment", doc)
 
+    def test_pdf_search_cache_invalidates_on_replace(self):
+        import pymupdf
+        pdf = self.work / "paper.pdf"
+        registry = build_default_registry(self.root)
+        def search():
+            args = {"file_path": str(pdf), "search_query": "new label"}
+            return json.loads(registry.execute("read_local_pdf", args))["hit_count"]
+        for value, expected in (("old", 0), ("new\nlabel", 1)):
+            with pymupdf.open() as doc:
+                doc.new_page().insert_text((40, 40), value)
+                pdf.write_bytes(doc.tobytes())
+            self.assertEqual(search(), expected)
+            self.assertEqual(search(), expected)
+
+    def test_manual_image_order_and_freshness(self):
+        from tools.notebook_report_renderer import _inline_local_images
+        sources = ["example_output/preview.png", "figure_ref/original_figure.png"]
+        for src in sources:
+            image = self.package / src
+            image.parent.mkdir(parents=True, exist_ok=True)
+            image.write_bytes(src.encode())
+        def render(order):
+            imgs = "".join(f"<img src='{x}'>" for x in order)
+            html = '<h1 class="title">heading</h1>' + "<h1>section</h1>" * 8 + imgs + "<h1>section</h1>" * 6
+            for lang in ("cn", "en"):
+                (self.package / f"demo_{lang}.html").write_text(_inline_local_images(html, self.package))
+        render(reversed(sources))
+        self.assertTrue(stage_issue("stage3_manuals", self.case, {}))
+        render(sources)
+        self.assertFalse(stage_issue("stage3_manuals", self.case, {}))
+        (self.package / sources[0]).write_bytes(b"updated")
+        self.assertTrue(stage_issue("stage3_manuals", self.case, {}))
+
     def test_stage_gates_and_restore(self):
         for status, answer, expected, count in [
             ("completed", "**STATUS: BLOCKED**", "BLOCKED", 1),
