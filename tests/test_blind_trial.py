@@ -45,6 +45,25 @@ class BlindTrialTests(unittest.TestCase):
             archive.write_bytes(b"changed")
             self.assertIn("交付校验异常", render(root))
 
+    def test_visual_result_is_separate_from_data_and_bound_to_files(self):
+        from scripts.blind_summary import visual_status
+        with tempfile.TemporaryDirectory() as tmp:
+            job = Path(tmp)
+            data = {"ok": True, "convergence_status": "PASSED",
+                    "expected_data_differences": ["reconstructed input"], "reviewed_files": {},
+                    "text_collision_audit": {"available": True, "collision_count": 0, "clipped_count": 0}}
+            for name in ("example_output/preview.png", "example_output/preview.pdf", "figure_ref/original_figure.png"):
+                target = job / "package" / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(b"same")
+                data["reviewed_files"][name] = hashlib.sha256(b"same").hexdigest()
+            self.assertEqual(visual_status(job, data), ("视觉通过", "0 / 0"))
+            data["text_collision_audit"]["clipped_count"] = 1
+            self.assertEqual(visual_status(job, data), ("待修正", "0 / 1"))
+            data["text_collision_audit"]["clipped_count"] = 0
+            target.write_bytes(b"changed")
+            self.assertEqual(visual_status(job, data)[0], "需重新评审")
+
     def test_snapshot_only_contains_runtime_and_approved_style(self):
         buf = io.BytesIO()
         approved = ["main.py", blind.SKILL+"/SKILL.md", blind.SKILL+"/scripts/new_case.py",

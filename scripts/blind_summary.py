@@ -68,6 +68,37 @@ def checksum(job, expected):
         return False
 
 
+def visual_status(job, review):
+    """Do not conflate a render verdict with data fidelity or ZIP integrity."""
+    if not review:
+        return "未评审", "—"
+    if not review.get("ok"):
+        return "评审异常", "—"
+    audit = review.get("text_collision_audit") or {}
+    counts = (audit.get("collision_count"), audit.get("clipped_count"))
+    text = f"{counts[0]} / {counts[1]}" if audit.get("available") else "未检测"
+    if (review.get("blocking_defects") or review.get("convergence_status") not in
+            ("PASSED", "CONVERGED_READY_FOR_RELEASE") or any(counts)):
+        return "待修正", text
+    reviewed = review.get("reviewed_files") or {}
+    for name in ("example_output/preview.png", "example_output/preview.pdf", "figure_ref/original_figure.png"):
+        try:
+            with (job / "package" / name).open("rb") as handle:
+                digest = hashlib.sha256()
+                for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                    digest.update(chunk)
+                if digest.hexdigest() != reviewed.get(name):
+                    return "需重新评审", text
+        except OSError:
+            return "需重新评审", text
+    return "视觉通过", text
+
+
+def reviews(work):
+    paths = list(work.glob("visual_audit/round_*/critique_round_*.json"))
+    return sorted(paths, key=lambda path: path.stat().st_mtime_ns)
+
+
 def summarize(case):
     job = case / "jobs/trial"
     work = job / "_work"
@@ -92,7 +123,8 @@ def summarize(case):
             and review.get("image_id") == inputs.get("image_id") and inputs.get("image_id")):
         review_label = {"RETEST": "需复测", "CONSISTENT": "输入核对一致",
                         "PARTIAL": "部分核实"}.get(review.get("outcome"), "待核实")
-    rounds = [read(p) for p in work.glob("visual_audit/round_*/critique_round_*.json")]
+    rounds = [read(p) for p in reviews(work)]
+    visual, typography = visual_status(job, rounds[-1] if rounds else {})
     scores = [item.get("overall_score", "—") for item in sorted(rounds, key=lambda item: item.get("round_index", 0))]
     attempts = sum(max(0, len(stage.get("attempts", [])) - 1) for stage in stages.values())
     status = result.get("status", "")
@@ -103,15 +135,27 @@ def summarize(case):
     elapsed = max(0, (progress.get("updated", 0) - progress.get("started", 0)) / 60) if progress.get("started") else 0
     cached = usage.get("cached_input", 0) / max(1, usage.get("input", 0))
     events = incidents(case / "run.log")
+    for event in budget.get("events", []):
+        if event.get("event") == "planner_retry":
+            events["请求重试"] += 1
+    if not status or not result.get("status"):
+        if progress.get("tool") == "download_to_job":
+            try:
+                sizes = [f.stat().st_size for f in work.rglob(".*.part") if f.is_file()]
+                if sizes:
+                    status += f" · 临时文件 {sum(sizes) / 1048576:.1f} MiB"
+            except OSError:
+                pass
+    status = {"ERROR": "执行异常", "MAX_STEPS_REACHED": "步数用尽"}.get(status, status)
     counts = "，".join(f"{k} × {v}" for k, v in events.most_common())
     return [case.name, inputs.get("commit", "")[:7], status or "等待记录", evidence, review_label,
             f"{elapsed:.1f}", f"{budget.get('used', 0)}/{budget.get('limit', '—')}",
-            attempts, " → ".join(map(str, scores)) or "—", f"{usage.get('total', 0):,}",
+            attempts, visual, typography, " → ".join(map(str, scores)) or "—", f"{usage.get('total', 0):,}",
             f"{cached:.0%}" if usage.get("input") else "—", counts or "—"]
 
 
 def render(root):
-    headers = ("任务", "版本", "阶段", "智能体来源声明", "独立数据复核", "分钟", "步数", "阶段重试", "视觉评分", "总 tokens", "输入缓存", "日志中观察到的异常")
+    headers = ("任务", "版本", "阶段", "智能体来源声明", "独立数据复核", "分钟", "步数", "阶段重试", "图形评审", "重叠 / 裁切", "视觉评分", "总 tokens", "输入缓存", "日志中观察到的异常")
     cases = sorted(p for p in root.iterdir() if re.fullmatch("case[0-9]+", p.name) and p.is_dir())
     rows = []
     for case in cases:
@@ -119,6 +163,11 @@ def render(root):
         cells[0] = f'<a href="{case.name}/inputs.json">{case.name}</a>'
         if cells[4] != "待核实":
             cells[4] = f'<a href="{case.name}/host_review.json">{cells[4]}</a>'
+        paths = reviews(case / "jobs/trial/_work")
+        if paths:
+            pair = paths[-1].parent / "equal_size_side_by_side.png"
+            if pair.is_file():
+                cells[8] = f'<a href="{escape(pair.relative_to(root).as_posix(), quote=True)}">{cells[8]}</a>'
         rows.append("<tr>" + "".join(f"<td>{x}</td>" for x in cells) + "</tr>")
     return f"""<!doctype html><html lang="zh-CN"><meta charset="utf-8">
 <meta http-equiv="refresh" content="30"><title>盲测运行汇总</title>
@@ -128,7 +177,7 @@ table{{border-collapse:collapse;width:100%}}td:last-child{{max-width:24em}}</sty
 <h1>盲测运行汇总</h1><p>最近统计 {datetime.datetime.now():%Y-%m-%d %H:%M:%S}</p>
 <table><tr>{''.join('<th>'+v+'</th>' for v in headers)}</tr>{''.join(rows)}</table>
 <p>只统计已启动任务。耗时截至最近一次程序进度上报，重试按已写入阶段记录的次数计算。
-数据复核独立于交付校验。视觉评分来自自动评审，交付校验核对 ZIP 的 SHA-256。
+点击图形评审查看最近一次同尺寸对照。重叠与裁切取自该轮 PDF 检测。视觉通过需核对当前文件指纹。数据来源与交付校验单独记录，近似重建本身不构成视觉失败。交付校验核对 ZIP 的 SHA-256。
 工具异常按日志摘要计数，包含已恢复的请求，不能直接视为任务失败。</p></html>"""
 
 
