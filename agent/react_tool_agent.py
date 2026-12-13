@@ -49,7 +49,7 @@ from tools.notebook_report_renderer import (
 from tools.repo_checkout import checkout, checkout_info
 from tools.repo_scanner import figure_key, find_figure, scan_repository
 from tools.planner_view import preview_message
-from tools.reference_outline import outline_issues, reference_outline
+from tools.reference_outline import outline_issues, parameter_table_issues, reference_outline
 from tools.visual_critic import critique_figure_pair, orientation_check
 from tools.pdf_text_audit import audit_pdf_text_collisions, compare_label_layouts
 from agent.step_budget import StepBudget
@@ -2323,6 +2323,7 @@ def report_preview_issue(html: Path, outline: dict | None = None) -> str:
     sections = soup.select(".section.level1")
     problems = outline_issues(sections, outline or {}, html.stem[-2:], (html.parent / "main.py").is_file())
     if len(sections) == 14:
+        problems.extend(parameter_table_issues(sections[5], html.parent / "backend_contract.json", html.stem[-2:]))
         if not sections[7].select_one(".figure-preview-inline .figure-preview-header h2"):
             problems.append("Use .figure-preview-inline with .figure-preview-header > h2 in chapter 8, "
                             "without a card or an extra numbered preview subsection.")

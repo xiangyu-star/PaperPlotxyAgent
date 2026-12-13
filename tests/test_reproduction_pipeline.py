@@ -1500,6 +1500,28 @@ class ReproductionTests(unittest.TestCase):
         contract.write_text("{}")
         self.assertIn("changed", agent._try_release(self.case)[1])
 
+    def test_report_table_returns_all_default_and_translation_issues_at_once(self):
+        from bs4 import BeautifulSoup
+        from tools.reference_outline import parameter_table_issues
+        contract = self.work / "contract.json"
+        contract.write_text(json.dumps({"parameters": [
+            {"name": name, "default": value, "meaning": "Text", "meaning_cn": "文字"}
+            for name, value in (("tag", ""), ("label", "A\nB"), ("size", 1), ("show", True))
+        ]}))
+        section = BeautifulSoup("<pre></pre>", "html.parser")
+        rows = [["tag", "", "文字"], ["label", r"A\nB", "Text"], ["size", "1.0", "文字"]]
+        section.pre["data-parameter-rows"] = json.dumps(rows)
+        issues = parameter_table_issues(section, contract, "cn")
+        self.assertEqual(len(issues), 3)
+        self.assertIn("missing: show", issues[0])
+        self.assertIn("label, tag", issues[1])
+        self.assertIn("wrong meaning_cn: label", issues[2])
+        rows[0][1] = '""'
+        rows[1] = ["label", "A\nB", "文字"]
+        rows.append(["show", "TRUE", "文字"])
+        section.pre["data-parameter-rows"] = json.dumps(rows)
+        self.assertFalse(parameter_table_issues(section, contract, "cn"))
+
     def test_manual_reference_reports_heading_and_nesting_drift_together(self):
         from bs4 import BeautifulSoup
         from tools.reference_outline import outline_issues

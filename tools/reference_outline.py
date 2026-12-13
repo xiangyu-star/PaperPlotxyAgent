@@ -1,10 +1,55 @@
 """Expose only chapter structure from the operator-selected manual reference."""
 import hashlib
+import json
 import re
 from pathlib import Path, PurePosixPath
 import zipfile
 
 from bs4 import BeautifulSoup
+
+
+def parameter_table_issues(section, contract: Path, locale: str) -> list[str]:
+    """Check the switcher's structured rows together before the interactive browser audit."""
+    tables = section.select("pre[data-parameter-rows]")
+    if not tables:
+        return []  # Other renderers may construct the table at browser runtime.
+    try:
+        spec = json.loads(contract.read_bytes())["parameters"]
+        expected = {item["name"]: item for item in spec}
+        rows = [row for table in tables for row in json.loads(table["data-parameter-rows"])]
+        if not all(isinstance(row, list) and len(row) == 3 and all(isinstance(v, str) for v in row)
+                   for row in rows):
+            return ["Use three strings per data-parameter-rows entry: name, displayed default, meaning."]
+    except (ValueError, OSError, KeyError, TypeError, RecursionError):
+        return ["Cannot read the chapter 6 row JSON or backend_contract.json."]
+    seen, wrong_keys, defaults, meanings = set(), set(), set(), set()
+    field = "meaning_cn" if locale == "cn" else "meaning"
+    for key, value, meaning in rows:
+        if key in seen or key not in expected:
+            wrong_keys.add(key)
+            continue
+        seen.add(key)
+        item = expected[key]
+        default = item.get("default")
+        try:
+            if isinstance(default, bool):
+                matches = value == str(default).upper()
+            elif isinstance(default, str):
+                matches = value == (default or '""')
+            elif isinstance(default, (int, float)):
+                matches = float(value) == default
+            else:
+                matches = json.loads(value) == default
+        except (ValueError, OverflowError, RecursionError):
+            matches = False
+        if not matches:
+            defaults.add(key)
+        if not meaning or meaning != item.get(field):
+            meanings.add(key)
+    findings = [("missing", expected.keys() - seen), ("duplicate/unknown", wrong_keys),
+                ('wrong defaults (empty string displays as "", preserve line breaks)', defaults),
+                (f"wrong {field}", meanings)]
+    return [f"Chapter 6 {label}: " + ", ".join(sorted(keys)[:8]) for label, keys in findings if keys]
 
 
 def outline_issues(sections, outline: dict, locale: str, python: bool) -> list[str]:
