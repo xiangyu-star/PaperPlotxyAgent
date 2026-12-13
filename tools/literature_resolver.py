@@ -75,6 +75,20 @@ def _looks_like_captcha_or_wall(title: str, plain: str) -> bool:
     return any(m in low for m in markers)
 
 
+def html_access_issue(soup, title: str, plain: str) -> dict:
+    """A successful HTTP response can contain only a browser handoff."""
+    if _looks_like_captcha_or_wall(title, plain):
+        return {"access_status": "blocked_or_captcha",
+                "note": "Page requires browser/CAPTCHA verification; do not scrape."}
+    if len(plain) < 700 and not soup.select_one("article, figure, figcaption"):
+        refresh = any(str(m.get("http-equiv", "")).lower() == "refresh"
+                      for m in soup.find_all("meta"))
+        if refresh or re.fullmatch(r"(?i)redirect(?:ing)?[ .…]*", title.strip()):
+            return {"access_status": "redirect_only",
+                    "note": "This is an intermediate redirect page. Check open-access metadata or an independent public repository."}
+    return {}
+
+
 def resolve_paper_metadata(query: str) -> dict[str, Any]:
     """Resolve a paper title or DOI via Europe PMC (primary) and Crossref (fallback)."""
     cleaned = query.strip().strip('"').strip("'")
@@ -501,6 +515,32 @@ def fetch_url(url: str, max_chars: int = 8000, *, figure_id: str = "", evidence_
             "truncated": capped or len(raw_text) > limit,
         }
 
+    xml_payload = (media in {"text/xml", "application/xml"} or media.endswith("+xml")
+                   or re.match(r"(?i)^\s*<(?:\?xml\b|full-text-retrieval-response\b)", raw_text))
+    if xml_payload and "xhtml" not in media and not re.search(r"(?i)<html\b", raw_text[:800]):
+        response = {"ok": True, "access_status": "xml_ok", "source_url": resp.url,
+                    "content_type": ctype, "content": raw_text[:limit],
+                    "truncated": capped or len(raw_text) > limit}
+        if capped:
+            return response
+        try:
+            root = ET.fromstring(raw_text)
+        except ET.ParseError:
+            return {**response, "ok": False, "access_status": "invalid_xml"}
+        tags = {node.tag.rsplit("}", 1)[-1] for node in root.iter()}
+        # Some publisher "full text" APIs return a citation-only core even
+        # with HTTP 200. Never register that response as full-text evidence.
+        if "coredata" in tags and not tags.intersection({"body", "originalText", "figure", "fig"}):
+            return {**response, "access_status": "metadata_only",
+                    "note": "Citation metadata only. No article body or figure was returned."}
+        if "article" in tags and tags.intersection({"body", "fig"}):
+            response.update(_parse_epmc_xml(raw_text, figure_id=figure_id))
+            if evidence_dir is not None:
+                _save_evidence(response, evidence_dir, bytes(data), "xml")
+        else:
+            response.update(_extract_links_and_accessions(raw_text))
+        return response
+
     if "text/plain" in ctype or target.lower().endswith((".md", ".txt", ".r", ".py", ".tsv", ".csv")):
         extracted = _extract_links_and_accessions(raw_text)
         return {
@@ -517,14 +557,9 @@ def fetch_url(url: str, max_chars: int = 8000, *, figure_id: str = "", evidence_
     soup = BeautifulSoup(raw_text, "html.parser")
     title = soup.title.get_text(strip=True) if soup.title else ""
     plain = soup.get_text(" ", strip=True)
-    if _looks_like_captcha_or_wall(title, plain):
-        return {
-            "ok": False,
-            "access_status": "blocked_or_captcha",
-            "source_url": resp.url,
-            "page_title": title,
-            "note": "Page requires browser/CAPTCHA verification; do not scrape.",
-        }
+    issue = html_access_issue(soup, title, plain)
+    if issue:
+        return {"ok": False, "source_url": resp.url, "page_title": title, **issue}
 
     norm_urls = [_web_link(resp.url, node.get("href") or node.get("src"))
                  for node in soup.select("a[href], img[src]")]

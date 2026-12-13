@@ -29,6 +29,7 @@ from providers.openai_provider import OpenAIProvider
 from skills_runtime.backend_skill_bridge import BackendSkillBridge
 from tools.job_manager import JobManager
 from tools.literature_resolver import (
+    html_access_issue,
     extract_paper_sources,
     fetch_url,
     resolve_paper_metadata,
@@ -835,6 +836,14 @@ def build_default_registry(
                         stream.write(chunk)
                 if not size or (total is not None and size != total):
                     return interrupted("Incomplete file. Repeat the same download request.")
+                if size < 512 * 1024 and ("text/html" in ctype.lower() or target.suffix.lower() in {".htm", ".html"}):
+                    from bs4 import BeautifulSoup
+                    page = BeautifulSoup(partial.read_bytes(), "html.parser")
+                    title = page.title.get_text(strip=True) if page.title else ""
+                    issue = html_access_issue(page, title, page.get_text(" ", strip=True))
+                    if issue:
+                        validator.write_text("", encoding="utf-8")
+                        return {"ok": False, **issue}
                 digest = hashlib.sha256()
                 with partial.open("rb") as stream:
                     for block in iter(lambda: stream.read(1024 * 1024), b""):

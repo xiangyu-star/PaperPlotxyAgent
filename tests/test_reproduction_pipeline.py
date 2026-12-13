@@ -404,6 +404,56 @@ class ReproductionTests(unittest.TestCase):
             self.assertEqual([x["href"] for x in result["supplementary_files"] if x["matches_figure"]],
                              [f"f{i}.xlsx" for i in expected])
 
+    def test_intermediate_html_never_counts_as_paper_evidence(self):
+        registry = build_default_registry(self.root)
+        registry.active_work = self.work
+        target = self.work / "paper.html"
+        target.write_bytes(b"previous")
+        with patch("requests.get") as get:
+            response = get.return_value.__enter__.return_value
+            response.status_code, response.encoding = 200, "utf-8"
+            response.url = "https://journal.test/redirect"
+            response.headers = {"Content-Type": "text/html"}
+            response.iter_content.return_value = [
+                b'<title>Redirecting</title><meta http-equiv="REFRESH" content="2;url=/go">']
+            args = {"url": response.url, "figure_id": "Figure 7"}
+            result = json.loads(registry.execute("extract_paper_sources", args))
+            self.assertFalse(result["ok"])
+            self.assertEqual(result["access_status"], "redirect_only")
+            self.assertNotIn("saved_html", result)
+            self.assertFalse((self.work / "paper").exists())
+            result = json.loads(registry.execute("download_to_job", {
+                "url": response.url, "rel_path": str(target)}))
+            self.assertEqual(result["access_status"], "redirect_only")
+            self.assertEqual(target.read_bytes(), b"previous")
+            response.iter_content.return_value = [
+                b"<title>Study</title><article><figure><figcaption>Fig. 7</figcaption></figure></article>"]
+            result = json.loads(registry.execute("extract_paper_sources", args))
+            self.assertTrue(result.get("saved_html"))
+            self.assertEqual(result["figure_count"], 1)
+
+    def test_publisher_metadata_is_not_full_text_and_direct_jats_is_xml(self):
+        registry = build_default_registry(self.root)
+        registry.active_work = self.work
+        with patch("requests.get") as get:
+            response = get.return_value.__enter__.return_value
+            response.status_code, response.encoding = 200, "utf-8"
+            response.url = "https://journal.test/get"
+            response.headers = {"Content-Type": "application/xml"}
+            args = {"url": response.url, "figure_id": "Figure 7a"}
+            response.iter_content.return_value = [
+                b'<full-text-retrieval-response xmlns="urn:test"><coredata><title>Study</title>'
+                b'</coredata></full-text-retrieval-response>']
+            result = json.loads(registry.execute("extract_paper_sources", args))
+            self.assertEqual(result["access_status"], "metadata_only")
+            self.assertFalse((self.work / "paper").exists())
+            response.iter_content.return_value = [
+                b'<article><body><fig><label>Figure 7</label></fig></body></article>']
+            result = json.loads(registry.execute("extract_paper_sources", args))
+            self.assertEqual(result["matched_figures"][0]["label"], "Figure 7")
+            self.assertTrue(result["saved_xml"]["file_path"].endswith(".xml"))
+            self.assertNotIn("saved_html", result)
+
     def test_html_fallback_preserves_family_relative_urls_and_provenance(self):
         html = b"""
         <figure><figcaption>Fig. 7: Includes Extended Data Fig. 7.</figcaption>
