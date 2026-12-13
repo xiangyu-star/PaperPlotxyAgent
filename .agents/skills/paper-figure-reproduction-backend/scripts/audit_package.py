@@ -26,6 +26,36 @@ SECRET_PATTERNS = [
     re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"),
 ]
 PLACEHOLDER = re.compile(r"__[A-Z][A-Z0-9_]+__")
+# Reserved tokens in grammars bundled by R Markdown's syntax highlighter.
+# Keep checking template markers, even in user scripts and data attributes.
+HIGHLIGHT_TOKENS = frozenset("""
+    __BITS__ __CLASS__ __COLUMN__ __DATA__ __DATE_NUM__ __DATE__ __DIR__ __END_LINE__
+    __END__ __EOF__ __FILE__ __FLOAT_DAZ__ __FLOAT_ROUND__ __FLOAT__ __FUNCTION__
+    __LINE__ __METHOD__ __NAMESPACE__ __OUTPUT_FORMAT__ __PASS__ __PRETTY_FUNCTION__
+    __SECT__ __TIMESTAMP__ __TIME_NUM__ __TIME__ __UTC_DATE_NUM__ __UTC_DATE__
+    __UTC_TIME_NUM__ __UTC_TIME__ __VENDOR__ __VERSION__
+""".split())
+
+
+def _unresolved_placeholder(text: str, html: bool) -> str:
+    match = PLACEHOLDER.search(text)
+    if not match or not html:
+        return match[0] if match else ""
+    start = 0
+    for script in re.finditer(r"<script\b[^>]*>(.*?)</script\s*>", text, re.I | re.S):
+        if "hljs" not in script[1] or "registerLanguage" not in script[1]:
+            continue
+        outside = PLACEHOLDER.search(text, start, script.start(1))
+        if outside:
+            return outside[0]
+        for token in PLACEHOLDER.finditer(text, script.start(1), script.end(1)):
+            if token[0] not in HIGHLIGHT_TOKENS:
+                return token[0]
+        start = script.end(1)
+    tail = PLACEHOLDER.search(text, start)
+    return tail[0] if tail else ""
+
+
 RAW_HTML_LEAK_RE = re.compile(
     r"&lt;(?:table|thead|tbody|tr|td|th|button)\b|&lt;(?:span|div)\s+class=",
     re.I,
@@ -241,7 +271,9 @@ def _body_sizes(line: dict) -> list[float]:
             offset = abs((y - py) * dx - (x - px) * dy) / prior["size"]
             if 0.1 <= offset <= 0.65 and (span.get("flags", 0) & 1 or re.fullmatch(r"[0-9+\-−–/]+", text)):
                 continue
-        result.append(size)
+        # R's PDF device rounds rotated matrix components to hundredths of
+        # a point. Compare their reconstructed norm at the reported precision.
+        result.append(round(size, 2) if dx and dy else size)
         prior = span
     return result
 
@@ -688,8 +720,9 @@ def main() -> int:
             if path.suffix.lower() not in TEXT_SUFFIXES:
                 continue
             text = path.read_text(encoding="utf-8", errors="replace")
-            if PLACEHOLDER.search(text):
-                add(findings, "ERROR", "unresolved_placeholder", rel)
+            placeholder = _unresolved_placeholder(text, path.suffix.lower() == ".html")
+            if placeholder:
+                add(findings, "ERROR", "unresolved_placeholder", rel, placeholder[:100])
             if any(pattern.search(text) for pattern in ABSOLUTE_PATTERNS):
                 add(findings, "ERROR", "absolute_path", rel)
             if any(pattern.search(text) for pattern in SECRET_PATTERNS):

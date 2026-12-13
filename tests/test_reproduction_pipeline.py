@@ -97,6 +97,28 @@ class ReproductionTests(unittest.TestCase):
         line["spans"] = line["spans"][1:]
         self.assertEqual(audit["_body_sizes"](line), [4.2])
 
+    def test_pdf_rotated_matrix_precision_does_not_mask_small_plain_text(self):
+        import runpy
+        sizes = runpy.run_path(str(SCRIPTS / "audit_package.py"))["_body_sizes"]
+        for direction, measured, expected in [
+            ((.6, .8), 3.99682, 4.0), ((.6, .8), 3.989, 3.99),
+            ((.6, .8), 4.496, 4.5), ((0, 1), 3.99682, 3.99682),
+            ((1, 0), 4.496, 4.496)
+        ]:
+            self.assertEqual(sizes({"dir": direction, "spans": [{"text": "T", "size": measured}]}),
+                             [expected])
+
+    def test_html_highlighter_grammar_does_not_hide_real_placeholders(self):
+        import runpy
+        find = runpy.run_path(str(SCRIPTS / "audit_package.py"))["_unresolved_placeholder"]
+        lib = '<script>hljs.registerLanguage("php", "__FILE__ __LINE__ __DATA__ __END__")</script>'
+        self.assertEqual(find(lib, True), "")
+        self.assertEqual(find(lib, False), "__FILE__")
+        self.assertEqual(find(lib + "<p>__DATA__</p>", True), "__DATA__")
+        self.assertEqual(find(lib + '<script>let t = "__FILE__"</script>', True), "__FILE__")
+        self.assertEqual(find(lib.replace("__LINE__", "__MISSING_TITLE__"), True), "__MISSING_TITLE__")
+        self.assertEqual(find('<img alt="__TITLE__">' + lib, True), "__TITLE__")
+
     def test_detached_pdf_runs_require_a_geometrically_attached_symbol(self):
         import runpy
         sizes = runpy.run_path(str(SCRIPTS / "audit_package.py"))["_block_body_sizes"]
