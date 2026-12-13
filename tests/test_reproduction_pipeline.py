@@ -1374,6 +1374,34 @@ class ReproductionTests(unittest.TestCase):
         contract.write_text("{}")
         self.assertIn("changed", agent._try_release(self.case)[1])
 
+    def test_manual_reference_outline_stays_with_designated_archive(self):
+        import zipfile
+        from tools.reference_outline import reference_outline
+        style = self.root / "style.zip"
+        with zipfile.ZipFile(style, "w") as z:
+            z.writestr("ref/report_style.css", "body {}")
+            z.writestr("ref/example_input/scores.tsv", "never_forward")
+            for lang in ("cn", "en"):
+                text = ""
+                for i in range(1, 15):
+                    inner = '<div class="section level2"><h2>private_heading</h2></div>' if i in (4, 7) else ""
+                    text += f'<div class="section level1"><h1>{i} Chapter</h1>{inner}<p>hidden_body</p></div>'
+                z.writestr(f"ref/manual_{lang}.html", text)
+        expected = reference_outline(str(style))
+        self.assertEqual(expected["chapters_with_subsections"]["cn"], [4, 7])
+        self.assertEqual(len(expected["chapter_titles"]["en"]), 14)
+        for token in ("private_heading", "hidden_body", "never_forward"):
+            self.assertNotIn(token, str(expected))
+        registry = build_default_registry(self.root)
+        registry.active_work = self.work
+        registry.reference_package = str(style)
+        result = json.loads(registry.execute("inspect_workbook", {"file_path": "style.zip"}))
+        self.assertEqual(result["manual_reference"], expected)
+        denied = json.loads(registry.execute("inspect_workbook", {"file_path": "other/style.zip"}))
+        self.assertNotIn("manual_reference", denied)
+        style.write_bytes(b"invalid")
+        self.assertEqual(reference_outline(str(style)), {})
+
     def test_release_name_uses_citation_only_for_the_same_doi(self):
         from agent.react_tool_agent import _derive_canonical_package_name
         self.package.mkdir(parents=True, exist_ok=True)

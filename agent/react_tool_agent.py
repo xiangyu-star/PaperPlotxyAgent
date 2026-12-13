@@ -49,6 +49,7 @@ from tools.notebook_report_renderer import (
 from tools.repo_checkout import checkout, checkout_info
 from tools.repo_scanner import figure_key, find_figure, scan_repository
 from tools.planner_view import preview_message
+from tools.reference_outline import reference_outline
 from tools.visual_critic import critique_figure_pair, orientation_check
 from tools.pdf_text_audit import audit_pdf_text_collisions, compare_label_layouts
 from agent.step_budget import StepBudget
@@ -360,7 +361,9 @@ def build_default_registry(
         offset = max(0, int(offset))
         text = bridge.build_stage_prompt(stage=stage, include_skill_md=True)
         end = offset + 48000
+        outline = reference_outline(registry.reference_package) if stage == "manuals" and not offset else {}
         return {
+            **({"manual_reference": outline} if outline else {}),
             "skill_name": bridge.SKILL_NAME,
             "stage": stage,
             "available_stages": bridge.info()["stages"],
@@ -940,6 +943,12 @@ def build_default_registry(
     def _inspect_workbook(file_path: str, member: str = "", sheet: str = "",
                           start_row: int = 1, start_column: int = 1) -> dict:
         from tools.workbook_preview import workbook_preview
+        if registry.reference_package:
+            style = Path(registry.reference_package).resolve()
+            if file_path == style.name or _resolve_path(file_path) == style:
+                outline = reference_outline(registry.reference_package)
+                if outline:
+                    return {"ok": True, "type": "style_reference", "manual_reference": outline}
         path = _resolve_path(file_path, job=True)
         path.relative_to(_active_case())
         if registry.active_work is not None:
