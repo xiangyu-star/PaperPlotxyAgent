@@ -46,13 +46,17 @@ def _match(parent: Image.Image, panel: Image.Image):
     return None
 
 
-def source_context(work: Path, reference: Path, dest: Path) -> dict:
+def source_context(work: Path, reference: Path, dest: Path, pdf_pages=()) -> dict:
     """Show margins outside a verified crop. Never modify either input."""
     work = work.resolve()
     with Image.open(reference) as image:
         if image.width * image.height > 12_000_000 or min(image.size) < 24:
             return {}
         panel = image.convert("RGB")
+    if pdf_pages:
+        context = _from_pdf(work, panel, dest, pdf_pages)
+        if context:
+            return context
     remaining = 70_000_000
     files = []
     for path in work.rglob("*"):
@@ -75,30 +79,81 @@ def source_context(work: Path, reference: Path, dest: Path) -> dict:
             box = _match(parent, panel)
             if not box:
                 continue
-            l, t, r, b = box
-            dx, dy = max(48, panel.width//4), max(48, panel.height//4)
-            x, y = max(0, l-dx), max(0, t-dy)
-            region = parent.crop((x, y, min(parent.width, r+dx), min(parent.height, b+dy)))
-            # Keep all source pixels intact. Indicate the crop limits on a separate margin.
-            region.thumbnail((1600, 1600))
-            sx = region.width / (min(parent.width, r+dx) - x)
-            sy = region.height / (min(parent.height, b+dy) - y)
-            canvas = Image.new("RGB", (region.width+24, region.height+24), "#eef1f6")
-            canvas.paste(region, (12, 12))
-            draw = ImageDraw.Draw(canvas)
-            for xp in (l, r):
-                xx = 12 + round((xp-x)*sx)
-                for yy in (0, canvas.height-12):
-                    draw.line((xx, yy, xx, yy+11), "#d00080", width=3)
-            for yp in (t, b):
-                yy = 12 + round((yp-y)*sy)
-                for xx in (0, canvas.width-12):
-                    draw.line((xx, yy, xx+11, yy), "#d00080", width=3)
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            canvas.save(dest)
-            return {"source": path.relative_to(work).as_posix(), "crop_xyxy": list(box),
-                    "source_size": list(parent.size), "context": str(dest),
+            return {**_margin_image(parent, box, dest), "source": path.relative_to(work).as_posix(),
                     "scale_estimates": print_scale(panel.width, parent.width)}
         except (OSError, ValueError, Image.DecompressionBombError):
+            continue
+    return {}
+
+
+def _margin_image(parent, box, dest):
+    l, t, r, b = box
+    dx, dy = max(48, (r-l)//4), max(48, (b-t)//4)
+    x, y = max(0, l-dx), max(0, t-dy)
+    region = parent.crop((x, y, min(parent.width, r+dx), min(parent.height, b+dy)))
+    # Keep all source pixels intact. Indicate the crop limits on a separate margin.
+    region.thumbnail((1600, 1600))
+    sx = region.width / (min(parent.width, r+dx) - x)
+    sy = region.height / (min(parent.height, b+dy) - y)
+    canvas = Image.new("RGB", (region.width+24, region.height+24), "#eef1f6")
+    canvas.paste(region, (12, 12))
+    draw = ImageDraw.Draw(canvas)
+    for xp in (l, r):
+        xx = 12 + round((xp-x)*sx)
+        for yy in (0, canvas.height-12):
+            draw.line((xx, yy, xx, yy+11), "#d00080", width=3)
+    for yp in (t, b):
+        yy = 12 + round((yp-y)*sy)
+        for xx in (0, canvas.width-12):
+            draw.line((xx, yy, xx+11, yy), "#d00080", width=3)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    canvas.save(dest)
+    return {"crop_xyxy": list(box), "source_size": list(parent.size), "context": str(dest)}
+
+
+def _from_pdf(work, panel, dest, pdf_pages):
+    """Verify a rendered clip against recently inspected pages of this task."""
+    import pymupdf
+    remaining = 75_000_000
+    for path, number in list(pdf_pages)[-3:][::-1]:
+        path = path.resolve()
+        if not path.is_relative_to(work) or not path.is_file():
+            continue
+        try:
+            with pymupdf.open(path) as doc:
+                if not 1 <= number <= len(doc):
+                    continue
+                page = doc[number-1]
+                for scale in (4, 3, 2, 300/72, 5, 6, 1):
+                    width, height = page.rect.width * scale, page.rect.height * scale
+                    if (width+1 < panel.width or height+1 < panel.height
+                            or width*height > min(remaining, 22_000_000)):
+                        continue
+                    remaining -= width * height
+                    pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
+                    parent = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+                    del pix
+                    box = _match(parent, panel)
+                    if not box:
+                        del parent
+                        continue
+                    rect = pymupdf.Rect([v/scale for v in box])
+                    clipped = []
+                    for item in page.get_text("words"):
+                        word = pymupdf.Rect(item[:4]) * page.rotation_matrix
+                        exposed = (word & rect).get_area() / max(word.get_area(), 1e-8)
+                        clip = word & rect
+                        fraction = (clip.width / max(word.width, 1e-8) if word.width >= word.height
+                                    else clip.height / max(word.height, 1e-8))
+                        if .15 < exposed < .85 and .15 < fraction < .85 and len(item[4]) >= 3:
+                            clipped.append({"word": item[4][:64], "bbox_pt": [round(x, 2) for x in word]})
+                    mm = 25.4 / 72
+                    return {**_margin_image(parent, box, dest),
+                            "source": path.relative_to(work).as_posix(), "page": number,
+                            "crop_pt": [round(x, 2) for x in rect],
+                            "scale_estimates": {"placed_width_mm": round(rect.width*mm, 2),
+                                                "placed_height_mm": round(rect.height*mm, 2)},
+                            "boundary_words": clipped[:12]}
+        except (OSError, RuntimeError, ValueError):
             continue
     return {}

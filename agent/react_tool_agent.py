@@ -684,6 +684,8 @@ def build_default_registry(
         with pymupdf.open(path) as document:
             return tuple(page.get_text("text") or "" for page in document)
 
+    inspected_pdf_pages = []
+
     def _read_local_pdf(
         file_path: str,
         start_page: int = 1,
@@ -708,6 +710,12 @@ def build_default_registry(
                 if not 1 <= layout_page <= len(doc) or layout_offset < 0:
                     return {"error": "Invalid PDF page or offset."}
                 page = doc[layout_page - 1]
+                if registry.active_work and p.is_relative_to(registry.active_work.resolve()):
+                    pair = (p, layout_page)
+                    if pair in inspected_pdf_pages:
+                        inspected_pdf_pages.remove(pair)
+                    inspected_pdf_pages.append(pair)
+                    del inspected_pdf_pages[:-3]
                 labels = []
                 # Text-only flags keep embedded images out of the model context.
                 blocks = page.get_text("dict", flags=pymupdf.TEXTFLAGS_TEXT)["blocks"]
@@ -1354,7 +1362,8 @@ def build_default_registry(
         assets = (gen_p, gen_p.with_suffix(".pdf"), ref_p)
         key = None
         if registry.active_work is not None and all(path.is_file() for path in assets):
-            key = (registry.active_work.resolve(), out_p,
+            page_versions = tuple((p, page, p.stat().st_mtime_ns) for p, page in inspected_pdf_pages if p.is_file())
+            key = (registry.active_work.resolve(), out_p, page_versions,
                    tuple((path, hashlib.sha256(path.read_bytes()).digest()) for path in assets))
             if latest_visual.get("key") == key:
                 receipt = latest_visual["receipt"]
@@ -1370,6 +1379,7 @@ def build_default_registry(
             output_dir=out_p,
             round_index=round_index,
             source_dir=registry.active_work,
+            pdf_pages=tuple(inspected_pdf_pages),
             figure_context=figure_context,
         )
 
@@ -2534,7 +2544,7 @@ class ReActToolAgent:
                     + "；统一内部文件名：`figure_ref/original_figure.png`、`example_output/preview.<role>.<ext>`；\n"
                     "2) **忠实沿用作者官方脚本的核心绘图原语、轨道层次、扇区/面板顺序与统计逻辑**，在此基础上设计并真实接入 **80–100 个有意义的 PlotXY 参数**，将实际参数逐项写到 backend_contract.json 的 parameters 数组（name、group、default、type、meaning、meaning_cn），移除模板占位参数（分 >=5 组），默认不画论文子图角标（`panel_tag=''`），普通轴线和边框默认 0.5–0.75 pt，按原图独立校准强调分隔线的可见粗细，核对相邻图层是否遮住边界的一半；\n"
                     "3) 确保 plot 的 --config 支持外部空 JSON 对象 {} 使用默认值，两个入口均能在空 example_output 中独立复现。将测试覆盖值写入工作目录 _work/overrides.json，跑通默认入口与 `--config ../_work/overrides.json` 回放，并在 `_work/` 做代表性参数改动实测，最后恢复默认出图并核对关键数据表；\n"
-                    "4) 先在完整原图上核对目标边界，保留旋转轴标题、图例、单位和全部子图。需要去掉角标时只排除角标，不能连同整列或整行裁掉。在工作目录保留完整原图，记录裁切坐标。**强制执行多模态视觉自检闭环**：调用 `visual_critique_figures(generated_image='jobs/" + slug + "/package/example_output/preview.png', reference_image='jobs/" + slug + "/package/figure_ref/original_figure.png', output_dir='jobs/" + slug + "/_work/visual_audit', round_index=1, ...)`；"
+                    "4) 先在完整原图上核对目标边界，保留旋转轴标题、图例、单位和全部子图。需要去掉角标时只排除角标，不能连同整列或整行裁掉。在工作目录保留完整原图，记录裁切坐标。使用 PDF 时先用 read_local_pdf 的 layout_page 查看目标页，优先按 4 倍分辨率原样渲染裁区并核对边界文字。**强制执行多模态视觉自检闭环**：调用 `visual_critique_figures(generated_image='jobs/" + slug + "/package/example_output/preview.png', reference_image='jobs/" + slug + "/package/figure_ref/original_figure.png', output_dir='jobs/" + slug + "/_work/visual_audit', round_index=1, ...)`；"
                     "仔细阅读自动裁切的 `H1`–`H4` 差异热点与 `blocking_defects`，逐条修改 `plot.R`/`plot.py` 重画，再次调用 `visual_critique_figures(..., round_index=2)`（若仍为 `NEEDS_REFINEMENT` 继续 `round_index=3`），直至 `verdict=='PASS'` 或所有可修视觉缺陷全部清零！切勿编造数据迎合视觉。当前阶段只处理数据、绘图、参数和回放。双语手册与完整交付审计由后续阶段执行。验证后列出产物、视觉结论及数据边界并结束本阶段。"
                 ),
             ),

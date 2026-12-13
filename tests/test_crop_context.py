@@ -31,6 +31,36 @@ class CropChecks(unittest.TestCase):
         self.assertEqual(print_scale(240, 1200), {"width_fraction": 0.2,
                          "if_full_width_89_mm": 17.8, "if_full_width_183_mm": 36.6})
 
+    def test_pdf_clip_matches_requested_page_and_reports_boundary_words(self):
+        import pymupdf
+        source = self.work / "paper.pdf"
+        with pymupdf.open() as doc:
+            doc.new_page(width=160, height=120)
+            page = doc.new_page(width=160, height=120)
+            page.insert_text((10, 30), "Expression", fontsize=12)
+            page.draw_rect((40, 50, 100, 80), fill=(0.2, 0.4, 0.7))
+            doc.save(source)
+        with pymupdf.open(source) as doc:
+            doc[1].get_pixmap(matrix=pymupdf.Matrix(4, 4),
+                              clip=pymupdf.Rect(30, 10, 110, 100)).save(self.reference)
+        dest = self.root / "check.png"
+        outside = self.root / "other.pdf"
+        outside.write_bytes(source.read_bytes())
+        self.assertFalse(source_context(self.work, self.reference, dest, [(source, 1), (outside, 2)]))
+        result = source_context(self.work, self.reference, dest, [(source, 2)])
+        self.assertEqual(result["crop_pt"], [30, 10, 110, 100])
+        self.assertEqual(result["page"], 2)
+        self.assertEqual([row["word"] for row in result["boundary_words"]], ["Expression"])
+        self.assertAlmostEqual(result["scale_estimates"]["placed_width_mm"], 28.22)
+        mock = Mock()
+        mock.analyze_images_prompt.return_value = json.dumps({
+            "verdict": "PASS", "overall_score": 97, "reference_extent": "complete"})
+        review = critique_figure_pair(provider=mock, generated_image=self.reference,
+            reference_image=self.reference, output_dir=self.work / "visual_audit",
+            source_dir=self.work, pdf_pages=[(source, 2)])
+        self.assertEqual(review["reference_extent"], "incomplete")
+        self.assertEqual(review["convergence_status"], "REFINING")
+
     def test_verified_crop_and_ambiguous_matches(self):
         path = self.root / "context.png"
         result = source_context(self.work, self.reference, path)

@@ -412,6 +412,7 @@ def critique_figure_pair(
     round_index: int = 1,
     figure_context: str = "",
     source_dir: Path | None = None,
+    pdf_pages: tuple = (),
 ) -> dict[str, Any]:
     """Run deterministic diff cropping + multimodal LLM visual QA critique and persist report."""
     out_dir = Path(output_dir).resolve()
@@ -488,7 +489,7 @@ def critique_figure_pair(
     context = {}
     if source_dir:
         try:
-            context = source_context(source_dir, Path(reference_image), round_dir / "source_context.png")
+            context = source_context(source_dir, Path(reference_image), round_dir / "source_context.png", pdf_pages)
         except (OSError, ValueError, Image.DecompressionBombError):
             context = {}
     if context:
@@ -503,7 +504,9 @@ def critique_figure_pair(
             "the source, updating the drawing and repeating review. For ambiguous boundaries return "
             "uncertain. If complete return complete. "
             f"Conditional print widths for this crop: {context['scale_estimates']}. "
-            "These apply only if the source is the entire figure at the stated width. "
+            f"PDF words crossing the crop edge (inspect for partial text): {context.get('boundary_words', [])}. "
+            "Placed dimensions from a matched PDF are measured directly. Conditional raster estimates "
+            "apply only if the source is the entire figure at the stated width. "
             "Use actual PDF placement where known. If fonts look small despite reaching the "
             "point-size target, examine physical canvas width before changing point size. "
             "Evaluate equal-size letter height relative to the plot body."
@@ -524,6 +527,9 @@ def critique_figure_pair(
     # 1. NEVER PASS if PDF text-collision audit found overlapping or clipped labels!
     blocking = list(critique.get("blocking_defects") or [])
     extent = critique.get("reference_extent") if context else "unavailable"
+    if context.get("boundary_words"):
+        # A high global score must not conceal partial words in a pixel-verified crop.
+        extent = "incomplete"
     if context and extent != "complete":
         if extent != "incomplete":
             extent = "uncertain"
