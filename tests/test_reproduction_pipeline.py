@@ -1728,10 +1728,12 @@ class ReproductionTests(unittest.TestCase):
             self.assertFalse(names() & {"build_release_zip", "audit_backend_package", "render_bilingual_reports"})
             self.assertIn("visual_critique_figures", names())
             self.assertEqual("compare_label_layouts" in names(), stage == "stage2_reconstruction")
+            self.assertEqual("probe_plot_parameters" in names(), stage == "stage2_reconstruction")
+        plot_only = {"compare_label_layouts", "probe_plot_parameters"}
         agent._budget.start_stage("stage3_manuals")
-        self.assertEqual(names(), original - {"build_release_zip", "compare_label_layouts"})
+        self.assertEqual(names(), original - {"build_release_zip"} - plot_only)
         agent._budget.start_stage("stage4_audit_release")
-        self.assertEqual(names(), original - {"compare_label_layouts"})
+        self.assertEqual(names(), original - plot_only)
 
     def test_manual_handoff_only_after_current_package_render(self):
         from agent.step_budget import StepBudget
