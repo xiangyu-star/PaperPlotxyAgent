@@ -203,6 +203,41 @@ class ReproductionTests(unittest.TestCase):
             self.assertTrue(result["truncated"])
             self.assertEqual(len(result["content"]), 500)
 
+    def test_publisher_workbook_suffix_does_not_determine_format(self):
+        from openpyxl import Workbook
+        from tools.workbook_preview import workbook_preview, _large_workbook_index
+        x = Workbook()
+        x.active.append(["sample", "value"])
+        x.active.append(["second", 42])
+        path = self.work / "data.xls"
+        x.save(path)
+        result = workbook_preview(path)
+        self.assertEqual(result["format"], "xlsx")
+        self.assertEqual(result["previews"][0]["sample"][1][:2], ["second", "42"])
+        with zipfile.ZipFile(path) as parts:
+            info = _large_workbook_index(parts, "", "")
+            self.assertTrue(info["index_only"])
+            self.assertEqual(info["names"], ["Sheet"])
+            self.assertEqual(info["previews"], [])
+        archive = self.work / "data.zip"
+        with zipfile.ZipFile(archive, "w") as bundle:
+            bundle.write(path, "supplement/data.xls")
+        self.assertEqual(workbook_preview(archive, "supplement/data.xls")["format"], "xlsx")
+        # Embedded themes can make a BIFF container look like a ZIP.
+        path.write_bytes(bytes.fromhex("d0cf11e0a1b11ae1") + path.read_bytes())
+        legacy = Mock()
+        book = legacy.open_workbook.return_value
+        book.sheet_names.return_value = ["Data"]
+        ws = book.sheet_by_name.return_value
+        ws.nrows, ws.ncols = 2, 4
+        ws.row_values.return_value = ["", 42]
+        with patch.dict(sys.modules, {"xlrd": legacy}):
+            result = workbook_preview(path, sheet="Data", start_row=2, start_column=3)
+        self.assertEqual(result["format"], "xls")
+        self.assertEqual(result["previews"][0]["sample"], [[None, "42"]])
+        ws.row_values.assert_called_once_with(1, 2, 14)
+        book.release_resources.assert_called_once()
+
     def test_workbook_preview_reads_selected_cells_inside_job_zip_only(self):
         from openpyxl import Workbook
         registry = build_default_registry(self.root)

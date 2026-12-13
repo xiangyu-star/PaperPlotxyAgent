@@ -1536,12 +1536,12 @@ def build_default_registry(
 
     registry.register(
         name="inspect_workbook",
-        description="Inspect a downloaded XLSX or an exact XLSX member inside a ZIP without unpacking it. "
+        description="Inspect an XLS/XLSX workbook or ZIP member without unpacking it. Detects the format from content. "
                     "Returns worksheet names, reported dimensions and bounded cell samples. Use to locate source sheets.",
         parameters={
             "type": "object", "properties": {
                 "file_path": {"type": "string", "description": "Local workbook or archive in the current job work directory."},
-                "member": {"type": "string", "description": "Exact ZIP member path, omit for standalone XLSX."},
+                "member": {"type": "string", "description": "Exact ZIP member path, omit for standalone XLS/XLSX."},
                 "sheet": {"type": "string", "description": "Exact sheet name, omit for overview."},
                 "start_row": {"type": "integer", "minimum": 1},
                 "start_column": {"type": "integer", "minimum": 1},
