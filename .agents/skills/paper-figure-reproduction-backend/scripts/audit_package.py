@@ -239,11 +239,47 @@ def _body_sizes(line: dict) -> list[float]:
             x, y = span["origin"]
             px, py = prior["origin"]
             offset = abs((y - py) * dx - (x - px) * dy) / prior["size"]
-            if 0.1 <= offset <= 0.65 and (span.get("flags", 0) & 1 or re.fullmatch(r"[0-9+\-−/]+", text)):
+            if 0.1 <= offset <= 0.65 and (span.get("flags", 0) & 1 or re.fullmatch(r"[0-9+\-−–/]+", text)):
                 continue
         result.append(size)
         prior = span
     return result
+
+
+def _attached_symbol(line: dict, lines: list[dict]) -> bool:
+    """A PDF writer may emit a modifier before its base in a separate text run."""
+    spans = line.get("spans", [])
+    if len(spans) != 1:
+        return False
+    mark = spans[0]
+    text = mark["text"].strip()
+    # Do not infer attachment for a detached number, word or significance mark.
+    if len(text) > 6 or not re.fullmatch(r"[+−–-]+(?:/[+−–-]+)?|[+−–-][0-9]{1,3}", text):
+        return False
+    dx, dy = line["dir"]
+    x, y = mark["origin"]
+    for other in lines:
+        if other is line or other["dir"] != line["dir"] or not other["spans"]:
+            continue
+        base = other["spans"][-1]
+        size = base["size"]
+        if size <= 0 or not 0.55 <= mark["size"] / size <= 0.85:
+            continue
+        if not any(c.isalpha() for c in base["text"]):
+            continue
+        px, py = base["origin"]
+        rise = abs((y - py) * dx - (x - px) * dy)
+        x0, y0, x1, y1 = base["bbox"]
+        end = max(x0 * dx, x1 * dx) + max(y0 * dy, y1 * dy)
+        gap = x * dx + y * dy - end
+        if 0.2 * size <= rise <= 0.65 * size and abs(gap) <= 0.12 * size:
+            return True
+    return False
+
+
+def _block_body_sizes(block: dict) -> list[float]:
+    lines = block.get("lines", [])
+    return [size for line in lines if not _attached_symbol(line, lines) for size in _body_sizes(line)]
 
 
 def _output_names(required: list) -> set[str]:
@@ -300,8 +336,7 @@ def _audit_preview_pdf(pdf_path: Path, findings: list[dict]) -> None:
                     "PDF contains no live editable text spans (text may have been outlined or rasterized)",
                 )
             else:
-                sizes = [size for block in text_dict.get("blocks", []) for line in block.get("lines", [])
-                         for size in _body_sizes(line)]
+                sizes = [size for block in text_dict.get("blocks", []) for size in _block_body_sizes(block)]
                 # Ultra-dense peripheral figures (>100 labels, e.g., Circos) should still match the
                 # published reference's readable typography (~4.0-5.2 pt at 183 mm width); normal figures floor at 4.5 pt.
                 font_floor = 4.0 if len(spans) > 100 else 4.5

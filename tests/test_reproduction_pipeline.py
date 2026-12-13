@@ -97,6 +97,26 @@ class ReproductionTests(unittest.TestCase):
         line["spans"] = line["spans"][1:]
         self.assertEqual(audit["_body_sizes"](line), [4.2])
 
+    def test_detached_pdf_runs_require_a_geometrically_attached_symbol(self):
+        import runpy
+        sizes = runpy.run_path(str(SCRIPTS / "audit_package.py"))["_block_body_sizes"]
+        base = {"dir": (1, 0), "spans": [{"text": "X", "size": 6, "origin": (4, 12),
+                                         "bbox": (4, 7, 8, 13)}]}
+        glyph = {"text": "–/–", "size": 4, "origin": (7.8, 9)}
+        mark = {"dir": (1, 0), "spans": [glyph]}
+        self.assertEqual(sizes({"lines": [mark, base]}), [6])
+        self.assertEqual(sizes({"lines": [base, mark]}), [6])
+        self.assertEqual(sizes({"lines": [mark]}), [4])
+        for changed in ({"text": "2"}, {"text": "note"}, {"text": "**"},
+                        {"origin": (10, 9)}, {"origin": (8, 12)}, {"origin": (8, 5)}):
+            other = dict(mark, spans=[dict(glyph, **changed)])
+            self.assertEqual(sizes({"lines": [base, other]}), [6, 4])
+        base["dir"] = mark["dir"] = (0, -1)
+        glyph.update(text="−1", origin=(1, 7))
+        self.assertEqual(sizes({"lines": [mark, base]}), [6])
+        base["spans"][0]["text"] = "10"
+        self.assertEqual(sizes({"lines": [mark, base]}), [4, 6])
+
     def test_skill_reference_manifest_and_pagination(self):
         from skills_runtime.backend_skill_bridge import BackendSkillBridge
         bridge = BackendSkillBridge(ROOT)
