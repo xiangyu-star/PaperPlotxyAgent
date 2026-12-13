@@ -569,6 +569,65 @@ class ReproductionTests(unittest.TestCase):
             self.assertIn("toggle", release["audit_stderr"])
             self.assertFalse((self.case / "release").exists())
 
+    def test_manual_handoff_only_after_current_package_render(self):
+        from agent.step_budget import StepBudget
+        for current, passed, expected in [(True, True, 1), (False, True, 2), (True, False, 2)]:
+            provider = Mock()
+            registry = build_default_registry(self.root)
+            registry.execute = Mock(return_value=json.dumps({
+                "ok": True, "package_dir": str(self.package if current else self.root)}))
+            provider.chat_with_tools.side_effect = [
+                {"role": "assistant", "content": None, "tool_calls": [{"type": "function", "id": "render",
+                 "function": {"name": "render_bilingual_reports", "arguments": "{}"}}]},
+                {"role": "assistant", "content": "done"}]
+            agent = ReActToolAgent(project_root=self.root, provider=provider, registry=registry)
+            agent._case = self.case
+            agent._budget = StepBudget()
+            agent._budget.start_stage("stage3_manuals")
+            with patch("agent.react_tool_agent.stage_issue", return_value="" if passed else "stale"):
+                self.assertEqual(agent.chat_turn("test", verbose=False)["steps_used"], expected)
+
+    def test_clean_handoff_needs_no_planner_call(self):
+        self.package.mkdir()
+        contract = self.package / "backend_contract.json"
+        contract.write_text(json.dumps({"parameters": [{}] * 90,
+            "package_identity": {"status": "APPROXIMATE_PUBLIC_RECONSTRUCTION"}}))
+        review = self.work / "visual_audit/round_1/critique_round_1.json"
+        review.parent.mkdir(parents=True)
+        review.write_text('{"round_index":1,"overall_score":92}')
+        path = self.case / "release/test.zip"
+        path.parent.mkdir()
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.write(contract, "test/backend_contract.json")
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        path.with_suffix(".zip.sha256").write_text(f"{digest}  test.zip\n")
+        registry = Mock()
+        registry.execute.return_value = json.dumps(dict(ok=True, audit_passed=True, replay_passed=True,
+                                                       zip_path=str(path), sha256=digest))
+        agent = ReActToolAgent(project_root=self.root, provider=Mock(), registry=registry)
+        with patch("agent.react_tool_agent.stage_issue", wraps=stage_issue) as gate:
+            gate.side_effect = lambda stage, *args: stage_issue(stage, *args) if stage.startswith("stage4") else ""
+            agent.chat_turn = Mock(return_value={"status":"completed","steps_used":1,"final_answer":"done"})
+            result = agent.run_staged_reproduction("title", "Figure 3", "test", verbose=False)
+        self.assertEqual(result["overall_status"], "COMPLETED")
+        self.assertEqual(agent.chat_turn.call_count, 3)
+        final = result["stages"]["stage4_audit_release"]
+        self.assertEqual(final["steps_used"], 0)
+        self.assertIn("APPROXIMATE_PUBLIC_RECONSTRUCTION", final["answer_excerpt"])
+        contract.write_text("{}")
+        self.assertIn("changed", agent._try_release(self.case)[1])
+
+    def test_release_failure_routes_specific_feedback_to_repair(self):
+        registry = Mock()
+        registry.execute.return_value = '{"ok":false,"error":"browser overflow"}'
+        agent = ReActToolAgent(project_root=self.root, provider=Mock(), registry=registry)
+        agent.chat_turn = Mock(side_effect=[{"status":"completed","steps_used":1,"final_answer":"ok"}] * 3 +
+                               [{"status":"completed","steps_used":1,"final_answer":"STATUS: BLOCKED"}])
+        with patch("agent.react_tool_agent.stage_issue", return_value=""):
+            result = agent.run_staged_reproduction("title", "Figure 3", "test", verbose=False)
+        self.assertIn("browser overflow", agent.chat_turn.call_args.args[0])
+        self.assertEqual(result["overall_status"], "BLOCKED")
+
     def test_release_requires_current_receipt(self):
         stage = "stage4_audit_release"
         self.assertTrue(stage_issue(stage, self.case, {}))

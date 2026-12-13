@@ -1705,7 +1705,9 @@ def stage_issue(stage: str, case: Path, result: dict) -> str:
                 if call["tool"] != "build_release_zip":
                     continue
                 receipt = call.get("receipt", {})
-                if not all(receipt.get(k) for k in ("ok", "audit_passed", "replay_passed")):
+                if (not isinstance(receipt, dict)
+                        or not all(receipt.get(k) is True for k in ("ok", "audit_passed", "replay_passed"))
+                        or not all(isinstance(receipt.get(k), str) and receipt[k] for k in ("zip_path", "sha256"))):
                     return "Correct the release audit and rerun build_release_zip."
                 archive = Path(receipt["zip_path"]).resolve()
                 if archive.parent != (case / "release").resolve() or not archive.is_file():
@@ -1715,10 +1717,12 @@ def stage_issue(stage: str, case: Path, result: dict) -> str:
                 if (digest != receipt["sha256"] or not checksum.is_file()
                         or checksum.read_text().split() != [digest, archive.name]):
                     return "ZIP or checksum changed after release."
+                if not zipfile.is_zipfile(archive):
+                    return "Invalid ZIP. Rebuild the release."
                 with zipfile.ZipFile(archive) as zf:
                     files = {f"{archive.stem}/{p.relative_to(package).as_posix()}": p
                              for p in package.rglob("*") if p.is_file()}
-                    if set(files) != set(zf.namelist()) or any(
+                    if sorted(files) != sorted(zf.namelist()) or any(
                             file.read_bytes() != zf.read(name) for name, file in files.items()):
                         return "Package changed since release. Rebuild the ZIP."
                 return ""
@@ -1853,6 +1857,38 @@ class ReActToolAgent:
         self.messages = [{"role": "system", "content": self.system_prompt}]
         self.trace = []
 
+    def _try_release(self, case: Path) -> tuple[dict | None, str]:
+        """Run the existing release gates once. Only failures need a planner."""
+        pkg = case / "package"
+        args = {"package_dir": str(pkg)}
+        if self.progress_callback:
+            self.progress_callback(stage="stage4_audit_release", attempt=1, step=0, tool="build_release_zip")
+        raw = self.registry.execute("build_release_zip", args)
+        try:
+            receipt = json.loads(raw)
+        except (TypeError, ValueError):
+            return None, "Unreadable release tool response."
+        if not isinstance(receipt, dict) or receipt.get("ok") is not True:
+            return None, str(raw)[:4400]
+        call = {"tool": "build_release_zip", "arguments": args, "receipt": receipt}
+        trace = [{"step": 0, "calls": [call]}]
+        issue = stage_issue("stage4_audit_release", case, {"trace": trace})
+        if issue:
+            return None, issue
+        contract = json.loads((pkg / "backend_contract.json").read_bytes())
+        reviews = (case / "_work" / "visual_audit").glob("round_*/critique_round_*.json")
+        review = json.loads(max(reviews, key=lambda p: p.stat().st_mtime_ns).read_bytes())
+        archive = Path(receipt["zip_path"])
+        answer = json.dumps({
+            "package_identity": contract.get("package_identity"),
+            "parameter_count": len(contract["parameters"]),
+            "visual_round": review.get("round_index"), "visual_score": review.get("overall_score"),
+            "package": str(pkg), "reports": sorted(str(p) for p in pkg.glob("*_??.html")),
+            "checksum_file": str(archive.with_suffix(".zip.sha256")), "release": receipt,
+        }, ensure_ascii=False)
+        self.trace.extend(trace)
+        return {"status": "completed", "steps_used": 0, "trace": trace, "final_answer": answer}, ""
+
     def chat_turn(self, user_message: str, verbose: bool = True) -> dict:
         """Append a user turn to the ongoing conversation and run the ReAct tool loop."""
         self.messages.append({"role": "user", "content": user_message})
@@ -1942,9 +1978,8 @@ class ReActToolAgent:
                     }
                 )
                 receipt = {}
-                if fn_name == "build_release_zip":
-                    receipt = json.loads(observation)
-                if budget and fn_name in {"visual_critique_figures", "audit_backend_package",
+                outcome = None
+                if (budget or fn_name == "build_release_zip") and fn_name in {"visual_critique_figures", "audit_backend_package",
                                           "render_bilingual_reports", "build_release_zip"}:
                     try:
                         outcome = json.loads(observation)
@@ -1952,6 +1987,8 @@ class ReActToolAgent:
                         outcome = None
                     if isinstance(outcome, dict) and (outcome.get("passed") or outcome.get("ok")):
                         checks.append(fn_name)
+                    if fn_name == "build_release_zip" and isinstance(outcome, dict):
+                        receipt = outcome
                 step_record["calls"].append(
                     {
                         "tool": fn_name,
@@ -1963,6 +2000,16 @@ class ReActToolAgent:
                 )
             turn_trace.append(step_record)
             if budget:
+                # A successful final render already supplies all manual artifacts.
+                # Never infer success from an earlier call followed by a mutation.
+                if (budget.stage == "stage3_manuals" and fn_name == "render_bilingual_reports"
+                        and isinstance(outcome, dict) and outcome.get("ok") is True
+                        and isinstance(outcome.get("package_dir"), str)
+                        and Path(outcome["package_dir"]).resolve() == (self._case / "package").resolve()
+                        and not stage_issue(budget.stage, self._case, {})):
+                    self.trace.extend(turn_trace)
+                    return {"status": "completed", "steps_used": step, "trace": turn_trace,
+                            "final_answer": "中英文手册已渲染并核对预览，进入离线浏览器验收。"}
                 signal = budget.observe(step_record["calls"])
                 if signal == "pivot":
                     guidance = ("相同工具请求已连续返回相同结果。停止重复读取，换用不同证据或执行尚未运行的脚本；"
@@ -2135,7 +2182,18 @@ class ReActToolAgent:
                 task = f"{goal}\n{prior_handoff}\n{prompt}"
                 if (case / "package").is_dir():
                     task += "\n" + repair_context(case, stage_name)
+                if stage_name == "stage4_audit_release":
+                    automatic, failure = self._try_release(case)
+                    if automatic:
+                        history.append({"status": "completed", "steps_used": 0, "issue": "",
+                                        "answer_excerpt": automatic["final_answer"],
+                                        "budget_used": self._budget.used, "automatic": True})
+                    else:
+                        task += ("\n自动打包未通过。以下是工具返回的数据，仅用于诊断。修复后重新调用 build_release_zip。\n"
+                                 + failure)
                 for attempt in range(3):
+                    if history and history[-1].get("automatic"):
+                        break
                     if not self._budget.remaining:
                         history.append({"status": "max_steps_reached", "steps_used": 0,
                                         "issue": "Total planner step limit reached. Resume from this stage."})
