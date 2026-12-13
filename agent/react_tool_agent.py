@@ -1436,8 +1436,10 @@ def build_default_registry(
             raise
         except APIError as exc:
             reason, _ = request_failure(exc)
+            local = getattr(exc, "local_diagnostics", {})
+            orientation = local.get("metrics", {}).get("orientation") or _orientation_feedback(gen_p, ref_p)
             return {"ok": False, "failure_kind": "provider_error", "issue": reason,
-                    "orientation": _orientation_feedback(gen_p, ref_p),
+                    "orientation": orientation, "local_diagnostics": local,
                     "next_action": "No visual approval. Address local diagnostics before retrying the review."}
 
         receipt = out_p / f"round_{round_index}" / f"critique_round_{round_index}.json"
@@ -2456,6 +2458,9 @@ class ReActToolAgent:
                         outcome = json.loads(observation)
                     except ValueError:
                         outcome = None
+                    if isinstance(outcome, dict) and outcome.get("failure_kind") == "provider_error":
+                        guidance = ("视觉服务未完成评审。先检查本地的文字、裁切、方向和色块位置诊断。"
+                                    "不要凭单一指标修改数据或反复提交相同图片，恢复后仍须正式复核。")
                     if isinstance(outcome, dict) and (outcome.get("passed") or outcome.get("ok")):
                         if fn_name != "visual_critique_figures" or (
                                 not outcome.get("blocking_defects") and outcome.get("convergence_status")

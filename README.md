@@ -39,6 +39,8 @@
 
 绘图阶段会把当次预览和参考图拼成一张临时对照图，随下一次规划请求发送。每组图像只发送一次，每个任务最多六组。图片不写入对话历史或交付包。接口拒绝图片或限流时，规划请求回退到文字，限流仍按原规则等待。可在用量统计中查看成功请求数 `planner_previews` 和回退次数 `preview_fallbacks`。自检不计入正式视觉评分，也不能替代验收。
 
+正式评审需七项评分齐全、各项达标、总分至少 85 且没有阻断项。视觉服务不可用时，保留方向、色块位置、裁图边界与文字碰撞等本地诊断，等待正式复核。盲测汇总可展开逐轮对照，查看重复出现或新发现的问题。数据差异单独列出。
+
 ### 报告验收
 
 R 和 Python 共用 [GSEA 的 14 章目录](.agents/skills/paper-figure-reproduction-backend/references/gsea-report-alignment.md) 和[成品目录规范](.agents/skills/paper-figure-reproduction-backend/references/compact-package-and-manuals.md)。页首只放图名和日期。第 6 章从契约读取分组、默认值及中英文说明。第 8 章先放复现图，再放论文原图，两张图单列、无框。第 13、14 章分别用表格说明调用约定和实际检查结果。

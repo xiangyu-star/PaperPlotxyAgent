@@ -99,6 +99,53 @@ def reviews(work):
     return sorted(paths, key=lambda path: path.stat().st_mtime_ns)
 
 
+DIMENSIONS = {
+    "global_orientation_and_geometry": "方向与几何",
+    "tracks_and_layers_hierarchy": "图层",
+    "color_palette_and_opacity": "配色与透明度",
+    "labels_and_typography": "文字",
+    "annotations_and_significance": "标注",
+    "axes_ticks_and_line_weights": "坐标轴与线宽",
+    "cleanliness_and_no_corner_tag": "版面",
+    "reference_extent": "原图范围",
+    "review": "评审完整性",
+}
+
+
+def review_history(root, work):
+    """Keep failed calls distinct from scored reviews. Categories are not proof of repair."""
+    paths = reviews(work) + list(work.glob("visual_audit/round_*/local_diagnostics.json"))
+    previous = None
+    rows = []
+    for path in sorted(paths, key=lambda p: p.stat().st_mtime_ns):
+        data = read(path)
+        label = escape(path.parent.name)
+        pair = path.parent / "equal_size_side_by_side.png"
+        if pair.is_file() and pair.resolve().is_relative_to(root.resolve()):
+            label = f'<a href="{escape(pair.relative_to(root).as_posix(), quote=True)}">{label}</a>'
+        if path.name == "local_diagnostics.json":
+            note = "仅本地检测，未评分"
+        elif not data.get("ok"):
+            note = "评审无效"
+        else:
+            current = {DIMENSIONS.get(str(d.get("category")), "其他")
+                       for d in (data.get("blocking_defects") or []) if isinstance(d, dict)}
+            note = "本轮报告 " + ("、".join(sorted(current)) or "无阻断项")
+            if previous is not None:
+                for title, names in [("再次出现", current & previous), ("新增", current - previous),
+                                     ("本轮未报", previous - current)]:
+                    if names:
+                        note += f" / {title} " + "、".join(sorted(names))
+            previous = current
+        audit = data.get("text_collision_audit") or {}
+        if audit.get("available"):
+            note += " / 重叠 {}，裁切 {}".format(audit.get("collision_count"), audit.get("clipped_count"))
+        rows.append(f"<li>{label} {escape(note)}</li>")
+    if not rows:
+        return ""
+    return f"<details><summary>逐轮对照</summary><ol>{''.join(rows)}</ol></details>"
+
+
 def summarize(case):
     job = case / "jobs/trial"
     work = job / "_work"
@@ -159,14 +206,17 @@ def summarize(case):
     counts = "，".join(f"{k} × {v}" for k, v in events.most_common())
     if usage.get("cooldown_seconds"):
         counts += f"（等待 {usage['cooldown_seconds']} 秒）"
+    previews = "—"
+    if "planner_previews" in usage or "preview_fallbacks" in usage:
+        previews = f"{usage.get('planner_previews', 0)} / {usage.get('preview_fallbacks', 0)}"
     return [case.name, inputs.get("commit", "")[:7], status or "等待记录", evidence, review_label,
             f"{elapsed:.1f}", f"{budget.get('used', 0)}/{budget.get('limit', '—')}",
             attempts, visual, host_visual, typography, " → ".join(map(str, scores)) or "—", f"{usage.get('total', 0):,}",
-            f"{cached:.0%}" if usage.get("input") else "—", counts or "—"]
+            f"{cached:.0%}" if usage.get("input") else "—", previews, counts or "—"]
 
 
 def render(root):
-    headers = ("任务", "版本", "阶段", "智能体来源声明", "独立数据复核", "分钟", "步数", "阶段重试", "自动评审", "独立看图", "重叠 / 裁切", "视觉评分", "总 tokens", "输入缓存", "日志中观察到的异常")
+    headers = ("任务", "版本", "阶段", "智能体来源声明", "独立数据复核", "分钟", "步数", "阶段重试", "自动评审", "独立看图", "重叠 / 裁切", "视觉评分", "总 tokens", "输入缓存", "绘图看图请求成功 / 回退", "日志中观察到的异常")
     cases = sorted(p for p in root.iterdir() if re.fullmatch("case[0-9]+", p.name) and p.is_dir())
     rows = []
     for case in cases:
@@ -181,6 +231,7 @@ def render(root):
             pair = paths[-1].parent / "equal_size_side_by_side.png"
             if pair.is_file():
                 cells[8] = f'<a href="{escape(pair.relative_to(root).as_posix(), quote=True)}">{cells[8]}</a>'
+        cells[11] += review_history(root, case / "jobs/trial/_work")
         rows.append("<tr>" + "".join(f"<td>{x}</td>" for x in cells) + "</tr>")
     return f"""<!doctype html><html lang="zh-CN"><meta charset="utf-8">
 <meta http-equiv="refresh" content="30"><title>盲测运行汇总</title>
@@ -190,7 +241,7 @@ table{{border-collapse:collapse;width:100%}}td:last-child{{max-width:24em}}</sty
 <h1>盲测运行汇总</h1><p>最近统计 {datetime.datetime.now():%Y-%m-%d %H:%M:%S}</p>
 <table><tr>{''.join('<th>'+v+'</th>' for v in headers)}</tr>{''.join(rows)}</table>
 <p>只统计已启动任务。耗时截至最近一次程序进度上报，重试按已写入阶段记录的次数计算。
-点击自动评审查看最近一次同尺寸对照。重叠与裁切取自该轮 PDF 检测。自动通过需核对当前文件指纹。独立看图单列，若发现缺陷，不能仅凭自动评分认定视觉验收通过。数据来源与交付校验单独记录，近似重建本身不构成视觉失败。交付校验核对 ZIP 的 SHA-256。
+看图请求成功仅代表服务端接受图文请求，无法证明模型理解了图片。“本轮未报”只记录评审差异，不证明问题已经修好。点击自动评审查看最近一次同尺寸对照。重叠与裁切取自该轮 PDF 检测。自动通过需核对当前文件指纹。独立看图单列，若发现缺陷，不能仅凭自动评分认定视觉验收通过。数据来源与交付校验单独记录，近似重建本身不构成视觉失败。交付校验核对 ZIP 的 SHA-256。
 工具异常按日志摘要计数，包含已恢复的请求，不能直接视为任务失败。</p></html>"""
 
 

@@ -10,7 +10,7 @@ Two-stage visual verification architecture:
      a high-resolution 2x2 inspection sheet (`hotspot_grid.png`).
 2. Multimodal Vision Critic Stage (`OpenAIProvider.analyze_images_prompt`):
    - Inspects the global side-by-side, the 2x2 zoomed hotspot grid, and the discrepancy
-     heatmap simultaneously under a strict 8-dimension scientific-figure QA Rubric.
+     heatmap simultaneously under a strict seven-dimension scientific-figure QA Rubric.
    - Outputs structured JSON (`verdict`, `overall_score`, `dimension_scores`,
      `blocking_defects[]` with region + reference vs generated observation + actionable
      fix instructions, and `expected_data_differences[]` separating style from data).
@@ -26,8 +26,40 @@ from typing import Any
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
+from providers.llm_provider import APIError, QuotaExhausted, TokenBudgetReached
 from tools.crop_context import source_context
 from tools.pdf_text_audit import audit_pdf_text_collisions, render_text_collision_grid
+
+
+# Apply the same floors to early PASS and late convergence. Never infer quality
+# from a missing metric or from the round number supplied by a tool caller.
+SCORE_FLOORS = {
+    "global_orientation_and_geometry": 88,
+    "tracks_and_layers_hierarchy": 88,
+    "color_palette_and_opacity": 85,
+    "labels_and_typography": 86,
+    "annotations_and_significance": 86,
+    "axes_ticks_and_line_weights": 85,
+    "cleanliness_and_no_corner_tag": 95,
+}
+
+
+def _valid_score(value):
+    return type(value) in (int, float) and 0 <= value <= 100
+
+
+def score_issues(critique):
+    dims = critique.get("dimension_scores")
+    dims = dims if isinstance(dims, dict) else {}
+    invalid = [key for key in SCORE_FLOORS if not _valid_score(dims.get(key))]
+    if not _valid_score(critique.get("overall_score")):
+        invalid.append("overall_score")
+    if critique.get("verdict") not in ("PASS", "NEEDS_REFINEMENT"):
+        invalid.append("verdict")
+    if not isinstance(critique.get("blocking_defects"), list):
+        invalid.append("blocking_defects")
+    weak = [key for key, floor in SCORE_FLOORS.items() if key not in invalid and dims[key] < floor]
+    return invalid, weak
 
 
 VISUAL_CRITIC_SYSTEM_PROMPT = """You are an exacting Scientific Figure Visual QA Reviewer for top-tier biomedical journals (Nature / Cell / Science).
@@ -58,7 +90,7 @@ STRICT RULES:
 8. Distinguish **blocking_defects** vs **minor_polish** rigorously so refinement converges instead of oscillating:
    - `blocking_defects` MUST ONLY contain clearly visible rendering/layout/semantic defects at normal publication viewing scale (e.g., ANY text overlap or clipping, shrunk plot body/ring diameter, pushed-away labels or outer-halo annotations, visibly undersized text, invented leader lines/ticks, wrong orientation/rotation, wrong track/layer order, missing/broken layer, wrong color family/hue, unreadable/flipped labels, wrong text capitalization/superscripts, missing/misplaced significance marks, unwanted corner tag `a`/`b`/`c`/`d`, or glaringly thick/missing axis spines/borders).
    - `minor_polish` is for subtle micro-aesthetic nuances mainly visible under zoomed hotspot magnification when layout/proportions, font scale, text legibility (0 overlaps!), color family, geometry, track hierarchy, and annotations are already faithful (e.g., ±10–15% chord/ribbon alpha nuance, tiny sub-pixel stroke-edge contrast, minor raster anti-aliasing differences). NEVER escalate such micro-polish into `blocking_defects`.
-   - Set `verdict = "PASS"` when `overall_score >= 85` AND `blocking_defects` is empty AND zero text overlaps/clipping exist. Otherwise set `verdict = "NEEDS_REFINEMENT"`.
+   - Set `verdict = "PASS"` when all seven dimension minimums are met AND `overall_score >= 85` AND `blocking_defects` is empty AND zero text overlaps/clipping exist. Otherwise set `verdict = "NEEDS_REFINEMENT"`.
 
 Return ONLY a valid JSON object (no markdown prose outside JSON) with this exact schema:
 {
@@ -499,6 +531,9 @@ def critique_figure_pair(
         "Return ONLY the structured JSON object specified in the system prompt."
     )
 
+    user_prompt += ("\nInspect all seven dimensions independently. Minimum scores for a pass: "
+                    + json.dumps(SCORE_FLOORS) + ". For each below minimum, supply a visible "
+                    "defect with its location and correction. Never raise a score to fit a threshold.")
     image_inputs = [
         ("equal_size_side_by_side (LEFT=Generated, RIGHT=Reference)", diff_info["artifacts"]["side_by_side"]),
         ("hotspot_grid (2x2 zoomed H1-H4 crops, LEFT=Generated, RIGHT=Reference)", diff_info["artifacts"]["hotspot_grid"]),
@@ -537,18 +572,42 @@ def critique_figure_pair(
     else:
         user_prompt += "\nNo wider source available. Set reference_extent to unavailable."
 
-    raw_response = provider.analyze_images_prompt(
-        image_paths=image_inputs,
-        user_prompt=user_prompt,
-        system_prompt=VISUAL_CRITIC_SYSTEM_PROMPT,
-        max_tokens=5000,
-        timeout=180,
-    )
-    critique = _parse_json_lenient(raw_response)
+    try:
+        raw_response = provider.analyze_images_prompt(
+            image_paths=image_inputs,
+            user_prompt=user_prompt,
+            system_prompt=VISUAL_CRITIC_SYSTEM_PROMPT,
+            max_tokens=5000,
+            timeout=180,
+        )
+    except (QuotaExhausted, TokenBudgetReached):
+        raise
+    except APIError as exc:
+        # Preserve computed evidence without making a review receipt, leaking an
+        # API response or turning infrastructure failure into a low visual score.
+        local = {
+            "metrics": diff_info["metrics"], "text_collision_audit": text_audit_summary,
+            "source_boundary_words": context.get("boundary_words", []),
+            "hotspots": [{k: h[k] for k in ("id", "location", "bbox_norm")} for h in diff_info["hotspots"]],
+            "label_guidance": label_hint,
+        }
+        exc.local_diagnostics = local
+        (round_dir / "local_diagnostics.json").write_text(
+            json.dumps(local, ensure_ascii=False, indent=2), encoding="utf8")
+        raise
 
-    # Enforce strict verdict consistency:
-    # 1. NEVER PASS if PDF text-collision audit found overlapping or clipped labels!
-    blocking = list(critique.get("blocking_defects") or [])
+    critique = _parse_json_lenient(raw_response)
+    invalid, weak = score_issues(critique)
+    blocking = critique.get("blocking_defects")
+    blocking = list(blocking) if isinstance(blocking, list) else []
+    if invalid:
+        blocking.append({"id": "V_INVALID_REVIEW", "category": "review",
+                         "fix_instruction": "Incomplete or malformed review. Retry without changing "
+                                            "the plot on that basis. Check fields: " + ", ".join(invalid)})
+    elif weak and not blocking:
+        blocking.append({"id": "V_WEAK_DIMENSIONS", "category": "review",
+                         "fix_instruction": "Recheck against the reference at equal width before "
+                                            "editing. Low scores: " + ", ".join(weak)})
     extent = critique.get("reference_extent") if context else "unavailable"
     if context.get("boundary_words"):
         # A high global score must not conceal partial words in a pixel-verified crop.
@@ -590,28 +649,15 @@ def critique_figure_pair(
             )
         critique["verdict"] = "NEEDS_REFINEMENT"
 
-    # 2. Never PASS if blocking_defects is non-empty or score < 85
     score = critique.get("overall_score")
-    if blocking or not isinstance(score, (int, float)) or not 85 <= score <= 100:
+    dims = critique.get("dimension_scores")
+    dims = dims if isinstance(dims, dict) else {}
+    eligible = not (invalid or weak or blocking or has_text_fail) and score >= 85
+    if not eligible:
         critique["verdict"] = "NEEDS_REFINEMENT"
-
-    # Anti-oscillation convergence signal for multi-round refinement:
-    # NEVER converge if deterministic PDF text collisions, clipping, or high-priority layout/typography defects remain!
-    dims = critique.get("dimension_scores") or {}
-    structural_ok = (
-        not has_text_fail
-        and not blocking
-        and isinstance(score, (int, float))
-        and 82 <= score <= 100
-        and float(dims.get("global_orientation_and_geometry", 0) or 0) >= 88
-        and float(dims.get("tracks_and_layers_hierarchy", 0) or 0) >= 88
-        and float(dims.get("labels_and_typography", 0) or 0) >= 86
-        and float(dims.get("annotations_and_significance", 0) or 0) >= 86
-        and float(dims.get("cleanliness_and_no_corner_tag", 0) or 0) >= 95
-    )
-    if critique.get("verdict") == "PASS" and not has_text_fail:
+    if eligible and critique.get("verdict") == "PASS":
         convergence_status = "PASSED"
-    elif int(round_index) >= 3 and structural_ok:
+    elif eligible and int(round_index) >= 3:
         convergence_status = "CONVERGED_READY_FOR_RELEASE"
     else:
         convergence_status = "REFINING"
@@ -628,7 +674,9 @@ def critique_figure_pair(
     result = {
         "reference_extent": extent,
         "source_crop": context,
-        "ok": not critique.get("parse_error", False),
+        "ok": not invalid and not critique.get("parse_error", False),
+        "below_minimum": weak,
+        "invalid_review_fields": invalid,
         "reviewed_files": {
             f"{folder}/{path.name}": hashlib.sha256(path.read_bytes()).hexdigest()
             for folder, path in [

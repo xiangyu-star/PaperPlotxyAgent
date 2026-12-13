@@ -8,7 +8,7 @@ from unittest.mock import Mock
 from PIL import Image, ImageDraw
 
 from tools.crop_context import source_context, print_scale
-from tools.visual_critic import critique_figure_pair
+from tools.visual_critic import SCORE_FLOORS, critique_figure_pair
 
 
 class CropChecks(unittest.TestCase):
@@ -101,6 +101,7 @@ class CropChecks(unittest.TestCase):
         for i, extent in enumerate(["incomplete", "uncertain", None, "complete"], 1):
             mock.analyze_images_prompt.return_value = json.dumps({
                 "verdict": "PASS", "overall_score": 97, "reference_extent": extent,
+                "dimension_scores": dict(SCORE_FLOORS),
                 "blocking_defects": [], "expected_data_differences": ["counts"]})
             result = critique_figure_pair(provider=mock, generated_image=self.reference,
                 reference_image=self.reference, output_dir=self.work / "visual_audit",
@@ -109,3 +110,36 @@ class CropChecks(unittest.TestCase):
             self.assertIn("source_context", result["artifacts"])
             if extent != "complete":
                 self.assertEqual(result["blocking_defects"][0]["id"], "V_REFERENCE_EXTENT")
+
+    def test_low_or_missing_dimension_cannot_hide_behind_overall(self):
+        mock = Mock()
+        for i, (key, value) in enumerate([("labels_and_typography", 52),
+                                          ("axes_ticks_and_line_weights", 22),
+                                          ("color_palette_and_opacity", None),
+                                          ("annotations_and_significance", "unscored"),
+                                          ("tracks_and_layers_hierarchy", 130)], 3):
+            mock.analyze_images_prompt.return_value = json.dumps({
+                "verdict": "PASS", "overall_score": 99,
+                "dimension_scores": {**SCORE_FLOORS, key: value}, "blocking_defects": []})
+            result = critique_figure_pair(provider=mock, generated_image=self.reference,
+                reference_image=self.reference, output_dir=self.work / "visual_audit", round_index=i)
+            self.assertIn(key, result["below_minimum"] + result["invalid_review_fields"])
+            self.assertEqual(result["convergence_status"], "REFINING")
+            self.assertEqual(result["verdict"], "NEEDS_REFINEMENT")
+            self.assertTrue(result["blocking_defects"])
+
+    def test_local_evidence_survives_vision_error_without_verdict(self):
+        from providers.llm_provider import APIError
+        mock = Mock()
+        mock.analyze_images_prompt.side_effect = APIError("private body")
+        audit = self.work / "visual_audit"
+        with self.assertRaises(APIError) as err:
+            critique_figure_pair(provider=mock, generated_image=self.reference,
+                reference_image=self.reference, output_dir=audit, round_index=1)
+        local = json.loads((audit / "round_1/local_diagnostics.json").read_bytes())
+        self.assertEqual(local, err.exception.local_diagnostics)
+        self.assertIn("orientation", local["metrics"])
+        self.assertIn("text_collision_audit", local)
+        self.assertNotIn("private body", str(local))
+        self.assertNotIn("verdict", local)
+        self.assertFalse(list(audit.rglob("critique_*.json")))

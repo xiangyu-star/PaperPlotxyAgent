@@ -1,5 +1,6 @@
 import hashlib
 import io
+import os
 import json
 from pathlib import Path
 import tempfile
@@ -12,6 +13,25 @@ from skills_runtime.backend_skill_bridge import BackendSkillBridge
 
 
 class BlindTrialTests(unittest.TestCase):
+    def test_review_history_tracks_missing_calls_and_recurring_categories(self):
+        from scripts.blind_summary import render
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            work = root / "case01/jobs/trial/_work"
+            for index, categories in enumerate([["labels_and_typography", "reference_extent"],
+                                                None, ["labels_and_typography", "tracks_and_layers_hierarchy"]]):
+                folder = work / f"visual_audit/round_{index}"
+                folder.mkdir(parents=True)
+                path = folder / ("local_diagnostics.json" if categories is None else f"critique_round_{index}.json")
+                path.write_text(json.dumps({"ok": categories is not None, "round_index": index,
+                    "blocking_defects": [{"category": key} for key in categories or []]}))
+                os.utime(path, (1000 + index, 1000 + index))
+            (work / "progress.json").write_text(json.dumps({"budget": {"reported_tokens": {
+                "planner_previews": 3, "preview_fallbacks": 1}}}))
+            page = render(root)
+            for fragment in ["3 / 1", "仅本地检测", "再次出现 文字", "新增 图层", "本轮未报 原图范围"]:
+                self.assertIn(fragment, page)
+
     def test_summary_distinguishes_approximation_and_release_integrity(self):
         from scripts.blind_summary import render
         with tempfile.TemporaryDirectory() as tmp:
