@@ -87,11 +87,19 @@ def visual_status(job, review):
 
 
 def matches_render(job, reviewed):
-    if not isinstance(reviewed, dict):
+    return _matches_files(job / "package", reviewed, (
+        "example_output/preview.png", "example_output/preview.pdf", "figure_ref/original_figure.png"))
+
+
+def _matches_files(package, reviewed, names):
+    if not isinstance(reviewed, dict) or not names:
         return False
-    for name in ("example_output/preview.png", "example_output/preview.pdf", "figure_ref/original_figure.png"):
+    for name in names:
         try:
-            with (job / "package" / name).open("rb") as handle:
+            path = package / name
+            if path.is_symlink() or not path.resolve().is_relative_to(package.resolve()):
+                return False
+            with path.open("rb") as handle:
                 digest = hashlib.sha256()
                 for chunk in iter(lambda: handle.read(1024 * 1024), b""):
                     digest.update(chunk)
@@ -100,6 +108,33 @@ def matches_render(job, reviewed):
         except OSError:
             return False
     return True
+
+
+def parameter_status(job, receipt):
+    """Count only independently tested overrides for this exact backend."""
+    status = receipt.get("status")
+    if not isinstance(status, dict) or not status:
+        return "未复核"
+    package = job / "package"
+    code = [f"{stem}.{ext}" for ext in ("py", "R") for stem in ("main", "plot")
+            if (package / f"{stem}.{ext}").is_file()]
+    files = ["backend_contract.json", *code]
+    files += [p.relative_to(package).as_posix() for p in (package / "example_input").rglob("*") if p.is_file()]
+    if len(code) < 2 or not _matches_files(package, receipt.get("fingerprints"), files):
+        return "后端已变或指纹不全，待复核"
+    params = read(package / "backend_contract.json").get("parameters")
+    if not isinstance(params, list):
+        return "契约待核实"
+    keys = {p["name"] for p in params if isinstance(p, dict) and isinstance(p.get("name"), str)}
+    if len(keys) != len(params) or not status.keys() <= keys:
+        return "契约待核实"
+    passed = ("image_changed", "export_changed", "input_checked", "output_checked")
+    checks = sum(value in passed for value in status.values())
+    failed = sum(value in ("no_effect", "error") for value in status.values())
+    summary = f"已验证 {checks}/{len(keys)}"
+    if failed:
+        summary += f"，{failed} 项需复测"
+    return summary
 
 
 def reviews(work):
@@ -257,11 +292,12 @@ def summarize(case):
     return [case.name, inputs.get("commit", "")[:7], status or "等待记录", evidence, review_label,
             f"{elapsed:.1f}", f"{budget.get('used', 0)}/{budget.get('limit', '—')}",
             attempts, visual, host_visual, typography, " → ".join(map(str, scores)) or "—", f"{usage.get('total', 0):,}",
-            f"{cached:.0%}" if usage.get("input") else "—", previews, counts or "—"]
+            f"{cached:.0%}" if usage.get("input") else "—", previews,
+            parameter_status(job, read(case / "host_parameters.json")), counts or "—"]
 
 
 def render(root):
-    headers = ("任务", "版本", "阶段", "智能体来源声明", "独立数据复核", "分钟", "步数", "阶段重试", "自动评审", "独立看图", "重叠 / 裁切", "视觉评分", "总 tokens", "输入缓存", "绘图看图请求成功 / 回退", "日志中观察到的异常")
+    headers = ("任务", "版本", "阶段", "智能体来源声明", "独立数据复核", "分钟", "步数", "阶段重试", "自动评审", "独立看图", "重叠 / 裁切", "视觉评分", "总 tokens", "输入缓存", "绘图看图请求成功 / 回退", "参数实测", "日志中观察到的异常")
     cases = sorted(p for p in root.iterdir() if re.fullmatch("case[0-9]+", p.name) and p.is_dir())
     rows = []
     for case in cases:
@@ -271,6 +307,8 @@ def render(root):
             cells[4] = f'<a href="{case.name}/host_review.json">{cells[4]}</a>'
         if cells[9] != "未复核":
             cells[9] = f'<a href="{case.name}/host_review.json">{cells[9]}</a>'
+        if cells[-2] != "未复核":
+            cells[-2] = f'<a href="{case.name}/host_parameters.json">{cells[-2]}</a>'
         paths = reviews(case / "jobs/trial/_work")
         if paths:
             pair = paths[-1].parent / "equal_size_side_by_side.png"
@@ -289,6 +327,7 @@ table{{border-collapse:collapse;width:100%}}td:last-child{{max-width:24em}}</sty
 <p>只统计已启动任务。耗时截至最近一次程序进度上报，重试按已写入阶段记录的次数计算。
 看图请求成功仅代表服务端接受图文请求，无法证明模型理解了图片。“本轮未报”只记录评审差异，不证明问题已经修好。点击自动评审查看最近一次同尺寸对照。重叠与裁切取自该轮 PDF 检测。自动通过需核对当前文件指纹。独立看图单列，若发现缺陷，不能仅凭自动评分认定视觉验收通过。数据来源与交付校验单独记录，近似重建本身不构成视觉失败。交付校验核对 ZIP 的 SHA-256。
 展开“智能体调用”可查看同一阶段每次尝试从首次请求视觉评审起的写文件、脚本执行及送评步骤。数字为阶段内步号，同一步可调用多个工具。调用记录不表示执行成功，评分和对照图见“逐轮对照”。
+参数实测分母为契约声明项，分子为独立验证生效的绘图、导出或路径项。未测项不计为失败，单项未见变化会标记复测。点击可查记录。
 工具异常按日志摘要计数，包含已恢复的请求，不能直接视为任务失败。</p></html>"""
 
 

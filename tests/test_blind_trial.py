@@ -13,6 +13,34 @@ from skills_runtime.backend_skill_bridge import BackendSkillBridge
 
 
 class BlindTrialTests(unittest.TestCase):
+    def test_parameter_checks_count_observations_and_expire_on_backend_changes(self):
+        from scripts.blind_summary import parameter_status
+        with tempfile.TemporaryDirectory() as tmp:
+            job = Path(tmp)
+            package = job / "package"
+            (package / "example_input").mkdir(parents=True)
+            files = ("main.R", "plot.R", "example_input/input.csv", "backend_contract.json")
+            for name in files:
+                (package / name).write_text("code")
+            (package / files[-1]).write_text(json.dumps({"parameters": [
+                {"name": name} for name in ("first", "second", "third")]}))
+            receipt = {"fingerprints": {n: hashlib.sha256((package / n).read_bytes()).hexdigest()
+                                        for n in files},
+                       "status": {"first": "image_changed", "second": "no_effect"}}
+            self.assertEqual(parameter_status(job, {}), "未复核")
+            self.assertEqual(parameter_status(job, receipt), "已验证 1/3，1 项需复测")
+            receipt["status"].update(second="export_changed", third="input_checked")
+            self.assertEqual(parameter_status(job, receipt), "已验证 3/3")
+            receipt["status"]["other"] = "output_checked"
+            self.assertEqual(parameter_status(job, receipt), "契约待核实")
+            del receipt["status"]["other"]
+            for name in files:
+                path = package / name
+                old = path.read_bytes()
+                path.write_text("changed")
+                self.assertIn("待复核", parameter_status(job, receipt))
+                path.write_bytes(old)
+
     def test_review_calls_keep_stage_boundaries_without_log_arguments(self):
         from scripts.blind_summary import review_calls
         with tempfile.TemporaryDirectory() as tmp:
