@@ -605,6 +605,18 @@ def render_ipynb_to_omicsforge_html(
         else:
             preamble_html.append(fragment)
 
+    def _start_subsection(text: str) -> None:
+        nonlocal current_h1, current_h2, h1_num, h2_num
+        if current_h1 is None:
+            h1_num += 1
+            current_h1 = {"id": _slugify("overview", used_ids), "num": str(h1_num),
+                          "title": "Overview", "body": [], "subs": []}
+            sections.append(current_h1)
+        h2_num += 1
+        current_h2 = {"id": _slugify(text, used_ids), "num": f"{h1_num}.{h2_num}",
+                      "title": text, "body": []}
+        current_h1["subs"].append(current_h2)
+
     for cell in nb.get("cells") or []:
         ctype = cell.get("cell_type")
         if ctype == "markdown":
@@ -618,19 +630,24 @@ def render_ipynb_to_omicsforge_html(
                     sections.append(current_h1)
                     current_h2 = None
                 elif level == 2:
-                    if current_h1 is None:
-                        h1_num += 1
-                        sec_id = _slugify("overview", used_ids)
-                        current_h1 = {"id": sec_id, "num": str(h1_num), "title": "Overview", "body": [], "subs": []}
-                        sections.append(current_h1)
-                    h2_num += 1
-                    sub_id = _slugify(text, used_ids)
-                    current_h2 = {"id": sub_id, "num": f"{h1_num}.{h2_num}", "title": text, "body": []}
-                    current_h1["subs"].append(current_h2)
+                    _start_subsection(text)
                 else:
                     _append_body(_render_markdown_block(text))
         elif ctype == "code":
-            _append_body(_render_code_cell(cell))
+            # The notebook template emits one rich output per parameter group.
+            # Promote its heading exactly as for Markdown, keeping other rich
+            # outputs (notably the chapter 8 preview header) intact.
+            _append_body(_render_code_cell({**cell, "outputs": []}))
+            for output in cell.get("outputs") or []:
+                data = output.get("data") or {}
+                raw = "".join(data.get("text/html") or [])
+                heading = re.match(r"\s*<h2>([^<]+)</h2>\s*(?=<pre\s+data-parameter-rows=)", raw)
+                if heading and h1_num == 6 and output.get("output_type") in {"display_data", "execute_result"}:
+                    title = _html.unescape(heading[1]).strip()
+                    if title:
+                        _start_subsection(title)
+                        output = {**output, "data": {**data, "text/html": raw[heading.end():]}}
+                _append_body(_render_code_cell({"outputs": [output]}))
 
     # Build TOC matching tocify DOM expected by OmicsForge reading theme
     toc_parts: list[str] = []

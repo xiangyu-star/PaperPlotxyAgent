@@ -1742,7 +1742,10 @@ def repair_snapshot(case: Path, stage: str) -> dict[str, str]:
         return {}
     snapshot = {path.relative_to(package).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
                 for path in paths if path.is_file() and path.stat().st_size}
-    # Staged source generators and bilingual drafts can precede a render.
+    # Before the first plot, staged source generators can precede a render.
+    # After that, only a changed plot, contract or implementation buys steps.
+    if stage == "stage2_reconstruction" and "example_output/preview.png" in snapshot:
+        return snapshot
     for path in (case / "_work").glob("*"):
         if (path.suffix.lower() in {".r", ".py", ".rmd", ".ipynb", ".md", ".txt"}
                 and path.is_file() and not path.is_symlink() and 0 < path.stat().st_size <= 2_000_000):
@@ -2139,7 +2142,13 @@ class ReActToolAgent:
                     except ValueError:
                         outcome = None
                     if isinstance(outcome, dict) and (outcome.get("passed") or outcome.get("ok")):
-                        checks.append(fn_name)
+                        if fn_name != "visual_critique_figures" or (
+                                not outcome.get("blocking_defects") and outcome.get("convergence_status")
+                                in {"PASSED", "CONVERGED_READY_FOR_RELEASE"}):
+                            checks.append(fn_name)
+                        elif budget and budget.stage == "stage2_reconstruction":
+                            guidance = ("视觉评审执行完毕，图仍未通过。优先解决 blocking_defects 后重画并复核。"
+                                        "不要开始编写手册或交付审计。")
                     if fn_name == "build_release_zip" and isinstance(outcome, dict):
                         receipt = outcome
                 new_lines = budget.observe_read(observation) if budget and fn_name == "read_local_file" else None
@@ -2179,7 +2188,7 @@ class ReActToolAgent:
                     extra = budget.extension(repair_snapshot(self._case, budget.stage), checks)
                     if extra:
                         self.max_steps += extra
-                        guidance = (f"已记录本阶段的新成果，追加 {extra} 步完成验证。"
+                        guidance += (f"已记录本阶段的新成果，追加 {extra} 步完成验证。"
                                     "优先执行尚未运行的代码并检查产物，避免重复初始化。")
                         if verbose:
                             print(f"[BUDGET] {budget.stage}: +{extra} steps after progress", flush=True)

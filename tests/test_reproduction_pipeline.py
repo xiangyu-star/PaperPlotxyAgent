@@ -418,6 +418,30 @@ class ReproductionTests(unittest.TestCase):
             self.assertNotIn("old-title", doc)
             self.assertNotIn("# comment", doc)
 
+    def test_notebook_rich_parameter_groups_are_numbered_and_linked(self):
+        from bs4 import BeautifulSoup
+        from tools.notebook_report_renderer import render_ipynb_to_omicsforge_html
+        cells = [{"cell_type": "markdown", "source": [f"# Chapter {n}"]} for n in range(1, 9)]
+        def rich(body):
+            return {"output_type": "display_data", "data": {"text/html": [body]}}
+        cells.insert(6, {"cell_type":"code", "source":["print(123)"], "outputs":[
+            rich(f'<h2>{name}</h2><pre data-parameter-rows="[]"><code>value</code></pre>')
+            for name in ("Input &amp; paths", "样式", "样式")]})
+        cells.append({"cell_type":"code","outputs":[rich("<h2>Preview</h2>")]})
+        nb = self.work / "demo_cn.ipynb"
+        nb.write_text(json.dumps({"cells":cells}), encoding="utf8")
+        page = nb.with_suffix(".html")
+        render_ipynb_to_omicsforge_html(nb, page, SCRIPTS.parent, execute=False)
+        doc = BeautifulSoup(page.read_bytes(), "html.parser")
+        sections = doc.select(".section.level2")
+        self.assertEqual([s.h2.get_text() for s in sections], ["6.1 Input & paths", "6.2 样式", "6.3 样式"])
+        targets = [a["data-unique"] for a in doc.select(".tocify-subheader [data-unique]")]
+        self.assertEqual(targets, [s["id"] for s in sections])
+        self.assertEqual(len(set(targets)), 3)
+        self.assertEqual(len(doc.select("pre[data-parameter-rows]")), 3)
+        self.assertEqual(len(doc.select("pre.python")), 1)
+        self.assertEqual(doc.select_one(".nb-html-output h2").get_text(), "Preview")
+
     def test_compact_manual_defaults_in_both_languages(self):
         import re
         for lang, ext in (("R", "Rmd"), ("Python", "ipynb")):
@@ -719,6 +743,22 @@ class ReproductionTests(unittest.TestCase):
             self.assertFalse(release["ok"])
             self.assertIn("toggle", release["audit_stderr"])
             self.assertFalse((self.case / "release").exists())
+
+    def test_manual_draft_does_not_extend_a_finished_plot_window(self):
+        from agent.react_tool_agent import repair_snapshot
+        source = self.work / "prepare.py"
+        source.write_text("first")
+        self.assertIn("_work/prepare.py", repair_snapshot(self.case, "stage2_reconstruction"))
+        folder = self.package / "example_output"
+        folder.mkdir(parents=True)
+        preview = folder / "preview.png"
+        preview.write_bytes(b"first plot")
+        baseline = repair_snapshot(self.case, "stage2_reconstruction")
+        (self.work / "write_reports.py").write_text("new")
+        self.assertEqual(baseline, repair_snapshot(self.case, "stage2_reconstruction"))
+        self.assertIn("_work/write_reports.py", repair_snapshot(self.case, "stage3_manuals"))
+        preview.write_bytes(b"new plot")
+        self.assertNotEqual(baseline, repair_snapshot(self.case, "stage2_reconstruction"))
 
     def test_planner_defers_release_before_reports(self):
         from agent.step_budget import StepBudget
