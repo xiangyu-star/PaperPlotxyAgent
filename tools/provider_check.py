@@ -273,6 +273,8 @@ def _check_openai_vision() -> dict:
                 "then image 2 left to right. Return exactly four space-separated words. "
                 "Allowed words: red blue yellow green black.", max_tokens=700, timeout=60)
         words = re.findall(r"\b(?:red|blue|yellow|green|black)\b", text.lower())
+        result["vision_route"] = ("official_fallback" if getattr(provider, "last_vision_route", "")
+                                  == "official_fallback" else "primary")
         result["available"] = words == sequence
         if not result["available"]:
             result["error_category"] = "image_order_or_response_mismatch"

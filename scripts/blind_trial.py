@@ -142,7 +142,8 @@ def trial(paper, figure, style, target, preflight=False):
     task = ["--preflight"] if preflight else ["react-pipeline", paper, figure, "--case-name", "trial",
                                               "--reference-package", "/app/"+STYLE]
     credentials = {} if preflight else {k: os.environ[k] for k in (
-        "OPENAI_API_KEY", "OPENAI_MODEL", "OPENAI_BASE_URL", "OPENAI_REASONING_EFFORT") if k in os.environ}
+        "OPENAI_API_KEY", "OPENAI_MODEL", "OPENAI_BASE_URL", "OPENAI_REASONING_EFFORT",
+        "OPENAI_VISION_FALLBACK_API_KEY", "OPENAI_VISION_FALLBACK_MODEL") if k in os.environ}
     if not preflight and not credentials.get("OPENAI_API_KEY"):
         raise ValueError("OPENAI_API_KEY is required")
     with tempfile.TemporaryDirectory() as tmp:

@@ -43,6 +43,8 @@
 
 若文字请求正常而评审失败，可运行 `python main.py provider-check --provider openai-vision`。该命令通过评审接口发送两张随机双色图，核对四个色块的位置和图片顺序。会产生接口用量，不读取任务数据，也不计入盲测成绩。
 
+可选的视觉备用线路默认关闭。只有同时配置独立的 `OPENAI_VISION_FALLBACK_API_KEY` 和 `OPENAI_VISION_FALLBACK_MODEL`，且主线路按退避规则重试后仍遇到 HTTP 429，才会将同一组图片和评审提示发送到 OpenAI 官方接口，产生额外费用。每个任务至多启用四次，沿用任务用量统计。额度耗尽、认证错误和超长冷却不会切换线路。盲测汇总标注备用线路的评审轮次。
+
 ### 报告验收
 
 R 和 Python 共用 [GSEA 的 14 章目录](.agents/skills/paper-figure-reproduction-backend/references/gsea-report-alignment.md) 和[成品目录规范](.agents/skills/paper-figure-reproduction-backend/references/compact-package-and-manuals.md)。页首只放图名和日期。第 6 章从契约读取分组、默认值及中英文说明。第 8 章先放复现图，再放论文原图，两张图单列、无框。第 13、14 章分别用表格说明调用约定和实际检查结果。

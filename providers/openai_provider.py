@@ -347,18 +347,18 @@ class OpenAIProvider(LLMProvider):
         try:
             from PIL import Image
 
-            img = Image.open(path)
-            w, h = img.size
-            if max(w, h) > max_pixels:
-                ratio = max_pixels / max(w, h)
-                new_size = (int(w * ratio), int(h * ratio))
-                resample = getattr(Image, "Resampling", Image).LANCZOS
-                img = img.resize(new_size, resample)
-                cache_dir = path.parent / ".cache"
-                cache_dir.mkdir(parents=True, exist_ok=True)
-                resized = cache_dir / f"{path.stem}_resized{path.suffix}"
-                img.save(resized, optimize=True, quality=90)
-                return resized
+            with Image.open(path) as img:
+                w, h = img.size
+                if max(w, h) > max_pixels:
+                    ratio = max_pixels / max(w, h)
+                    new_size = (int(w * ratio), int(h * ratio))
+                    resample = getattr(Image, "Resampling", Image).LANCZOS
+                    img = img.resize(new_size, resample)
+                    cache_dir = path.parent / ".cache"
+                    cache_dir.mkdir(parents=True, exist_ok=True)
+                    resized = cache_dir / f"{path.stem}_resized{path.suffix}"
+                    img.save(resized, optimize=True, quality=90)
+                    return resized
         except Exception:
             pass
         return path
@@ -459,6 +459,32 @@ class OpenAIProvider(LLMProvider):
         max_tokens: int = 6000,
         timeout: int = 180,
     ) -> str:
+        """Use the primary route first. A separate official credential is opt-in."""
+        self.last_vision_route = "primary"
+        args = (image_paths, user_prompt, system_prompt, max_tokens, timeout)
+        try:
+            return self._analyze_images_prompt(*args)
+        except (TokenBudgetReached, QuotaExhausted):
+            raise
+        except APIError as exc:
+            reason, _ = request_failure(exc)
+            key = os.environ.get("OPENAI_VISION_FALLBACK_API_KEY", "").strip()
+            model = os.environ.get("OPENAI_VISION_FALLBACK_MODEL", "").strip()
+            if (reason != "HTTP 429" or not key or not model or key == self.api_key
+                    or self.usage.get("vision_fallback_attempts", 0) >= 4):
+                raise
+        # Do not inherit OPENAI_BASE_URL here. Never pass the backup secret to a relay.
+        self._before_request()
+        backup = OpenAIProvider(api_key=key, base_url="https://api.openai.com/v1",
+                                model=model, reasoning_effort="medium")
+        backup.usage = self.usage
+        self.usage["vision_fallback_attempts"] = self.usage.get("vision_fallback_attempts", 0) + 1
+        self.last_vision_route = "official_fallback"
+        answer = backup._analyze_images_prompt(*args)
+        self.usage["vision_fallback_successes"] = self.usage.get("vision_fallback_successes", 0) + 1
+        return answer
+
+    def _analyze_images_prompt(self, image_paths, user_prompt, system_prompt, max_tokens, timeout):
         """Send one or more labeled images + structured prompt to OpenAI Vision.
 
         Automatically uses `/v1/responses` (with `input_image` + transient retry) for

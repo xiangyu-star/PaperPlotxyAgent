@@ -139,3 +139,50 @@ class PlannerViewTests(unittest.TestCase):
         result = check_provider("openai-vision")
         self.assertFalse(result["available"])
         self.assertNotIn("private", str(result))
+
+    @patch("providers.openai_provider.time.sleep")
+    @patch("providers.openai_provider.requests.post")
+    def test_optional_vision_backup_only_after_exhausted_retry(self, post, sleep):
+        import os
+        import requests
+        from tools.notebook_report_renderer import analysis_environment
+        primary = OpenAIProvider(api_key="primary", base_url="https://relay.invalid/v1",
+                                 model="gpt-5", reasoning_effort="high")
+        def busy():
+            r = requests.Response()
+            r.status_code = 429
+            r._content = b"busy"
+            return r
+        success = reply()
+        success.json.return_value["output"] = [{"type": "message", "content": [
+            {"type": "output_text", "text": "inspected"}]}]
+        post.side_effect = [busy() for _ in range(4)] + [success, success]
+        with patch.dict(os.environ, OPENAI_VISION_FALLBACK_API_KEY="backup",
+                        OPENAI_VISION_FALLBACK_MODEL="gpt-5-mini"):
+            self.assertNotIn("OPENAI_VISION_FALLBACK_API_KEY", analysis_environment())
+            args = ([("test", self.ref)], "read")
+            self.assertEqual(primary.analyze_images_prompt(*args), "inspected")
+            self.assertEqual(primary.last_vision_route, "official_fallback")
+            primary.analyze_images_prompt(*args)
+            self.assertEqual(primary.last_vision_route, "primary")
+        for i, call in enumerate(post.call_args_list):
+            official = i == 4
+            host = "api.openai.com" if official else "relay.invalid"
+            self.assertEqual(call.args[0], f"https://{host}/v1/responses")
+            self.assertEqual(call.kwargs["headers"]["Authorization"],
+                             "Bearer backup" if official else "Bearer primary")
+        self.assertEqual(sleep.call_count, 3)
+        self.assertEqual(primary.usage["vision_fallback_successes"], 1)
+        self.assertEqual(primary.usage["total"], 24)
+
+    @patch("providers.openai_provider.requests.post")
+    def test_vision_backup_does_not_bypass_quota(self, post):
+        import os
+        provider = self.agent.provider
+        post.return_value = reply(429, "insufficient_quota")
+        with patch.dict(os.environ, OPENAI_VISION_FALLBACK_API_KEY="backup",
+                        OPENAI_VISION_FALLBACK_MODEL="gpt-5-mini"):
+            with self.assertRaises(QuotaExhausted):
+                provider.analyze_images_prompt([("test", self.ref)], "read")
+        self.assertEqual(post.call_count, 1)
+        self.assertNotIn("vision_fallback_attempts", provider.usage)

@@ -137,6 +137,8 @@ def review_history(root, work):
                     if names:
                         note += f" / {title} " + "、".join(sorted(names))
             previous = current
+        if data.get("vision_route") == "official_fallback":
+            note += " / 备用线路"
         audit = data.get("text_collision_audit") or {}
         if audit.get("available"):
             note += " / 重叠 {}，裁切 {}".format(audit.get("collision_count"), audit.get("clipped_count"))

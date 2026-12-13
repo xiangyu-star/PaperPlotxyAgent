@@ -673,6 +673,7 @@ def critique_figure_pair(
         artifacts_out["source_context"] = context["context"]
     result = {
         "reference_extent": extent,
+        "vision_route": "official_fallback" if getattr(provider, "last_vision_route", "") == "official_fallback" else "primary",
         "source_crop": context,
         "ok": not invalid and not critique.get("parse_error", False),
         "below_minimum": weak,
