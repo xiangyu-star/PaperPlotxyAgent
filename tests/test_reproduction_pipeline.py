@@ -108,7 +108,15 @@ class ReproductionTests(unittest.TestCase):
             page = json.loads(registry.execute("get_skill_guidance", {"stage": "manuals", "offset": offset}))
             pages.append(page["guidance_excerpt"])
             offset = page["next_offset"]
-        self.assertGreater(len(pages), 1)
+        self.assertEqual(len(pages), 1)
+        long_text = "rule " * 12000
+        with patch.object(BackendSkillBridge, "build_stage_prompt", return_value=long_text):
+            page = json.loads(registry.execute("get_skill_guidance", {"stage": "manuals"}))
+            self.assertTrue(page["truncated"])
+            last = json.loads(registry.execute("get_skill_guidance",
+                                               {"stage": "manuals", "offset": page["next_offset"]}))
+            self.assertIsNone(last["next_offset"])
+            self.assertEqual(page["guidance_excerpt"] + last["guidance_excerpt"], long_text)
         self.assertEqual("".join(pages), bridge.build_stage_prompt("manuals"))
         self.assertIn("gsea-report-alignment.md", "".join(pages))
         with self.assertRaises(FileNotFoundError):
@@ -195,6 +203,25 @@ class ReproductionTests(unittest.TestCase):
             self.assertTrue(result["truncated"])
             self.assertEqual(len(result["content"]), 500)
 
+    def test_attachment_list_without_unpacking_or_clobbering(self):
+        from contextlib import nullcontext
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as bundle:
+            bundle.writestr("nested/table.xlsx", "test")
+            bundle.writestr("plot.webp", "image")
+        registry = build_default_registry(self.root)
+        for content, success in [(buf.getvalue(), True), (b"invalid", False)]:
+            reply = Mock(status_code=200, url="https://example.org/source", headers={})
+            reply.iter_content.return_value = [content]
+            with patch("requests.get", return_value=nullcontext(reply)):
+                result = json.loads(registry.execute("download_to_job", {
+                    "url": reply.url, "rel_path": "test/_work/attachments.zip"}))
+            self.assertEqual(result["ok"], success)
+            if success:
+                self.assertEqual(result["members"], ["nested/table.xlsx", "plot.webp"])
+            self.assertFalse((self.work/"nested").exists())
+            self.assertEqual((self.work/"attachments.zip").read_bytes(), buf.getvalue())
+
     def test_interrupted_download_is_atomic_and_resumable(self):
         from contextlib import nullcontext
         registry = build_default_registry(self.root)
@@ -262,6 +289,37 @@ class ReproductionTests(unittest.TestCase):
             hits = _parse_epmc_xml(xml, target)["matched_figures"]
             self.assertEqual(len(hits), 1)
             self.assertTrue(hits[0]["caption"].endswith(ending))
+
+    def test_source_files_are_routed_by_figure_family(self):
+        names = ["Source Data Fig. 80", "Source Data Extended Data Fig. 8",
+                 "Supplementary Table 1 discussing Fig. 8", "Source data for Figure 8",
+                 "Supplementary Figure 8", "Figure S8"]
+        xml = '<article xmlns:xlink="http://www.w3.org/1999/xlink">' + "".join(
+            f'<supplementary-material><media xlink:href="f{i}.xlsx"><caption>{title}</caption>'
+            '</media></supplementary-material>' for i, title in enumerate(names)) + '</article>'
+        for target, expected in [("Fig. 8c", [3]), ("Extended Data Fig. 8b", [1]),
+                                 ("Fig S8", [4, 5]), ("Fig 1", [])]:
+            result = _parse_epmc_xml(xml, target)
+            self.assertEqual(result["attachment_count"], 6)
+            self.assertEqual([x["href"] for x in result["supplementary_files"] if x["matches_figure"]],
+                             [f"f{i}.xlsx" for i in expected])
+
+    def test_fulltext_is_preserved_in_current_case_only(self):
+        xml = "<article><fig><label>Fig. 8</label></fig></article>"
+        registry = build_default_registry(self.root)
+        registry.active_work = self.work
+        with patch("tools.literature_resolver._http_get",
+                   return_value=Mock(status_code=200, text=xml, content=xml.encode())) as fetch:
+            response = json.loads(registry.execute("extract_paper_sources", {"pmcid": "PMC123"}))
+            self.assertEqual(fetch.call_count, 1)
+            saved = response["saved_xml"]
+            path = Path(saved["file_path"])
+            self.assertEqual(path.parent, self.work / "paper")
+            self.assertEqual(path.read_bytes(), xml.encode())
+            self.assertEqual(saved["sha256"], hashlib.sha256(xml.encode()).hexdigest())
+            registry.active_work = None
+            response = json.loads(registry.execute("extract_paper_sources", {"pmcid": "PMC123"}))
+            self.assertNotIn("saved_xml", response)
 
     def test_scaffold_from_zip(self):
         reference = self.root / "reference.zip"

@@ -124,6 +124,7 @@ class ToolRegistry:
 
     def __init__(self):
         self.reference_package = ""
+        self.active_work: Path | None = None
         self._schemas: dict[str, dict] = {}
         self._handlers: dict[str, Callable[..., Any]] = {}
 
@@ -281,13 +282,14 @@ def build_default_registry(
             return {"error": "Unknown stage", "available_stages": bridge.info()["stages"]}
         offset = max(0, int(offset))
         text = bridge.build_stage_prompt(stage=stage, include_skill_md=True)
+        end = offset + 48000
         return {
             "skill_name": bridge.SKILL_NAME,
             "stage": stage,
             "available_stages": bridge.info()["stages"],
-            "guidance_excerpt": text[offset:offset + 16000],
-            "next_offset": offset + 16000 if offset + 16000 < len(text) else None,
-            "truncated": len(text) > offset + 16000,
+            "guidance_excerpt": text[offset:end],
+            "next_offset": end if end < len(text) else None,
+            "truncated": len(text) > end,
         }
 
     def _resolve_paper_metadata(query: str) -> dict:
@@ -299,7 +301,15 @@ def build_default_registry(
         url: str = "",
         figure_id: str = "",
     ) -> dict:
-        return extract_paper_sources(pmcid=pmcid, doi=doi, url=url, figure_id=figure_id)
+        evidence_dir = None
+        if registry.active_work is not None:
+            work = registry.active_work.resolve()
+            work.relative_to(jobs_root)
+            evidence_dir = work / "paper"
+            if evidence_dir.is_symlink() or evidence_dir.resolve().parent != work:
+                return {"error": "Unsafe evidence directory."}
+        return extract_paper_sources(pmcid=pmcid, doi=doi, url=url, figure_id=figure_id,
+                                     evidence_dir=evidence_dir)
 
     def _search_preprint_and_oa(title: str = "", doi: str = "") -> dict:
         return search_preprint_and_oa(title=title, doi=doi)
@@ -689,7 +699,7 @@ def build_default_registry(
                 encoding = resp.headers.get("Content-Encoding", "identity").lower()
                 ctype = resp.headers.get("Content-Type", "")
                 if "text/html" in ctype.lower() and target.suffix.lower() in {
-                        ".pdf", ".gz", ".zip", ".rds", ".xlsx", ".xls", ".jpg", ".png", ".h5ad"}:
+                        ".pdf", ".gz", ".zip", ".rds", ".xlsx", ".xls", ".jpg", ".png", ".h5ad", ".webp", ".jpeg", ".gif", ".tif", ".tiff", ".xml"}:
                     return interrupted("Received an HTML page instead of the requested file.")
                 total = None
                 if resp.status_code == 206:
@@ -722,10 +732,20 @@ def build_default_registry(
                 with partial.open("rb") as stream:
                     for block in iter(lambda: stream.read(1024 * 1024), b""):
                         digest.update(block)
+                inventory = {}
+                if target.suffix.lower() == ".zip":
+                    try:
+                        with zipfile.ZipFile(partial) as archive:
+                            entries = [z.filename for z in archive.infolist() if not z.is_dir()]
+                        inventory = {"member_count": len(entries), "members": [n[:256] for n in entries[:80]],
+                                     "truncated": len(entries) > 80 or any(len(n) > 256 for n in entries)}
+                    except (zipfile.BadZipFile, UnicodeError):
+                        validator.write_text("", encoding="utf-8")
+                        return interrupted("Expected ZIP but received an invalid archive. Verify the public source.")
                 partial.replace(target)
                 validator.unlink(missing_ok=True)
                 return {"ok": True, "url": resp.url, "file_path": str(target), "size_bytes": size,
-                        "sha256": digest.hexdigest(), "content_type": ctype, "resumed_from": offset}
+                        "sha256": digest.hexdigest(), "content_type": ctype, "resumed_from": offset, **inventory}
         except (OSError, requests.RequestException) as exc:
             return interrupted(f"Download interrupted ({type(exc).__name__}). Retry the same URL and path.")
 
@@ -1136,7 +1156,7 @@ def build_default_registry(
 
     registry.register(
         name="extract_paper_sources",
-        description="Fetch Europe PMC full-text XML (when PMCID exists) or an article URL to extract figure captions, GitHub/Zenodo links, and GEO/GSA accessions.",
+        description="Fetch Europe PMC full-text XML (when PMCID exists) or an article URL to extract figure captions, GitHub/Zenodo links, and GEO/GSA accessions. Staged runs save the XML under saved_xml.file_path. Reuse that file and inspect supplementary_files before downloading attachments.",
         parameters={
             "type": "object",
             "properties": {
@@ -1322,7 +1342,7 @@ def build_default_registry(
 
     registry.register(
         name="download_to_job",
-        description="Download a public file (e.g., Nature Source Data .xlsx/.csv/.tsv or reference figure .png/.webp) strictly into jobs/ and return its local path, size, and SHA-256.",
+        description="Download a public file (e.g., Nature Source Data .xlsx/.csv/.tsv or reference figure .png/.webp) strictly into jobs/ and return its local path, size, and SHA-256. ZIP downloads list members. Inspect the archive before fetching individual files.",
         parameters={
             "type": "object",
             "properties": {
@@ -2104,7 +2124,7 @@ class ReActToolAgent:
                     f"【Stage 1 自主来源发现与数据方案决策】目标论文：{paper_query}；目标图号：{figure_id}；任务目录：jobs/{slug}/。\n"
                     f"请严格把所有下载的源数据、参考图、克隆仓库和预处理脚本放在 jobs/{slug}/_work/ 下。\n"
                     "自主完成：1) 锁定 DOI/PMCID 与图注；2) 查找并下载官方参考图与 Source Data / 附表；"
-                    "3) 查找并克隆官方代码仓库，完整阅读目标绘图脚本，记录其核心绘图 API、输入要求与统计逻辑；\n"
+                    "已保存的 saved_xml 直接读取，先核对附件包的成员清单再单独下载缺失项；3) 查找并克隆官方代码仓库，完整阅读目标绘图脚本，记录其核心绘图 API、输入要求与统计逻辑；\n"
                     "4) **自主决定数据路径（严禁停下来让用户选方案）**：\n"
                     "   - 若官方 Source Data / 附表齐全，直接整理并输出 `STATUS: SOURCE_READY`；\n"
                     "   - 若作者官方绘图脚本存在，但部分私有中间结果未公开、而上游 GEO/公开附表可用，请直接下载公开数据完成透明独立重建，在第一行写出 `STATUS: APPROXIMATE_PUBLIC_RECONSTRUCTION` 并列出每组数据的对象级溯源（`AUTHOR_DERIVED` vs `PUBLIC_RECONSTRUCTION`）；\n"
@@ -2156,6 +2176,7 @@ class ReActToolAgent:
         overall_status = "INCOMPLETE"
         prior_handoff = ""
         if isinstance(self.registry, ToolRegistry):
+            self.registry.active_work = work_dir
             self.registry.reference_package = str(Path(reference_package).resolve()) if reference_package else ""
         try:
             for stage_name, step_budget, prompt in stage_specs:
@@ -2292,6 +2313,7 @@ class ReActToolAgent:
                     break
         finally:
             if isinstance(self.registry, ToolRegistry):
+                self.registry.active_work = None
                 self.registry.reference_package = ""
             self._active_figure = ""
             self._budget = self._case = None

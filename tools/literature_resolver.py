@@ -5,7 +5,10 @@ with honest status reporting—never fabricates DOIs, repository links, or full-
 """
 from __future__ import annotations
 
+import hashlib
 import json
+from pathlib import Path
+import tempfile
 import os
 import re
 import xml.etree.ElementTree as ET
@@ -233,6 +236,34 @@ def _parse_epmc_xml(xml_text: str, figure_id: str = "") -> dict[str, Any]:
             if number and int(number.group()) == int(target_num) and family == target_type:
                 matched_figures.append(entry)
 
+    # JATS stores figure source tables separately from <fig>. Report the
+    # literal href (often a ZIP member), never guess an external download URL.
+    attachments = []
+    seen = set()
+    for supplement in root.iter("supplementary-material"):
+        for node in supplement.iter():
+            href = node.get("{http://www.w3.org/1999/xlink}href") or node.get("href")
+            if not href or node.tag not in {"supplementary-material", "media", "graphic"}:
+                continue
+            caption = node.find("caption")
+            if caption is None:
+                caption = supplement.find("caption")
+            label = supplement.find("label")
+            title = " ".join(_xml_text(el) for el in (label, caption) if el is not None).strip()
+            if (href, title) in seen:
+                continue
+            seen.add((href, title))
+            # A cross-reference buried in a table description is not evidence
+            # that the file is source data for that figure.
+            match = re.match(
+                r"(?i)^(?:source\s+data\s*(?:for\s+)?[:\-–]?\s*)?"
+                r"((?:(?:extended[ _.-]*data|supplement(?:al|ary)?)\s*)?"
+                r"fig(?:ure)?[ ._-]*s?(\d+))(?!\d)", title)
+            related = bool(match and target_num and int(match[2]) == int(target_num)
+                           and figure_type(match[1]) == target_type)
+            attachments.append({"href": href, "label": title[:300], "matches_figure": related})
+    attachments.sort(key=lambda item: not item["matches_figure"])
+
     availability_sections: list[dict[str, str]] = []
     keywords = (
         "availability",
@@ -264,6 +295,8 @@ def _parse_epmc_xml(xml_text: str, figure_id: str = "") -> dict[str, Any]:
 
     return {
         "figure_count": len(figures),
+        "attachment_count": len(attachments),
+        "supplementary_files": attachments[:40],
         "matched_figures": matched_figures[:3],
         "all_figure_labels": [f["label"] or f["id"] for f in figures[:25]],
         "availability_sections": availability_sections[:10],
@@ -277,6 +310,8 @@ def extract_paper_sources(
     doi: str = "",
     url: str = "",
     figure_id: str = "",
+    *,
+    evidence_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Fetch Europe PMC full-text XML (when PMCID exists) or cleanly fetch a direct URL."""
     resolved_pmcid = pmcid.strip()
@@ -294,6 +329,19 @@ def extract_paper_sources(
             resp = _http_get(xml_url, headers={"Accept": "application/xml, text/xml, */*"}, timeout=30)
             if resp.status_code == 200 and "<article" in resp.text[:1000]:
                 parsed = _parse_epmc_xml(resp.text, figure_id=figure_id)
+                if evidence_dir is not None:
+                    digest = hashlib.sha256(resp.content).hexdigest()
+                    target = evidence_dir / ("fulltext-" + digest[:16] + ".xml")
+                    try:
+                        evidence_dir.mkdir(parents=True, exist_ok=True)
+                        with tempfile.TemporaryDirectory(dir=evidence_dir) as tmp:
+                            pending = Path(tmp) / target.name
+                            pending.write_bytes(resp.content)
+                            pending.replace(target)
+                        parsed["saved_xml"] = {"file_path": str(target), "sha256": digest,
+                                               "size_bytes": len(resp.content)}
+                    except OSError as exc:
+                        parsed["xml_save_error"] = type(exc).__name__
                 return {
                     "access_status": "open_access_xml",
                     "source_url": xml_url,
