@@ -40,6 +40,7 @@ Your job is to give the plotting agent crystal-clear, brutally honest, spatially
 STRICT RULES:
 1. NEVER hallucinate unseen details; only report what is visibly present in the images.
 2. Separate **fixable rendering/layout/styling defects** (`blocking_defects`) from **legitimate data differences** (`expected_data_differences`, e.g., when status is `APPROXIMATE_PUBLIC_RECONSTRUCTION`, total gene count or sector arc ratios may differ slightly and MUST NOT be fabricated to mimic the reference).
+   Score rendering fidelity separately from data provenance. Do not deduct visual points solely for differences in supported observations, counts or data-driven positions. Still flag omitted layers, wrong ordering rules, swapped encodings and incorrect normalization. Never infer that an unexplained omission is justified by the status alone.
 3. Publication subfigure corner letters (`a`, `b`, `c`, `d`) MUST NOT appear on the reproduced figure by default: if the Generated figure still draws a corner panel letter (`a`/`b`/`c`/`d`), flag it as a defect; if the Reference has `a`/`d` and the Generated omits it, that is CORRECT (do NOT ask the agent to add `a`/`b`/`c`/`d`!).
 4. Check ordinary spines, borders and ticks for crispness (default 0.5–0.75 pt). Compare the ratio of divider to tick thickness at equal panel scale. Preserve intentional hierarchy. Flag half-occluded, missing, excessively heavy or thin separators only when the reference supports that difference.
 5. Be concrete and geometric in every defect: name the exact region (`H1`–`H4`, `T1`–`T4` text-collision crops, or clock position / subplot), describe what Reference shows vs what Generated shows, and give an exact actionable fix instruction (e.g., rotation angle `start.degree`, track order inner-to-outer, radial vs tangential text facing, enlarging outer ring radius or reducing peripheral label font size / increasing label spacing to eliminate EVERY text overlap, moving significance stars outside gene labels, matching color family/saturation/alpha, removing label clipping, fixing legend placement).
@@ -387,6 +388,20 @@ def _parse_json_lenient(raw_text: str) -> dict[str, Any]:
     }
 
 
+def label_guidance(overlaps: int, clipped: int) -> str:
+    hints = []
+    if clipped:
+        hints.append("Measure the rotated bounds of clipped labels. Move only affected anchors "
+                     "inside the canvas, reserving space for the full string and its stroke.")
+    if overlaps:
+        hints.append("Separate colliding labels locally using measured widths, independent tick "
+                     "and title offsets, or baseline adjustments. Check neighboring labels.")
+    if hints:
+        hints.append("Keep every label and the plot scale. Recheck both collisions and clipping "
+                     "after each change. Do not move all labels outward or shrink the whole plot.")
+    return " ".join(hints)
+
+
 def critique_figure_pair(
     provider: Any,
     generated_image: str | Path,
@@ -438,11 +453,13 @@ def critique_figure_pair(
         f"- {h['id']} ({h['location']}, norm_box={h['bbox_norm']}, diff={h['mean_diff']})"
         for h in diff_info["hotspots"]
     )
+    label_hint = label_guidance(text_audit_summary["collision_count"], text_audit_summary["clipped_count"])
     user_prompt = (
         f"Visual QA Round: {round_index}\n"
         f"Figure Context: {figure_context or 'Scientific figure reproduction'}\n"
         "Use color centers to inspect reversed order, orientation or palette mapping. "
         "Centers can also shift with different data. Do not force coordinates or alter data to match them.\n"
+        f"{label_hint}\n"
         f"Quantitative Alignment Metrics: {json.dumps(diff_info['metrics'], ensure_ascii=False)}\n"
         f"Deterministic PDF Text Collision & Clipping Audit: {json.dumps(text_audit_summary, ensure_ascii=False)}\n"
         f"Auto-Detected Top-4 Color/Spatial Discrepancy Hotspots:\n{hotspots_desc}\n\n"
@@ -497,7 +514,7 @@ def critique_figure_pair(
                     "category": "labels_and_typography",
                     "reference_observation": "Text labels, ticks, and significance annotations remain clearly separated with zero overlapping letters or page clipping.",
                     "generated_observation": f"Deterministic PDF OBB audit detected {col_cnt} overlapping text-label pairs and {clip_cnt} clipped labels: {text_audit_summary['top_collisions'][:6]}",
-                    "fix_instruction": "Eliminate ALL text overlaps and clipping by enlarging the label-ring / plotting radius toward the canvas bounds, adjusting peripheral label font size/cex or repel spacing to match available pitch, and pushing outer significance marks beyond the longest radial label.",
+                    "fix_instruction": label_hint,
                 },
             )
         critique["verdict"] = "NEEDS_REFINEMENT"

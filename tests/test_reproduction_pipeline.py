@@ -1046,6 +1046,26 @@ class ReproductionTests(unittest.TestCase):
         args["candidates"] = [str(self.root / "jobs/wrong/plot.pdf")]
         self.assertFalse(json.loads(registry.execute("compare_label_layouts", args))["ok"])
 
+    @patch("agent.react_tool_agent.critique_figure_pair", return_value={"ok": True})
+    def test_visual_receives_source_category_only(self, critique):
+        from tools.visual_critic import label_guidance
+        registry = build_default_registry(self.root, provider=Mock())
+        registry.active_work = self.work
+        for status in ["SOURCE_READY", "APPROXIMATE_PUBLIC_RECONSTRUCTION"]:
+            (self.work / "stage_handoff.json").write_text(json.dumps({"stages": {
+                "stage1_discovery": {"status": "completed", "answer_excerpt":
+                                     f"STATUS: {status}\nprivate discovery narrative"}}}))
+            args = {"generated_image": str(self.package / "example_output/preview.png"),
+                    "reference_image": str(self.package / "figure_ref/original_figure.png"),
+                    "output_dir": str(self.work / "visual_audit")}
+            self.assertTrue(json.loads(registry.execute("visual_critique_figures", args))["ok"])
+            context = critique.call_args.kwargs["figure_context"]
+            self.assertIn(status, context)
+            self.assertNotIn("private", context)
+        self.assertIn("inside the canvas", label_guidance(0, 2))
+        self.assertIn("measured widths", label_guidance(2, 0))
+        self.assertEqual(label_guidance(0, 0), "")
+
     def test_visual_binding(self):
         review = self.work / "visual_audit/round_1/critique_round_1.json"
         review.parent.mkdir(parents=True)

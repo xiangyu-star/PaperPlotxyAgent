@@ -1339,6 +1339,16 @@ def build_default_registry(
         out_p = _resolve_path(output_dir, job=True)
         out_p.relative_to(_active_case())
 
+        if registry.active_work is not None:
+            # Forward only a fixed enum, never past narrative or data from another case.
+            try:
+                receipt = json.loads((registry.active_work / "stage_handoff.json").read_bytes())
+                discovery = receipt["stages"]["stage1_discovery"]
+                status = STATUS_PATTERN.search(discovery["answer_excerpt"])
+                if status and discovery.get("status") == "completed":
+                    figure_context = f"Recorded discovery status: {status[1].upper()}. {figure_context}"
+            except (OSError, ValueError, TypeError, KeyError):
+                pass
         return critique_figure_pair(
             provider=_get_vision_provider(),
             generated_image=gen_p,
@@ -1803,7 +1813,7 @@ def replay_archive(archive: Path, execute: Callable) -> str:
     return ""
 
 
-STATUS_PATTERN = re.compile(r"(?im)^[ \t>*#`-]*STATUS[*` \t]*[:：][*` \t]*(?:SOURCE_READY|APPROXIMATE_PUBLIC_RECONSTRUCTION)\b")
+STATUS_PATTERN = re.compile(r"(?im)^[ \t>*#`-]*STATUS[*` \t]*[:：][*` \t]*(SOURCE_READY|APPROXIMATE_PUBLIC_RECONSTRUCTION)\b")
 BLOCKED_PATTERN = re.compile(r"(?im)^[ \t>*#`-]*(?:(?:STATUS|(?:阶段)?状态)[*` \t]*[:：][*` \t]*)?BLOCKED\b")
 
 
