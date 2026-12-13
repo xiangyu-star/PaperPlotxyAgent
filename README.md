@@ -164,3 +164,19 @@ python workflow_training_v0/10_agent_development/tests/test_state_engine.py
 - 接入多模态视觉 Rubric 自动评分器（结合 `visual_compare_figures` 输出结构化验收报告）；
 - 补齐本地长篇论文 PDF 的分块检索（RAG）与方法参数自动抽取；
 - 对接前端模板包实现后端契约到 PlotXY 交互网页的自动化端到端测试。
+
+### 隔离盲测
+
+已有成图、旧输入和脚本仅供人类事后对照。每次运行创建全新的 Linux 容器，从 Git 提交中选取智能体运行代码和随仓库维护的复现 Skill。容器单独读取校验过的 GSEA 排版示例，模型根据论文标识和图号自行查找公开来源。在线检索仍开启，因而本测试衡量的是无本地历史资料时的复现能力。
+
+在 Docker Desktop 启动后，从项目根目录运行。正式运行前在当前进程中设置模型服务的环境变量。预检不调用模型。
+
+~~~powershell
+python scripts/blind_trial.py --build
+python scripts/blind_trial.py --preflight --style "$HOME/Downloads/gsea-analysis-example.zip" --output jobs/preflight-001
+python scripts/blind_trial.py --paper "<DOI>" --figure "<图号>" --style "$HOME/Downloads/gsea-analysis-example.zip" --output jobs/trial-001
+~~~
+
+每次指定未使用的输出目录。固定容器名限制同一 Docker 引擎一次只运行一组。输入目录只读，唯一可写的宿主目录是本次新建的空 jobs。输入清单 inputs.json 记录代码版本、镜像标识、任务参数和各文件 SHA-256。原始日志 run.log 和清单保存在容器外。正式盲测没有续跑选项，修复后需要用新目录重新测试并分别记录结果。
+
+通用复现命令仍支持断点续跑，不能将续跑成绩记作首次盲测成绩。示例包由使用者在本机提供，内容变化需要先复核再调整校验值。

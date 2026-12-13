@@ -1,0 +1,55 @@
+import hashlib
+import io
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+from zipfile import ZipFile
+
+from scripts import blind_trial as blind
+from skills_runtime.backend_skill_bridge import BackendSkillBridge
+
+
+class BlindTrialTests(unittest.TestCase):
+    def test_snapshot_only_contains_runtime_and_approved_style(self):
+        buf = io.BytesIO()
+        approved = ["main.py", blind.SKILL+"/SKILL.md", blind.SKILL+"/scripts/new_case.py",
+                    "agent/react_tool_agent.py", "tools/visual_critic.py"]
+        denied = ["jobs/b01/main.py", "workflow_training_v0/agent/demo.py", ".env", "tools/cache/data.tsv",
+                  "examples/plot.R", "tools/../answer.py", "data/output.zip", "tests/test.py",
+                  blind.SKILL+"/examples/answer.zip", blind.SKILL+"/scripts/inputs.csv"]
+        with ZipFile(buf, "w") as archive:
+            for name in approved + denied:
+                archive.writestr(name, b"demo")
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "input"
+            dest.mkdir()
+            style = Path(tmp) / "reference.zip"
+            style.write_bytes(b"unapproved")
+            with self.assertRaises(ValueError):
+                blind.snapshot(dest, style, "HEAD")
+            self.assertFalse(list(dest.iterdir()))
+            style.write_bytes(b"approved")
+            with patch.object(blind, "STYLE_SHA", hashlib.sha256(b"approved").hexdigest()), \
+                    patch.object(blind, "git", return_value=buf.getvalue()):
+                manifest = blind.snapshot(dest, style, "HEAD")
+            self.assertEqual(set(manifest), set(approved + [blind.STYLE]))
+            self.assertEqual(set(manifest), {p.relative_to(dest).as_posix() for p in dest.rglob("*") if p.is_file()})
+
+    def test_trial_does_not_reuse_an_output_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(FileExistsError):
+                blind.trial("paper", "Fig 1", None, Path(tmp))
+        args = blind.command("runtime", "empty", "image", [])
+        self.assertEqual([args[i+1] for i,a in enumerate(args) if a=="--mount"],
+                         ["type=bind,source=runtime,target=/app,readonly",
+                          "type=bind,source=empty,target=/app/jobs"])
+        self.assertNotIn("--resume", args)
+        self.assertNotIn("OPENAI_API_KEY", " ".join(args))
+
+    def test_reference_supplied_to_final_browser_check(self):
+        bridge = BackendSkillBridge()
+        with patch.object(bridge, "_run_script") as run:
+            bridge.run_report_audit("package", blind.STYLE)
+            run.assert_called_once_with("audit_gsea_report.py",
+                                        [str(Path("package").resolve()), str(Path(blind.STYLE).resolve())])

@@ -1,0 +1,162 @@
+"""Run one fresh Docker trial. Only the engine, bundled skill and pinned style ZIP enter."""
+import argparse
+import hashlib
+import io
+import json
+import os
+from pathlib import Path, PurePosixPath
+import subprocess
+import tempfile
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[1]
+STYLE_SHA = "233d762305bad7bc96772bfeeac5204755deec873bc1f1db2a2e34e100825ab8"
+STYLE = "gsea-analysis-example.zip"
+SKILL = ".agents/skills/paper-figure-reproduction-backend"
+MODULES = ("agent", "providers", "skills_runtime", "tools", "workflows")
+IMAGE = "paperplot-blind:local"
+# Consume the credential through stdin, never via docker inspect, argv or a file.
+ENTRY = """
+import os,sys,json,runpy,pathlib
+root = pathlib.Path('/app')
+assert list((root/'jobs').iterdir()) == []
+assert not any((root/p).exists() for p in ['.env','.git','workflow_training_v0','tests','examples','archives'])
+assert not os.access(root,os.W_OK)
+assert not pathlib.Path('/var/run/docker.sock').exists()
+assert (root/'gsea-analysis-example.zip').is_file()
+assert (root/'.agents/skills/paper-figure-reproduction-backend/SKILL.md').is_file()
+os.makedirs(os.environ['HOME'],exist_ok=True)
+import main,agent.react_tool_agent
+from skills_runtime.backend_skill_bridge import BackendSkillBridge
+from zipfile import ZipFile
+skill = BackendSkillBridge(root)
+assert skill.skill_dir.is_relative_to(root)
+assert (skill.skill_dir / "SKILL.md").read_text(encoding="utf8")
+with ZipFile(root/'gsea-analysis-example.zip') as style:
+    assert style.testzip() is None
+    assert all(any(p.endswith(name) for p in style.namelist()) for name in
+               ('GSEA_cn.html','GSEA_en.html','GSEA_cn.Rmd','GSEA_en.Rmd','report_style.css'))
+print("Bundled skill and bilingual GSEA reference verified.")
+if sys.argv[1:] == ['--preflight']:
+    print('Clean input boundary verified.')
+    sys.exit(0)
+os.environ.update(json.loads(sys.stdin.readline()))
+sys.argv[0]='main.py'
+main.main()
+"""
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args], cwd=ROOT)
+
+
+def permitted(name):
+    p = PurePosixPath(name)
+    if p.is_absolute() or ".." in p.parts or "\\" in name:
+        return False
+    if name == "main.py":
+        return True
+    if len(p.parts) == 2 and p.parts[0] in MODULES:
+        return p.suffix == ".py"
+    if not p.is_relative_to(SKILL):
+        return False
+    rel = p.relative_to(SKILL)
+    return (str(rel) == "SKILL.md"
+            or (rel.parent.as_posix() == "scripts" and p.suffix in {".py", ".css", ".js"})
+            or (rel.parent.as_posix() in {"references", "templates", "examples"} and p.suffix == ".md")
+            or (rel.parent.as_posix() == "assets/protected-template"
+                and p.suffix in {".json", ".template", ".css"}))
+
+
+def snapshot(dest, style, commit):
+    data = style.read_bytes()
+    if hashlib.sha256(data).hexdigest() != STYLE_SHA:
+        raise ValueError("Use the approved GSEA style archive. Its checksum does not match.")
+    hashes = {STYLE: STYLE_SHA}
+    (dest / STYLE).write_bytes(data)
+    raw = git("archive", "--format=zip", commit, "main.py", *MODULES, SKILL)
+    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+        for item in archive.infolist():
+            if item.is_dir() or not permitted(item.filename):
+                continue
+            path = dest / item.filename
+            path.parent.mkdir(parents=True, exist_ok=True)
+            content = archive.read(item)
+            path.write_bytes(content)
+            hashes[item.filename] = hashlib.sha256(content).hexdigest()
+    for required in ["main.py", SKILL+"/SKILL.md", SKILL+"/scripts/new_case.py"]:
+        if required not in hashes:
+            raise ValueError("Incomplete runtime snapshot")
+    return hashes
+
+
+def build():
+    with tempfile.TemporaryDirectory() as tmp:
+        for src, dest in [("docker/Blind.Dockerfile", "Dockerfile"), ("requirements.txt", "requirements.txt")]:
+            (Path(tmp) / dest).write_bytes(git("show", "HEAD:"+src))
+        subprocess.run(["docker", "build", "-t", IMAGE, tmp], check=True)
+
+
+def command(runtime, jobs, image_id, task):
+    return ["docker", "run", "--rm", "-i", "--name", "paperplot-blind-worker",
+            "--user", "10001:10001", "--cap-drop=ALL", "--security-opt=no-new-privileges",
+            "--read-only", "--tmpfs", "/tmp:rw,exec,nosuid,mode=1777", "--shm-size=512m",
+            "--env", "HOME=/tmp/home", "--env", "OPENBLAS_NUM_THREADS=1",
+            "--mount", f"type=bind,source={runtime},target=/app,readonly",
+            "--mount", f"type=bind,source={jobs},target=/app/jobs",
+            "--workdir", "/app", image_id, "python", "-Bu", "-c", ENTRY, *task]
+
+
+def trial(paper, figure, style, target, preflight=False):
+    target = target.resolve()
+    target.mkdir(parents=True, exist_ok=False)
+    jobs = target / "jobs"
+    jobs.mkdir()
+    if os.name != "nt":
+        jobs.chmod(0o777)
+    commit = git("rev-parse", "HEAD").decode().strip()
+    image_id = subprocess.check_output(["docker", "image", "inspect", IMAGE, "--format", "{{.Id}}"]).decode().strip()
+    task = ["--preflight"] if preflight else ["react-pipeline", paper, figure, "--case-name", "trial",
+                                              "--reference-package", "/app/"+STYLE]
+    credentials = {} if preflight else {k: os.environ[k] for k in (
+        "OPENAI_API_KEY", "OPENAI_MODEL", "OPENAI_BASE_URL", "OPENAI_REASONING_EFFORT") if k in os.environ}
+    if not preflight and not credentials.get("OPENAI_API_KEY"):
+        raise ValueError("OPENAI_API_KEY is required")
+    with tempfile.TemporaryDirectory() as tmp:
+        runtime = Path(tmp)
+        if os.name != "nt":
+            runtime.chmod(0o755)
+        files = snapshot(runtime, style, commit)
+        (runtime / "jobs").mkdir()
+        record = dict(commit=commit, image_id=image_id, task=task, files=files,
+                      mounts={"/app":"read-only", "/app/jobs":"empty"}, resume=False)
+        (target / "inputs.json").write_text(json.dumps(record, indent=2), encoding="utf-8")
+        with (target / "run.log").open("xb") as log:
+            proc = subprocess.run(command(runtime, jobs, image_id, task),
+                                  input=(json.dumps(credentials)+"\n").encode(), stdout=log, stderr=log)
+        if proc.returncode and (preflight or proc.returncode != 1 or not (jobs / "trial/_work/stage_handoff.json").exists()):
+            raise RuntimeError(f"Trial exited {proc.returncode}. See {target / 'run.log'}")
+    if preflight:
+        return "PREFLIGHT"
+    report = json.loads((jobs / "trial/_work/stage_handoff.json").read_bytes())
+    status = report["overall_status"]
+    if proc.returncode and status in ("COMPLETED", "INCOMPLETE"):
+        raise RuntimeError("Check run.log for an unexpected exit")
+    return status
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--build", action="store_true")
+    parser.add_argument("--preflight", action="store_true")
+    parser.add_argument("--style", type=Path)
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--paper")
+    parser.add_argument("--figure")
+    args = parser.parse_args()
+    if args.build:
+        build()
+    elif args.output and args.style and (args.preflight or (args.paper and args.figure)):
+        print(trial(args.paper, args.figure, args.style, args.output, args.preflight))
+    else:
+        parser.error("Specify --build or --style and --output plus either --preflight or --paper and --figure")

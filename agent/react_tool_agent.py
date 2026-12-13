@@ -123,6 +123,7 @@ class ToolRegistry:
     """Lightweight registry mapping tool names to OpenAI tool schemas and callables."""
 
     def __init__(self):
+        self.reference_package = ""
         self._schemas: dict[str, dict] = {}
         self._handlers: dict[str, Callable[..., Any]] = {}
 
@@ -810,6 +811,7 @@ def build_default_registry(
             "--language", language,
             "--delivery-profile", delivery_profile,
         ]
+        reference_package = registry.reference_package or reference_package
         if reference_package.strip():
             args.extend(["--reference-package", reference_package.strip()])
         res = bridge.run_new_case(args)
@@ -828,7 +830,9 @@ def build_default_registry(
             return static
         # A clean static audit alone cannot detect a broken switcher, stale
         # translated defaults, side-by-side figures or mobile overflow.
-        check = bridge.run_report_audit(pkg)
+        style = registry.reference_package
+        check = (bridge.run_report_audit(pkg, style) if style.lower().endswith(".zip")
+                 else bridge.run_report_audit(pkg))
         if not check["passed"]:
             check["stderr"] = "Offline HTML check: " + check["stderr"]
             return check
@@ -2151,6 +2155,8 @@ class ReActToolAgent:
         self._active_figure = figure_id
         overall_status = "INCOMPLETE"
         prior_handoff = ""
+        if isinstance(self.registry, ToolRegistry):
+            self.registry.reference_package = str(Path(reference_package).resolve()) if reference_package else ""
         try:
             for stage_name, step_budget, prompt in stage_specs:
                 earlier = previous.get(stage_name, {})
@@ -2285,6 +2291,8 @@ class ReActToolAgent:
                 if last["status"] != "completed":
                     break
         finally:
+            if isinstance(self.registry, ToolRegistry):
+                self.registry.reference_package = ""
             self._active_figure = ""
             self._budget = self._case = None
             self.max_steps = original_budget
