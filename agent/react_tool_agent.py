@@ -55,7 +55,7 @@ from tools.parameter_bindings import r_lookup_hints
 from tools.reference_outline import outline_issues, parameter_table_issues, reference_outline
 from tools.visual_critic import critique_figure_pair, orientation_check
 from tools.pdf_text_audit import audit_pdf_text_collisions, compare_label_layouts
-from agent.step_budget import StepBudget
+from agent.step_budget import PREVIEW_PDF, PREVIEW_PNG, StepBudget
 from providers.llm_provider import APIError, QuotaExhausted, TokenBudgetReached
 
 
@@ -114,7 +114,9 @@ DEFAULT_SYSTEM_PROMPT = (
     "Section 3 directory tree uses Unicode box-drawing (`├──`, `└──`, `│   `) inside ```` ```text ````; "
     "Section 6 groups all parameters using <pre data-parameter-rows=...><code>raw text</code></pre> with an HTML-escaped JSON array of [name, displayed default, localized meaning] strings, enabling table/raw toggles, copy, Boolean badges and swatches. "
     "Section 8 (`输出文件解释`) embeds one frameless `.figure-preview-inline` block with two stacked figures (0-space HTML indentation so Pandoc never escapes them!) showing reproduced preview + reference crop; "
-    "Use title and date only. No byline, subtitle, external source link or download button. Chapter 13 has an integration table and contract excerpt. Chapter 14 has a table of computed checks and actual outcomes.\n"
+    "Use title and date only. No byline, subtitle, external source link or download button. Chapter 13 has one integration table, a short contract read and its output. "
+    "Chapter 14 contains ONLY one computed results table. Hide its source (echo=FALSE or hide-input) and all table-building code. "
+    "Keep run and render commands in chapter 10 and internal status codes in the work log.\n"
     "   - Clean, idiomatic delivered code (STRICT): Write clean, human-readable `main.R`/`plot.R`/`main.py`/`plot.py` with one statement per line, clear section comments, and consistent indentation. NEVER code-golf or chain multiple statements per line with `;`.\n"
     "   - Publication Artwork & Adobe Illustrator Standards (STRICT, aligned with Nature Portfolio official guidelines — see `references/publication-artwork-standards.md`):\n"
     "     * Measure physical panel width from the published PDF or estimate crop width / full figure width times the actual "
@@ -1265,6 +1267,16 @@ def build_default_registry(
         target.unlink()
         return {"ok": True, "deleted": True, "path": str(target)}
 
+    def _check_render(pkg: Path, result: dict) -> dict:
+        if result["ok"]:
+            style = registry.reference_package
+            reference = style if style.lower().endswith(".zip") else None
+            audit = bridge.run_report_audit(pkg, reference, static_only=True)
+            result["ok"] = audit["passed"]
+            if not audit["passed"]:
+                result["manual_issues"] = (audit["stderr"] or audit["stdout"])[:4800]
+        return result
+
     def _render_bilingual_reports(package_dir: str) -> dict:
         """Render bilingual manuals into offline OmicsForge-themed HTML.
 
@@ -1320,13 +1332,13 @@ def build_default_registry(
                 except Exception as e:
                     all_ok = False
                     rendered.append({"ipynb": nb.name, "ok": False, "error": f"{type(e).__name__}: {e}"})
-            return {
+            return _check_render(pkg, {
                 "ok": all_ok,
                 "mode": "python_ipynb_omicsforge",
                 "package_dir": str(pkg),
                 "css_synced": css_synced,
                 "reports": rendered,
-            }
+            })
 
         # R package mode (*.Rmd -> *.html via Rscript + pandoc, preserving OmicsForge theme)
         rscript = _find_rscript()
@@ -1381,14 +1393,14 @@ def build_default_registry(
                 all_ok = False
                 rendered.append({"rmd": rmd.name, "ok": False, "error": str(e)})
 
-        return {
+        return _check_render(pkg, {
             "ok": all_ok,
             "mode": "r_rmd_omicsforge",
             "package_dir": str(pkg),
             "css_synced": css_synced,
             "pandoc_dir": pandoc_dir,
             "reports": rendered,
-        }
+        })
 
     def _build_release_zip(package_dir: str, zip_name: str = "") -> dict:
         """Clean __pycache__, enforce 0-ERROR audit_package.py gate, and build release ZIP + SHA-256."""
@@ -1565,6 +1577,8 @@ def build_default_registry(
                     "orientation": orientation, "local_diagnostics": local,
                     "next_action": "No visual approval. Address local diagnostics before retrying the review."}
 
+        if review.get("ok") and (review.get("reviewed_files") or {}).get(PREVIEW_PDF):
+            review = {**review, "reviewed_pdf_content": _pdf_content_digest(assets[1])}
         receipt = out_p / f"round_{round_index}" / f"critique_round_{round_index}.json"
         if key and review.get("ok") and receipt.is_file() and review.get("reference_extent") != "uncertain":
             latest_visual.update(key=key, receipt=receipt, review=review,
@@ -2133,13 +2147,36 @@ def parameter_issue(package: Path) -> str:
     return lookup_error or compact_output_issue(package, contract)
 
 
+def _pdf_content_digest(path: Path) -> str:
+    """Fingerprint rendered pages and PDF text without including document metadata."""
+    if not path.is_file():
+        return ""
+    import pymupdf
+
+    digest = hashlib.sha256()
+    try:
+        with pymupdf.open(path) as document:
+            for page in document:
+                width, height = page.rect.width, page.rect.height
+                if not width or not height:
+                    return ""
+                scale = min(4.0, 1600 / max(width, height))
+                pixels = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale))
+                digest.update(repr((page.mediabox, page.cropbox, page.rotation, page.get_texttrace(),
+                                    pixels.width, pixels.height)).encode())
+                digest.update(pixels.samples_mv)
+    except (OSError, RuntimeError, ValueError):
+        return ""
+    return digest.hexdigest()
+
+
 def repair_snapshot(case: Path, stage: str) -> dict[str, str]:
     """Fingerprint meaningful stage output, excluding logs, timestamps and model prose."""
     package = case / "package"
     paths = [package / "backend_contract.json"]
     if stage == "stage2_reconstruction":
         paths.extend(package / name for name in (
-            "main.py", "plot.py", "main.R", "plot.R", "example_output/preview.png",
+            "main.py", "plot.py", "main.R", "plot.R", PREVIEW_PNG,
             "example_output/preview.resolved_parameters.json"))
     elif stage == "stage1_discovery":
         work = case / "_work"
@@ -2177,9 +2214,13 @@ def repair_snapshot(case: Path, stage: str) -> dict[str, str]:
         return {}
     snapshot = {path.relative_to(package).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
                 for path in paths if path.is_file() and path.stat().st_size}
+    if stage == "stage2_reconstruction":
+        pdf_digest = _pdf_content_digest(package / PREVIEW_PDF)
+        if pdf_digest:
+            snapshot[PREVIEW_PDF] = pdf_digest
     # Before the first plot, staged source generators can precede a render.
     # After that, only a changed plot, contract or implementation buys steps.
-    if stage == "stage2_reconstruction" and "example_output/preview.png" in snapshot:
+    if stage == "stage2_reconstruction" and PREVIEW_PNG in snapshot:
         return snapshot
     for path in (case / "_work").glob("*"):
         if (path.suffix.lower() in {".r", ".py", ".rmd", ".ipynb", ".md", ".txt"}
@@ -2712,26 +2753,26 @@ class ReActToolAgent:
                         guidance = ("视觉服务未完成评审。先检查本地的文字、裁切、方向和色块位置诊断。"
                                     "不要凭单一指标修改数据或反复提交相同图片，恢复后仍须正式复核。")
                     if isinstance(outcome, dict) and (outcome.get("passed") or outcome.get("ok")):
+                        reconstruction_review = (budget and budget.stage == "stage2_reconstruction"
+                                                 and fn_name == "visual_critique_figures")
+                        fresh_review = reconstruction_review and budget.fresh_review(outcome)
                         if fn_name != "visual_critique_figures" or (
-                                not outcome.get("blocking_defects") and outcome.get("convergence_status")
+                                (not reconstruction_review or fresh_review)
+                                and not outcome.get("blocking_defects") and outcome.get("convergence_status")
                                 in {"PASSED", "CONVERGED_READY_FOR_RELEASE"}):
                             checks.append(fn_name)
-                        elif budget and budget.stage == "stage2_reconstruction":
+                        elif fresh_review and outcome.get("blocking_defects"):
                             guidance = ("视觉评审执行完毕，图仍未通过。优先解决 blocking_defects 后重画并复核。"
                                         "不要开始编写手册或交付审计。")
-                        if budget and budget.stage == "stage2_reconstruction" and fn_name == "visual_critique_figures":
-                            if not outcome.get("reused_review"):
-                                pending_revision = None
-                            issues = outcome.get("blocking_defects") or []
-                            digest = (outcome.get("reviewed_files") or {}).get("example_output/preview.png")
-                            if issues and digest and not outcome.get("reused_review"):
+                        if fresh_review:
+                            pending_revision = None
+                            if outcome.get("blocking_defects"):
                                 self.max_steps += budget.reserve_first_revision(outcome, self.max_steps - step)
-                                pending_revision = (step, digest)
+                                pending_revision = (step, fresh_review)
                                 guidance += ("先落实明确的修复，再单独核实有争议的项目。集中核对一到两轮后，"
                                              "直接改绘图代码并重画。预留重渲染及再次评审的时间。"
                                              "不要反复检索已经返回的评审，不能为贴合图形改动原始数据。")
-                        pivot = (budget.observe_layout(outcome)
-                                 if budget and fn_name == "visual_critique_figures" else "")
+                        pivot = budget.observe_layout(outcome) if fresh_review else ""
                         if fn_name == "visual_critique_figures" and outcome.get("reused_review"):
                             guidance += ("这次图像和上次完全相同，已复用原评审。不要仅换轮次或改说明重复送审。"
                                          "核实修改是否写入默认配置和实际出图代码，并检查新图指纹。")
@@ -2784,8 +2825,13 @@ class ReActToolAgent:
                                 "final_answer": "中英文手册已渲染并核对预览，进入离线浏览器验收。"}
                     guidance += "手册渲染完成。请修正以下结构差异并重新渲染，保留已确认的图形。\n" + problem
                 if pending_revision and step - pending_revision[0] in (3, 6):
-                    preview = self._case / "package/example_output/preview.png"
-                    if preview.is_file() and hashlib.sha256(preview.read_bytes()).hexdigest() == pending_revision[1]:
+                    package = self._case / "package"
+                    png = package / PREVIEW_PNG
+                    expected_png, expected_pdf, _ = pending_revision[1]
+                    current_png = hashlib.sha256(png.read_bytes()).hexdigest() if png.is_file() else ""
+                    current_pdf = _pdf_content_digest(package / PREVIEW_PDF) if expected_pdf else ""
+                    if (not current_png or (expected_pdf and not current_pdf)
+                            or (current_png, current_pdf) == (expected_png, expected_pdf)):
                         budget.events.append({"stage": budget.stage, "step": budget.used,
                                               "event": "revision_without_render"})
                         guidance += ("本轮反馈后默认预览仍未更新。先完成已确认的修改并运行默认绘图命令，"
@@ -2923,8 +2969,8 @@ class ReActToolAgent:
                 (
                     f"【Stage 3 GSEA 对齐 14 章双语手册编写与离线 OmicsForge HTML 渲染】针对 jobs/{slug}/package：\n"
                     "1) 先读 get_skill_guidance(stage='manuals')，如有 next_offset 继续读取。按后端语言编写严格对齐 PlotXY GSEA 14 章蓝图的双语手册：Python 包编写 `*_cn.ipynb`/`*_en.ipynb`（禁留 `.Rmd`），R 包编写 `*_cn.Rmd`/`*_en.Rmd`。页首只放图名与日期。第 13 章用调用约定表与契约摘要，第 14 章用实际检查结果表。预览和来源不添加外链；\n"
-                    "2) 必须满足全部排版门禁：Section 1 内含 `.hero-note` + 4 卡片 `.summary-grid`（禁止 Section 1 上方堆表）、14 章精确中英文 H1 标题与分层 H2 子节、第 4 章按输入总览和字段示例、第 6 章按参数组、第 7 章按参数、路径和调用示例、第 9 章按结果表和统计摘要设置有正文的 ## 二级标题，沿用示例包分节位置，标题内容按真实文件调整。第 3 章标准 Unicode `├──`/`└──` 目录树、第 6 章沿用脚手架动态参数表，契约逐项提供 meaning_cn 和 meaning，完整列出全部 80–100 参数、第 8 章内用 `.figure-preview-inline` 无外框单列展示复现图与原图裁片（.figure-comparison 内两个 figure + figcaption，首图可由 PyMuPDF 读取当前 preview.pdf 首页并用 get_svg_image(text_as_path=True) 嵌入，或使用原始 preview.png。第二张嵌入 original_figure.png）、如实标注最终状态与对象级溯源；\n"
-                    "3) 第 3、4、5、8、9、11、13 章各保留可运行代码和对应实际输出，第 14 章展示运行自查结果。调用 render_bilingual_reports 执行并渲染带最新 OmicsForge 阅读主题的离线 `*_cn.html` 与 `*_en.html`。"
+                    "2) 页首只有图名和日期，第 1 章含一个 `.hero-note` 和四张 `.summary-card`。保留脚手架 14 章标题与层级，第 4 章分输入总览和字段示例，第 6 章按参数组，第 7 章分参数、路径和调用示例三节，第 9 章分结果表和统计摘要。第 3 章 `├──`/`└──` 目录树逐项对应交付文件。第 6 章保留动态参数表，与契约中 80–100 项默认值及 meaning_cn、meaning 逐项匹配。第 8 章输出清单在先，沿用脚手架无框预览，复现图在上，论文原图在下。正文用简洁语言说明数据来源、可解释范围与读数精度。内部状态码、分数、评审过程留在工作记录。\n"
+                    "3) 第 3、4、5、8、9、11、13 章各保留可运行代码及实际输出。第 10 章放运行和重编命令。第 13 章只保留一张接口表、读契约的简短示例及摘要输出。第 14 章只显示一张实测结果表，沿用脚手架并加入当前图的科学检查，隐藏生成代码（R echo=FALSE，Notebook hide-input），删去导语和附注。调用 render_bilingual_reports 执行双语离线渲染，按 manual_issues 逐项修复后重编。"
                 ),
             ),
             (

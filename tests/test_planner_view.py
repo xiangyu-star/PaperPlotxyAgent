@@ -185,7 +185,8 @@ class PlannerViewTests(unittest.TestCase):
 
     @patch("providers.openai_provider.requests.post")
     def test_verify_model_and_effort_before_consuming_tool_calls_or_reviews(self, post):
-        with patch.dict("os.environ", OPENAI_STRICT_MODEL="1"):
+        with patch("providers.openai_provider.load_dotenv"), patch(
+                "providers.openai_provider.os.environ", {"OPENAI_STRICT_MODEL": "1"}):
             provider = OpenAIProvider(api_key="fixture", model="gpt-6.2-sol", reasoning_effort="high")
         post.return_value = reply()
         data = post.return_value.json.return_value

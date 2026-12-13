@@ -56,15 +56,70 @@ def display_value(v):
 def raw_field(text):
     return text.replace("\r", r"\r").replace("\n", r"\n").replace("\t", r"\t")
 
-params = json.loads(Path("backend_contract.json").read_bytes())["parameters"]
-groups = {}
-for p in params:
-    groups.setdefault(p["group"], []).append([p["name"], display_value(p["default"]), p["__MEANING__"]])
-for group, rows in groups.items():
-    data = escape(json.dumps(rows, ensure_ascii=False))
-    raw = escape("\n".join("\t".join(map(raw_field, row)) for row in rows))
-    display(HTML(f'<h2>{escape(group)}</h2><pre data-parameter-rows="{data}"><code>{raw}</code></pre>'))
+def show_parameter_groups():
+    params = json.loads(Path("backend_contract.json").read_bytes())["parameters"]
+    groups = {}
+    for p in params:
+        groups.setdefault(p["group"], []).append([p["name"], display_value(p["default"]), p["__MEANING__"]])
+    for group, rows in groups.items():
+        data = escape(json.dumps(rows, ensure_ascii=False))
+        raw = escape("\n".join("\t".join(map(raw_field, row)) for row in rows))
+        display(HTML(f'<h2>{escape(group)}</h2><pre data-parameter-rows="{data}"><code>{raw}</code></pre>'))
+
+show_parameter_groups()
 """
+
+PY_CHECKS = r"""import json
+from pathlib import Path
+from IPython.display import HTML, display
+
+def show_checks():
+    contract = json.loads(Path("backend_contract.json").read_bytes())
+    names = [item["name"] for item in contract["parameters"]]
+    files = [Path(name) for name in ("main.py", "plot.py", "figure_ref/original_figure.png",
+                                     "example_output/preview.png", "example_output/preview.pdf")]
+    inputs = [f for f in Path("example_input").iterdir() if f.is_file()]
+    checks = [
+        ("__FILES__", sum(f.is_file() and f.stat().st_size > 0 for f in files), len(files)),
+        ("__INPUTS__", sum(f.stat().st_size > 0 for f in inputs), len(inputs)),
+        ("__PARAMETERS__", len(set(names)), len(names)),
+    ]
+    if not all(names) or not 80 <= len(names) <= 100 or any(n != total or not total for _, n, total in checks):
+        raise ValueError("Check package inputs, output files and parameter names.")
+    rows = "".join(f"<tr><td>{label}</td><td>{n} / {total}</td></tr>" for label, n, total in checks)
+    display(HTML("<table><thead><tr><th>__CHECK__</th><th>__RESULT__</th></tr></thead>"
+                 f"<tbody>{rows}</tbody></table>"))
+
+show_checks()
+"""
+
+R_CHECKS = r"""local({
+  spec <- jsonlite::read_json(p("backend_contract.json"), simplifyVector = FALSE)
+  keys <- vapply(spec$parameters, function(x) x$name, character(1))
+  required <- c("main.R", "plot.R", "figure_ref/original_figure.png",
+                "example_output/preview.png", "example_output/preview.pdf")
+  inputs <- list.files(p("example_input"), full.names = TRUE)
+  inputs <- inputs[!dir.exists(inputs)]
+  counts <- c(sum(file.size(vapply(required, p, character(1))) > 0),
+              sum(file.size(inputs) > 0), length(unique(keys)))
+  totals <- c(length(required), length(inputs), length(keys))
+  stopifnot(all(nzchar(keys)), length(keys) >= 80, length(keys) <= 100,
+            all(totals > 0), all(counts == totals))
+  checks <- data.frame(item = c("__FILES__", "__INPUTS__", "__PARAMETERS__"),
+                       result = paste(counts, "/", totals))
+  cat(knitr::kable(checks, format = "html", col.names = c("__CHECK__", "__RESULT__")))
+})
+"""
+
+
+def self_checks(locale: str, python: bool) -> str:
+    labels = (("必需文件", "非空输入文件", "唯一参数名", "检查项", "实测结果") if locale == "cn" else
+              ("Required files", "Nonempty inputs", "Unique parameter names", "Check", "Observed result"))
+    code = PY_CHECKS if python else R_CHECKS
+    for field, label in zip(("FILES", "INPUTS", "PARAMETERS", "CHECK", "RESULT"), labels):
+        code = code.replace(f"__{field}__", label)
+    return code
+
 
 R_PARAMETERS = r"""params <- jsonlite::read_json(p("backend_contract.json"), simplifyVector = FALSE)$parameters
 display_value <- function(x) {
@@ -106,6 +161,14 @@ def manual_sections(locale: str, python: bool, replacements: dict[str, str]) -> 
             )
             body += '\n\n<div class="hero-note">__CASE_READING_NOTE__</div>\n\n'
             body += f'<div class="summary-grid">{cards}</div>'
+        elif chapter in (4, 7, 9):
+            subtitles = {
+                4: ("输入文件总览", "字段与样例") if cn else ("Input overview", "Fields and sample rows"),
+                7: ("命令行参数", "目录约定", "示例命令") if cn else
+                   ("Command-line arguments", "Directory conventions", "Example command"),
+                9: ("结果表", "统计摘要") if cn else ("Result tables", "Statistical summary"),
+            }
+            body = "\n\n".join(f"## {subtitle}\n\n__CASE_CONTENT__" for subtitle in subtitles[chapter])
         elif chapter == 6 and not python:
             code = R_PARAMETERS.replace("__MEANING__", "meaning_cn" if cn else "meaning")
             body += "\n\n\x60\x60\x60{r parameters, echo=FALSE, results='asis'}\n" + code + "\x60\x60\x60"
@@ -113,17 +176,23 @@ def manual_sections(locale: str, python: bool, replacements: dict[str, str]) -> 
             header, first, second = (("图形预览", "复现图", "论文原图") if cn else
                                       ("Figure preview", "Reproduction", "Published figure"))
             preview = (
-                f'<div class="figure-preview-inline"><div class="figure-preview-header"><h2>{header}</h2></div>'
+                f'<div class="figure-preview-inline"><div class="figure-preview-header"><h2 class="toc-ignore">{header}</h2></div>'
                 f'<div class="figure-comparison"><figure><figcaption>{first}</figcaption>'
                 f'<img src="example_output/preview.png" alt="{first}"></figure>'
                 f'<figure><figcaption>{second}</figcaption><img src="figure_ref/original_figure.png" '
                 f'alt="{second}"></figure></div></div>'
             )
             body += "\n\n" + (preview if python else "```{=html}\n" + preview + "\n```")
-        elif chapter in (13, 14):
-            labels = (("修改项 | 调用方式", "检查项 | 结果") if cn else
-                      ("Change | Run", "Check | Result"))
-            body = f"| {labels[chapter-13]} |\n| --- | --- |\n| __CASE_ITEM__ | __CASE_CONTENT__ |"
+        elif chapter == 13:
+            labels = "文件 | 调用约定" if cn else "File | Calling convention"
+            files = [replacements["__MAIN_FILE__"], replacements["__BACKEND_FILE__"], "backend_contract.json"]
+            body = f"| {labels} |\n| --- | --- |\n" + "\n".join(f"| `{name}` | __CASE_CONTENT__ |" for name in files)
+            if not python:
+                body += ('\n\n```{r contract-summary}\n'
+                         'spec <- jsonlite::read_json(p("backend_contract.json"), simplifyVector = FALSE)\n'
+                         'length(spec$parameters)\n```')
+        elif chapter == 14:
+            body = "" if python else "```{r checks, echo=FALSE, results='asis'}\n" + self_checks(locale, False) + "```"
         sections.append(f"# {title}\n\n{body}")
     return sections
 
@@ -132,8 +201,16 @@ def _build_python_notebook(locale: str, replacements: dict[str, str]) -> dict:
     plot_family = replacements["__PLOT_FAMILY__"]
     cells = [_md_cell(section) for section in manual_sections(locale, True, replacements)]
     code = PY_PARAMETERS.replace("__MEANING__", "meaning_cn" if locale == "cn" else "meaning")
-    cells.insert(6, {"cell_type": "code", "execution_count": None, "metadata": {},
+    cells.insert(6, {"cell_type": "code", "execution_count": None,
+                     "metadata": {"tags": ["hide-input"], "jupyter": {"source_hidden": True}},
                      "source": _to_nb_lines(code), "outputs": []})
+    cells.insert(-1, {"cell_type": "code", "execution_count": None, "metadata": {},
+                      "source": _to_nb_lines('import json\nfrom pathlib import Path\n'
+                                             'spec = json.loads(Path("backend_contract.json").read_bytes())\n'
+                                             'print(len(spec["parameters"]))\n'), "outputs": []})
+    cells.append({"cell_type": "code", "execution_count": None,
+                  "metadata": {"tags": ["hide-input"], "jupyter": {"source_hidden": True}},
+                  "source": _to_nb_lines(self_checks(locale, True)), "outputs": []})
     return {
         "cells": cells,
         "metadata": {

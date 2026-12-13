@@ -102,6 +102,11 @@ def reference_outline(reference: str) -> dict:
                               if doc.select_one("." + name)]
             return {"chapter_titles": titles, "chapters_with_subsections": nested,
                     "layout_classes": blocks, "css_sha256": hashlib.sha256(archive.read(style)).hexdigest(),
+                    "manual_roles": {"show_example_and_output": [3, 4, 5, 8, 9, 11, 13],
+                                     "hide_table_construction": [2, 6, "7.1", "7.2", 14],
+                                     "8": "Output listing followed by a frameless reproduction above the reference.",
+                                     "13": "One integration table, a short contract read and its output.",
+                                     "14": "Only one computed results table. No introduction, QA log or code."},
                     "usage": "Match chapters_with_subsections exactly. Keep other headings inline. "
                              "Put the preview title in .figure-preview-inline > .figure-preview-header > h2, "
                              "outside numbered subsections. Adapt language, actual inputs and parameter groups. "

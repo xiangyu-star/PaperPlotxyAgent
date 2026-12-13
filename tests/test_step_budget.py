@@ -69,6 +69,122 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual(events, ["first_revision", "revision_without_render"])
         self.assertTrue(any("默认预览仍未更新" in str(m.get("content")) for m in agent.messages))
 
+    @staticmethod
+    def write_pdf(path, *, label_x=30, title="Initial"):
+        import pymupdf
+
+        with pymupdf.open() as document:
+            page = document.new_page(width=150, height=100)
+            page.insert_text((label_x, 40), "Panel label")
+            document.set_metadata({"title": title, "modDate": "D:20260101000000"})
+            document.save(path)
+
+    def test_pdf_only_edit_buys_progress_but_metadata_does_not(self):
+        from agent.react_tool_agent import repair_snapshot
+        from agent.step_budget import PREVIEW_PDF, PREVIEW_PNG
+
+        out = self.work.parent / "package/example_output"
+        out.mkdir(parents=True)
+        pdf = out / "preview.pdf"
+        (out / "preview.png").write_bytes(b"stored PNG")
+        budget = StepBudget()
+        budget.start_stage("stage2_reconstruction")
+        self.write_pdf(pdf)
+        original = repair_snapshot(self.work.parent, budget.stage)
+        original_bytes = pdf.read_bytes()
+        self.assertIn(PREVIEW_PDF, original)
+        budget.remember(original)
+
+        self.write_pdf(pdf, title="Rewritten metadata")
+        self.assertNotEqual(pdf.read_bytes(), original_bytes)
+        self.assertEqual(repair_snapshot(self.work.parent, budget.stage), original)
+        self.assertEqual(budget.extension(original, []), 0)
+
+        self.write_pdf(pdf, label_x=30.25)
+        corrected = repair_snapshot(self.work.parent, budget.stage)
+        self.assertEqual(corrected[PREVIEW_PNG], original[PREVIEW_PNG])
+        self.assertNotEqual(corrected[PREVIEW_PDF], original[PREVIEW_PDF])
+        self.assertEqual(budget.extension(corrected, []), 10)
+        self.assertEqual(budget.extension(corrected, []), 0)
+
+    def test_pdf_review_uses_content_and_ignores_candidate_replays(self):
+        from agent.step_budget import PREVIEW_PDF, PREVIEW_PNG, REFERENCE_PNG
+
+        budget = StepBudget()
+        budget.start_stage("stage2_reconstruction")
+        budget.remember({PREVIEW_PNG: "png", PREVIEW_PDF: "original"})
+        original = {
+            "ok": True,
+            "reviewed_files": {PREVIEW_PNG: "png", PREVIEW_PDF: "bytes-a", REFERENCE_PNG: "ref"},
+            "reviewed_pdf_content": "original",
+            "text_collision_audit": {"available": True, "collision_count": 1, "clipped_count": 0},
+        }
+        self.assertEqual(budget.observe_layout(original), "")
+        metadata_only = {**original, "reviewed_files": {**original["reviewed_files"], PREVIEW_PDF: "bytes-b"}}
+        self.assertEqual(budget.observe_layout(metadata_only), "")
+        corrected = {**metadata_only, "reviewed_pdf_content": "corrected"}
+        self.assertEqual(budget.observe_layout(corrected), "layout_pivot")
+        self.assertEqual(budget.observe_layout(original), "")
+        self.assertEqual(budget.observe_layout(corrected), "")
+        budget.used = 80
+        self.assertEqual(budget.extension({PREVIEW_PNG: "png", PREVIEW_PDF: "original"}, []), 0)
+        self.assertEqual(budget.extension({PREVIEW_PNG: "png", PREVIEW_PDF: "corrected"}, []), 10)
+        self.assertEqual(budget.extension({PREVIEW_PNG: "png", PREVIEW_PDF: "corrected"}, []), 0)
+
+    def test_pdf_only_revision_and_metadata_only_re_review_leave_distinct_pending_results(self):
+        from hashlib import sha256
+
+        from agent.react_tool_agent import _pdf_content_digest
+        from agent.step_budget import PREVIEW_PDF, PREVIEW_PNG
+
+        for moved in (False, True):
+            with self.subTest(moved=moved):
+                out = self.work.parent / "package/example_output"
+                out.mkdir(parents=True, exist_ok=True)
+                pdf = out / "preview.pdf"
+                png = out / "preview.png"
+                png.write_bytes(b"stored PNG")
+                self.write_pdf(pdf)
+                agent = ReActToolAgent(project_root=self.root, provider=Mock())
+                agent._case = self.work.parent
+                agent.max_steps = 4
+                agent._budget = StepBudget()
+                agent._budget.start_stage("stage2_reconstruction")
+                first = {
+                    "ok": True,
+                    "reviewed_files": {PREVIEW_PNG: sha256(png.read_bytes()).hexdigest(),
+                                       PREVIEW_PDF: sha256(pdf.read_bytes()).hexdigest()},
+                    "reviewed_pdf_content": _pdf_content_digest(pdf),
+                    "blocking_defects": [{"category": "labels_and_typography"}],
+                }
+
+                def result(name, args):
+                    if name == "visual_critique_figures":
+                        if args["round_index"] == 1:
+                            return json.dumps(first)
+                        pdf_bytes = sha256(pdf.read_bytes()).hexdigest()
+                        self.assertNotEqual(pdf_bytes, first["reviewed_files"][PREVIEW_PDF])
+                        return json.dumps({
+                            **first, "reviewed_files": {**first["reviewed_files"], PREVIEW_PDF: pdf_bytes},
+                            "reviewed_pdf_content": _pdf_content_digest(pdf),
+                        })
+                    if name == "run_job_script":
+                        self.write_pdf(pdf, label_x=30.25 if moved else 30, title="Updated")
+                    return json.dumps({"ok": True, "tool": name, "args": args})
+
+                agent.provider.chat_with_tools.side_effect = [
+                    tool_turn(1, "visual_critique_figures", round_index=1),
+                    tool_turn(2, "run_job_script"),
+                    (tool_turn(3, "search_workspace_text", query="unrelated") if moved
+                     else tool_turn(3, "visual_critique_figures", round_index=2)),
+                    tool_turn(4, "search_workspace_text", query="new"),
+                    {"role": "assistant", "content": "done"},
+                ]
+                with patch.object(agent.registry, "execute", side_effect=result):
+                    agent.chat_turn("test", verbose=False)
+                events = [event["event"] for event in agent._budget.events]
+                self.assertEqual(events, ["first_revision"] if moved else ["first_revision", "revision_without_render"])
+
     def test_first_actionable_review_reserves_once_within_total(self):
         b = StepBudget(160, used=30)
         b.start_stage("stage2_reconstruction")

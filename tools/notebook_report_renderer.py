@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any
 
 import markdown as _md
+from bs4 import BeautifulSoup
 
 
 OMICSFORGE_THEME_MARKER = '<style id="omicsforge-report-reading-theme">'
@@ -465,54 +466,54 @@ def _render_markdown_block(md_text: str) -> str:
     return rendered
 
 
-def _render_code_cell(cell: dict[str, Any]) -> str:
-    parts: list[str] = []
-    source = "".join(cell.get("source", [])).rstrip()
+_GSEA_PURPOSE_TITLES = {"Purpose of This Notebook", "这个 Notebook 的目的"}
+_GSEA_RESULT_CHAPTERS = {
+    2: {"Plotting Task Overview", "图形任务概述"},
+    6: {"Parameter Blocks in main.py", "main.py 参数区"},
+    14: {"Minimum Self-Check", "最小自查清单"},
+}
+_GSEA_CLI_CHAPTER = {"plot.py Command-Line Contract", "plot.py 命令行接口契约"}
+
+
+def _show_code_input(cell: dict[str, Any], chapter: int | None, title: str, subsection: int) -> bool:
+    """Apply the compact report's input visibility to executable cells only."""
     tags = set((cell.get("metadata") or {}).get("tags") or [])
-    hide_input = "hide-input" in tags or "remove-input" in tags
-    if source and not hide_input:
-        highlighted = _highlight_source(source, "python")
-        parts.append(
-            f'<pre class="sourceCode python"><code class="sourceCode language-python">{highlighted}</code></pre>'
-        )
+    if {"hide-input", "remove-input"} & tags:
+        return False
+    if "show-input" in tags:
+        return True
+    if chapter == 7 and title in _GSEA_CLI_CHAPTER and subsection in (1, 2):
+        return False
+    return title not in _GSEA_RESULT_CHAPTERS.get(chapter, ())
 
-    for out in cell.get("outputs") or []:
-        otype = out.get("output_type")
-        if otype == "stream":
-            txt = "".join(out.get("text", [])).rstrip("\n")
-            if txt:
-                parts.append(f"<pre><code>{_html.escape(txt)}</code></pre>")
-        elif otype in {"execute_result", "display_data"}:
-            data = out.get("data") or {}
-            if "image/png" in data:
-                b64 = data["image/png"]
-                if isinstance(b64, list):
-                    b64 = "".join(b64)
-                b64 = b64.strip()
-                parts.append(f'<p><img src="data:image/png;base64,{b64}" alt="Notebook output figure" /></p>')
-            elif "image/jpeg" in data:
-                b64 = data["image/jpeg"]
-                if isinstance(b64, list):
-                    b64 = "".join(b64)
-                b64 = b64.strip()
-                parts.append(f'<p><img src="data:image/jpeg;base64,{b64}" alt="Notebook output figure" /></p>')
-            elif "text/html" in data:
-                raw_html = data["text/html"]
-                if isinstance(raw_html, list):
-                    raw_html = "".join(raw_html)
-                parts.append(f'<div class="nb-html-output">{raw_html}</div>')
-            elif "text/plain" in data:
-                txt = data["text/plain"]
-                if isinstance(txt, list):
-                    txt = "".join(txt)
-                txt = txt.rstrip("\n")
-                if txt:
-                    parts.append(f"<pre><code>{_html.escape(txt)}</code></pre>")
-        elif otype == "error":
-            tb = "\n".join(out.get("traceback") or [f"{out.get('ename', 'Error')}: {out.get('evalue', '')}"])
-            parts.append(f'<pre class="nb-error"><code>{_html.escape(tb)}</code></pre>')
 
-    return "\n".join(parts)
+def _render_notebook_output(output: dict[str, Any]) -> str:
+    output_type = output.get("output_type")
+    if output_type == "error":
+        lines = output.get("traceback") or [f"{output.get('ename', 'Error')}: {output.get('evalue', '')}"]
+        traceback = "\n".join(lines)
+        return f'<pre class="nb-error"><code>{_html.escape(traceback)}</code></pre>'
+    if output_type == "stream":
+        text = output.get("text") or []
+    elif output_type in {"execute_result", "display_data"}:
+        data = output.get("data") or {}
+        for mime in ("image/png", "image/jpeg"):
+            encoded = "".join(data.get(mime) or []).strip()
+            if encoded:
+                return f'<p><img src="data:{mime};base64,{encoded}" alt="Notebook output figure" /></p>'
+        rich = "".join(data.get("text/html") or [])
+        if rich.strip():
+            return f'<div class="nb-html-output">{rich}</div>'
+        text = data.get("text/plain") or []
+    else:
+        return ""
+    text = "".join(text).rstrip("\n")
+    return f"<pre><code>{_html.escape(text)}</code></pre>" if text else ""
+
+
+_PARAMETER_HEADING = re.compile(
+    r"\s*<h2\b[^>]*>(.*?)</h2>\s*(?=<pre\b[^>]*\bdata-parameter-rows=)", re.I | re.S
+)
 
 
 def _split_markdown_by_headings(md_text: str) -> list[tuple[int, str]]:
@@ -609,16 +610,30 @@ def render_ipynb_to_omicsforge_html(
         else:
             preamble_html.append(fragment)
 
-    def _start_subsection(text: str) -> None:
+    def _start_chapter(title_html: str) -> None:
         nonlocal current_h1, current_h2, h1_num, h2_num
+        title = BeautifulSoup(title_html, "html.parser").get_text().strip()
+        h1_num += 1
+        h2_num = 0
+        current_h1 = {"id": _slugify(title, used_ids), "num": str(h1_num), "title": title,
+                      "title_html": title_html, "body": [], "subs": []}
+        sections.append(current_h1)
+        current_h2 = None
+
+    def _start_subsection(title_html: str, *, from_output: bool = False) -> None:
+        nonlocal current_h2, h2_num
+        title = BeautifulSoup(title_html, "html.parser").get_text().strip()
+        if not title:
+            return
         if current_h1 is None:
-            h1_num += 1
-            current_h1 = {"id": _slugify("overview", used_ids), "num": str(h1_num),
-                          "title": "Overview", "body": [], "subs": []}
-            sections.append(current_h1)
+            _start_chapter("Overview")
+        if from_output and current_h2 and current_h2["title"] == title and not current_h2["from_output"]:
+            # The notebook can supply the same group heading in Markdown and in its rich output.
+            current_h2["from_output"] = True
+            return
         h2_num += 1
-        current_h2 = {"id": _slugify(text, used_ids), "num": f"{h1_num}.{h2_num}",
-                      "title": text, "body": []}
+        current_h2 = {"id": _slugify(title, used_ids), "num": f"{h1_num}.{h2_num}",
+                      "title": title, "title_html": title_html, "body": [], "from_output": from_output}
         current_h1["subs"].append(current_h2)
 
     for cell in nb.get("cells") or []:
@@ -626,50 +641,54 @@ def render_ipynb_to_omicsforge_html(
         if ctype == "markdown":
             md_src = "".join(cell.get("source") or [])
             for level, text in _split_markdown_by_headings(md_src):
-                if level == 1:
-                    h1_num += 1
-                    h2_num = 0
-                    sec_id = _slugify(text, used_ids)
-                    current_h1 = {"id": sec_id, "num": str(h1_num), "title": text, "body": [], "subs": []}
-                    sections.append(current_h1)
-                    current_h2 = None
-                elif level == 2:
-                    _start_subsection(text)
+                if level:
+                    title_html = _md.markdown(f"# {text}").removeprefix("<h1>").removesuffix("</h1>")
+                    if level == 1:
+                        _start_chapter(title_html)
+                    else:
+                        _start_subsection(title_html)
                 else:
                     _append_body(_render_markdown_block(text))
         elif ctype == "code":
+            title = current_h1["title"] if current_h1 else ""
+            chapter = h1_num if sections and sections[0]["title"] in _GSEA_PURPOSE_TITLES else None
+            source = "".join(cell.get("source") or []).rstrip()
+            if source and _show_code_input(cell, chapter, title, h2_num):
+                highlighted = _highlight_source(source, "python")
+                _append_body(
+                    f'<pre class="sourceCode python"><code class="sourceCode language-python">{highlighted}</code></pre>'
+                )
             # The notebook template emits one rich output per parameter group.
             # Promote its heading exactly as for Markdown, keeping other rich
             # outputs (notably the chapter 8 preview header) intact.
-            _append_body(_render_code_cell({**cell, "outputs": []}))
             for output in cell.get("outputs") or []:
-                data = output.get("data") or {}
-                raw = "".join(data.get("text/html") or [])
-                heading = re.match(r"\s*<h2>([^<]+)</h2>\s*(?=<pre\s+data-parameter-rows=)", raw)
-                if heading and h1_num == 6 and output.get("output_type") in {"display_data", "execute_result"}:
-                    title = _html.unescape(heading[1]).strip()
-                    if title:
-                        _start_subsection(title)
+                if h1_num == 6 and output.get("output_type") in {"display_data", "execute_result"}:
+                    data = output.get("data") or {}
+                    raw = "".join(data.get("text/html") or [])
+                    heading = _PARAMETER_HEADING.match(raw)
+                    if heading and heading[1].strip():
+                        _start_subsection(heading[1], from_output=True)
                         output = {**output, "data": {**data, "text/html": raw[heading.end():]}}
-                _append_body(_render_code_cell({"outputs": [output]}))
+                _append_body(_render_notebook_output(output))
 
-    # Build TOC matching tocify DOM expected by OmicsForge reading theme
+    # Use genuine links with the tocify class hooks used by the reading theme.
+    def _toc_link(section: dict[str, Any]) -> str:
+        key = _html.escape(section["id"])
+        return (
+            f'<a class="tocify-item list-group-item" href="#{key}" data-unique="{key}">'
+            f'<span class="header-section-number">{section["num"]}</span> '
+            f'<span class="of-toc-text">{_html.escape(section["title"])}</span></a>'
+        )
+
     toc_parts: list[str] = []
     for sec in sections:
-        toc_parts.append('<ul class="tocify-header list-group">')
-        toc_parts.append(
-            f'<li class="tocify-item list-group-item" data-unique="{_html.escape(sec["id"])}">'
-            f'<span class="header-section-number">{sec["num"]}</span> {_html.escape(sec["title"])}</li>'
-        )
+        toc_parts.append('<div class="tocify-header list-group">')
+        toc_parts.append(_toc_link(sec))
         if sec["subs"]:
             toc_parts.append('<ul class="tocify-subheader list-group" data-tag="2">')
-            for sub in sec["subs"]:
-                toc_parts.append(
-                    f'<li class="tocify-item list-group-item" data-unique="{_html.escape(sub["id"])}">'
-                    f'<span class="header-section-number">{sub["num"]}</span> {_html.escape(sub["title"])}</li>'
-                )
+            toc_parts.extend(f"<li>{_toc_link(sub)}</li>" for sub in sec["subs"])
             toc_parts.append("</ul>")
-        toc_parts.append("</ul>")
+        toc_parts.append("</div>")
     toc_html = "\n".join(toc_parts)
 
     # Build content HTML matching rmarkdown section.level1 / section.level2 DOM
@@ -677,13 +696,13 @@ def render_ipynb_to_omicsforge_html(
     for sec in sections:
         sec_html = [
             f'<div id="{_html.escape(sec["id"])}" class="section level1">',
-            f'<h1><span class="header-section-number">{sec["num"]}</span> {_html.escape(sec["title"])}</h1>',
+            f'<h1><span class="header-section-number">{sec["num"]}</span> {sec["title_html"]}</h1>',
             *sec["body"],
         ]
         for sub in sec["subs"]:
             sec_html.append(f'<div id="{_html.escape(sub["id"])}" class="section level2">')
             sec_html.append(
-                f'<h2><span class="header-section-number">{sub["num"]}</span> {_html.escape(sub["title"])}</h2>'
+                f'<h2><span class="header-section-number">{sub["num"]}</span> {sub["title_html"]}</h2>'
             )
             sec_html.extend(sub["body"])
             sec_html.append("</div>")
@@ -701,30 +720,6 @@ def render_ipynb_to_omicsforge_html(
     # Load verbatim OmicsForge reading theme CSS + JS
     omicsforge_theme = extract_omicsforge_theme_block(skill_dir, loc)
 
-    # Native click-to-scroll handler for TOC items (replaces jQuery tocify click binding)
-    toc_nav_bridge = """<script id="plotxy-ipynb-toc-bridge">
-(() => {
-  const bind = () => {
-    const toc = document.getElementById('TOC');
-    if (!toc || toc.dataset.plotxyBound) return;
-    toc.dataset.plotxyBound = '1';
-    toc.addEventListener('click', event => {
-      const item = event.target.closest('.tocify-item');
-      if (!item) return;
-      const key = item.dataset.unique || '';
-      const target = key ? document.getElementById(key) : null;
-      if (target) {
-        const y = target.getBoundingClientRect().top + window.scrollY - 18;
-        window.scrollTo({top: Math.max(0, y), behavior: 'smooth'});
-        if (history.replaceState) history.replaceState(null, '', '#' + encodeURIComponent(key));
-      }
-    });
-  };
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bind, {once: true});
-  else bind();
-})();
-</script>"""
-
     html_lang = "zh-CN" if loc == "cn" else "en"
     full_html = f"""<!DOCTYPE html>
 <html lang="{html_lang}">
@@ -732,19 +727,8 @@ def render_ipynb_to_omicsforge_html(
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>{_html.escape(header["title"])}</title>
-<style id="plotxy-bootstrap-reset">
-*, *::before, *::after {{ box-sizing: border-box; }}
-html {{ -webkit-text-size-adjust: 100%; }}
-#TOC ul, #TOC li {{ list-style: none !important; margin: 0; padding: 0; }}
-#TOC .list-group {{ padding-left: 0; margin-bottom: 0; }}
-#TOC .list-group-item {{ position: relative; border: 0; }}
-</style>
 <style id="plotxy-report-base-style">
 {base_css}
-</style>
-<style id="plotxy-gsea-preview-compat">
-.nb-html-output .dataframe {{ width: 100%; border-collapse: collapse; }}
-.nb-html-output .dataframe th, .nb-html-output .dataframe td {{ text-align: left; }}
 </style>
 </head>
 <body>
@@ -765,41 +749,16 @@ html {{ -webkit-text-size-adjust: 100%; }}
   </div>
 </div>
 {omicsforge_theme}
-<style id="plotxy-omicsforge-width-align">
-body .container-fluid.main-container > .row > .toc-content {{
-  max-width: 960px !important;
-}}
-body #TOC {{
-  width: 100% !important;
-  box-sizing: border-box !important;
-}}
-#TOC .tocify-item {{
-  box-sizing: border-box !important;
-  width: 100% !important;
-}}
-#TOC .tocify-subheader .tocify-item {{
-  padding: 6px 8px 6px 14px !important;
-}}
-.main-container .of-report-table {{
-  overflow-x: auto !important;
-}}
-.main-container .of-report-table table {{
-  width: max-content;
-  min-width: 100%;
-}}
-.main-container .of-report-table th {{
-  white-space: nowrap;
-}}
-.main-container .of-report-table td {{
-  word-break: normal !important;
-  overflow-wrap: normal !important;
-  max-width: 340px;
-}}
-.main-container .of-report-table td:first-child {{
-  white-space: nowrap;
+<style id="plotxy-notebook-layout">
+*, *::before, *::after {{ box-sizing: border-box; }}
+#TOC li {{ list-style: none; margin: 0; }}
+.section[id] {{ scroll-margin-top: 18px; }}
+#header .of-notebook-label {{ display: none; }}
+@media (max-width: 760px) {{
+  /* The collapsed contents menu should offer direct links to every subsection. */
+  #TOC .tocify-subheader {{ display: block !important; }}
 }}
 </style>
-{toc_nav_bridge}
 </body>
 </html>
 """

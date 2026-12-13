@@ -6,6 +6,11 @@ from hashlib import sha256
 import json
 
 
+PREVIEW_PNG = "example_output/preview.png"
+PREVIEW_PDF = "example_output/preview.pdf"
+REFERENCE_PNG = "figure_ref/original_figure.png"
+
+
 # Per-stage extension size, stage ceiling for allocating repairs, later-stage reserve.
 WINDOWS = {
     "stage1_discovery": (5, 35, 58),
@@ -29,7 +34,8 @@ class StepBudget:
     _idle: int = 0
     _labels: list[tuple[int, int]] = field(default_factory=list)
     _type_scores: list[float] = field(default_factory=list)
-    _reviewed_digest: str = ""
+    _reviewed_candidate: tuple[str, str, str] | None = None
+    _reviewed_candidates: set[tuple[str, str, str]] = field(default_factory=set)
     _borrowed: bool = False
     _baselines: set[str] = field(default_factory=set)
 
@@ -45,7 +51,8 @@ class StepBudget:
         self._idle = 0
         self._labels.clear()
         self._type_scores.clear()
-        self._reviewed_digest = ""
+        self._reviewed_candidate = None
+        self._reviewed_candidates.clear()
         self._borrowed = False
         self._baselines.clear()
 
@@ -104,11 +111,20 @@ class StepBudget:
             return event
         return ""
 
+    def fresh_review(self, review: dict) -> tuple[str, str, str] | None:
+        files = review.get("reviewed_files")
+        if not review.get("ok") or review.get("reused_review") or not isinstance(files, dict):
+            return None
+        png = files.get(PREVIEW_PNG)
+        if not png:
+            return None
+        candidate = png, review.get("reviewed_pdf_content") or "", files.get(REFERENCE_PNG) or ""
+        return candidate if candidate not in self._reviewed_candidates else None
+
     def reserve_first_revision(self, review: dict, turns_left: int) -> int:
         """Allocate one bounded repair window after the first actionable review."""
-        if (self.stage != "stage2_reconstruction" or not review.get("ok")
-                or not review.get("blocking_defects") or review.get("reused_review")
-                or not (review.get("reviewed_files") or {}).get("example_output/preview.png")
+        if (self.stage != "stage2_reconstruction" or not self.fresh_review(review)
+                or not review.get("blocking_defects")
                 or any(row.get("event") == "first_revision" for row in self.events)):
             return 0
         # This uses the same spare window as layout repair. Never spend the
@@ -127,12 +143,11 @@ class StepBudget:
 
     def observe_layout(self, review: dict) -> str:
         """Detect label fixes that trade overlap for clipping or regress."""
-        if self.stage != "stage2_reconstruction" or not review.get("ok"):
+        candidate = self.fresh_review(review)
+        if self.stage != "stage2_reconstruction" or candidate is None:
             return ""
-        digest = (review.get("reviewed_files") or {}).get("example_output/preview.png")
-        if not digest or digest == self._reviewed_digest:
-            return ""
-        self._reviewed_digest = digest
+        self._reviewed_candidate = candidate
+        self._reviewed_candidates.add(candidate)
         audit = review.get("text_collision_audit") or {}
         if not audit.get("available"):
             self._labels.clear()
@@ -182,10 +197,12 @@ class StepBudget:
         layout_grant = False
         # A fresh, reviewed render may need one final local repair. Keep
         # downstream steps and a no-tool handoff intact, even at the limit.
+        reviewed = self._reviewed_candidate
         if (not grant and self.stage == "stage2_reconstruction"
                 and self.used - self.stage_start >= ceiling and self._idle < 3
-                and not self._borrowed and "example_output/preview.png" in new_files
-                and files["example_output/preview.png"] == self._reviewed_digest
+                and not self._borrowed and {PREVIEW_PNG, PREVIEW_PDF}.intersection(new_files)
+                and reviewed and files.get(PREVIEW_PNG) == reviewed[0]
+                and (not reviewed[1] or files.get(PREVIEW_PDF) == reviewed[1])
                 and self._labels and sum(self._labels[-1])):
             grant = min(chunk, self.remaining - reserve - 1)
             if grant > 0:

@@ -1045,8 +1045,16 @@ class ReproductionTests(unittest.TestCase):
                 self.assertNotRegex(raw, r"(?m)^(?:author|subtitle):")
                 self.assertEqual(chapters[0].count('class="summary-card"'), 4)
                 self.assertLess(chapters[7].index("preview.png"), chapters[7].index("original_figure.png"))
-                for i in (12, 13):
-                    self.assertIn("| --- | --- |", chapters[i])
+                self.assertIn("| --- | --- |", chapters[12])
+                self.assertIn("backend_contract.json", chapters[12])
+                self.assertNotIn("__CASE_", chapters[13])
+                if ext == "ipynb":
+                    cell = json.loads((dest / f"sample_{locale}.{ext}").read_bytes())["cells"][-1]
+                    self.assertIn("hide-input", cell["metadata"]["tags"])
+                    self.assertIn("show_checks()", "".join(cell["source"]))
+                else:
+                    self.assertIn("echo=FALSE", chapters[13])
+                    self.assertIn("stopifnot", chapters[13])
 
     def test_parameter_table_retains_controls_only_in_structured_rows(self):
         import runpy

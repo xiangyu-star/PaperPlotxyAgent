@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import re
 import time
+from urllib.parse import quote
 
 STAGES = ("stage1_discovery", "stage2_reconstruction", "stage3_manuals", "stage4_audit_release")
 LABELS = ("来源", "绘图", "手册", "交付")
@@ -321,13 +322,52 @@ def summarize(case):
             parameter_status(job, read(case / "host_parameters.json")), counts or "—"]
 
 
+def case_links(root, case, released):
+    """Offer inspected releases and clearly label unfinished renders."""
+    job = case / "jobs/trial"
+    package = job / "package"
+    links = []
+
+    def add(path, label):
+        if path.is_file() and not path.is_symlink() and path.resolve().is_relative_to(case.resolve()):
+            url = quote(path.relative_to(root).as_posix())
+            links.append(f'<a href="{url}">{label}</a>')
+
+    add(package / "example_output/preview.png", "预览图" if released else "过程图")
+    add(package / "figure_ref/original_figure.png", "原图")
+    if released:
+        for pattern, label in [("*_cn.html", "中文手册"), ("*_en.html", "英文手册")]:
+            pages = list(package.glob(pattern))
+            if len(pages) == 1:
+                add(pages[0], label)
+        for archive in (job / "release").glob("*.zip"):
+            add(archive, "ZIP")
+    if not links:
+        return ""
+    task = read(case / "inputs.json").get("task")
+    target = " · ".join(map(str, task[1:3])) if isinstance(task, list) else ""
+    return f'<li><b>{case.name}</b>　{escape(target)}　{"　".join(links)}</li>'
+
+
 def render(root):
     headers = ("任务", "版本", "阶段", "智能体来源声明", "独立数据复核", "分钟", "步数", "阶段重试", "自动评审", "独立看图", "重叠 / 裁切", "视觉评分", "总 tokens", "输入缓存", "绘图看图请求成功 / 回退", "参数实测", "日志中观察到的异常")
     cases = sorted(p for p in root.iterdir() if re.fullmatch("case[0-9]+", p.name) and p.is_dir())
     rows = []
+    outputs = []
     for case in cases:
         cells = [escape(str(x)) for x in summarize(case)]
+        outputs.append(case_links(root, case, cells[2] == "交付校验通过"))
         cells[0] = f'<a href="{case.name}/inputs.json">{case.name}</a>'
+        profile = read(case / "inputs.json").get("provider") or read(case / "provider.json")
+        if isinstance(profile, dict) and profile.get("model"):
+            label = f"{profile['model']} / {profile.get('reasoning_effort') or '强度未记录'}"
+            if profile.get("verify_response"):
+                progress = read(case / "jobs/trial/_work/progress.json")
+                usage = progress.get("budget", {}).get("reported_tokens", {})
+                label += f" · 已核验 {usage.get('verified_responses', 0)} 次"
+                if usage.get("profile_mismatch"):
+                    label += " · 回执不匹配"
+            cells[1] += "<br>" + escape(label)
         if cells[4] != "待核实":
             cells[4] = f'<a href="{case.name}/host_review.json">{cells[4]}</a>'
         if cells[9] != "未复核":
@@ -348,6 +388,7 @@ def render(root):
 th,td{{padding:.65em;text-align:left;border-bottom:1px solid #dae1eb}}th{{background:#eff4fa}}
 table{{border-collapse:collapse;width:100%}}td:last-child{{max-width:24em}}</style>
 <h1>盲测运行汇总</h1><p>最近统计 {datetime.datetime.now():%Y-%m-%d %H:%M:%S}</p>
+<ul>{''.join(outputs)}</ul>
 <table><tr>{''.join('<th>'+v+'</th>' for v in headers)}</tr>{''.join(rows)}</table>
 <p>只统计已启动任务。耗时截至最近一次程序进度上报，重试按已写入阶段记录的次数计算。
 看图请求成功仅代表服务端接受图文请求，无法证明模型理解了图片。“本轮未报”只记录评审差异，不证明问题已经修好。点击自动评审查看最近一次同尺寸对照。重叠与裁切取自该轮 PDF 检测。自动通过需核对当前文件指纹。独立看图单列，若发现缺陷，不能仅凭自动评分认定视觉验收通过。数据来源与交付校验单独记录，近似重建本身不构成视觉失败。交付校验核对 ZIP 的 SHA-256。

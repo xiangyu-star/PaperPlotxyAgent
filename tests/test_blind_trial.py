@@ -13,6 +13,35 @@ from skills_runtime.backend_skill_bridge import BackendSkillBridge
 
 
 class BlindTrialTests(unittest.TestCase):
+    def test_report_distinguishes_process_images_from_verified_downloads(self):
+        from scripts.blind_summary import render
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            case = root / "case01"
+            job = case / "jobs/trial"
+            package = job / "package"
+            (package / "example_output").mkdir(parents=True)
+            (package / "example_output/preview.png").write_bytes(b"preview")
+            (package / "test figure_cn.html").write_text("report")
+            (case / "inputs.json").write_text(json.dumps({
+                "task": ["react-pipeline", "<paper>", "Figure 3"],
+                "provider": {"model": "fixture", "reasoning_effort": "high", "verify_response": True},
+            }))
+            (job / "release").mkdir()
+            archive = job / "release/test #1.zip"
+            archive.write_bytes(b"archive")
+            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+            archive.with_suffix(".zip.sha256").write_text(digest)
+            page = render(root)
+            self.assertIn("过程图", page)
+            self.assertNotIn('>ZIP</a>', page)
+            (case / "result.json").write_text(json.dumps({"status": "COMPLETED", "detail": digest}))
+            page = render(root)
+            for label in ["test%20%231.zip", "test%20figure_cn.html", "&lt;paper&gt;", "fixture / high"]:
+                self.assertIn(label, page)
+            archive.write_bytes(b"changed")
+            self.assertNotIn('>ZIP</a>', render(root))
+
     def test_parameter_checks_count_observations_and_expire_on_backend_changes(self):
         from scripts.blind_summary import parameter_status
         with tempfile.TemporaryDirectory() as tmp:
