@@ -45,7 +45,7 @@
 
 若文字请求正常而评审失败，可运行 `python main.py provider-check --provider openai-vision`。该命令通过评审接口发送两张随机双色图，核对四个色块的位置和图片顺序。会产生接口用量，不读取任务数据，也不计入盲测成绩。
 
-可选的视觉备用线路默认关闭。只有同时配置独立的 `OPENAI_VISION_FALLBACK_API_KEY` 和 `OPENAI_VISION_FALLBACK_MODEL`，且主线路按退避规则重试后仍遇到 HTTP 429，才会将同一组图片和评审提示发送到 OpenAI 官方接口，产生额外费用。每个任务至多启用四次，沿用任务用量统计。额度耗尽、认证错误和超长冷却不会切换线路。盲测汇总标注备用线路的评审轮次。
+ReAct 规划和视觉评审共用指定的模型、推理强度、凭证和接口。限流时仅在同一接口有限重试。使用会回传模型和推理强度的 Responses 接口时，可设置 `OPENAI_STRICT_MODEL=1`。此时每条响应的 `model` 和 `reasoning.effort` 必须与请求一致，缺失或不符会中止本次运行。盲测的 `inputs.json` 记录请求配置，进度中的 `verified_responses` 记录校验通过的响应数。
 
 ### 报告验收
 

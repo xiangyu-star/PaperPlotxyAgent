@@ -9,7 +9,7 @@ from PIL import Image
 
 from agent.react_tool_agent import ReActToolAgent
 from agent.step_budget import StepBudget
-from providers.llm_provider import QuotaExhausted
+from providers.llm_provider import APIError, QuotaExhausted
 from providers.openai_provider import OpenAIProvider
 from tools.planner_view import prepare_source_panel, preview_message
 
@@ -157,7 +157,7 @@ class PlannerViewTests(unittest.TestCase):
 
     @patch("providers.openai_provider.time.sleep")
     @patch("providers.openai_provider.requests.post")
-    def test_optional_vision_backup_only_after_exhausted_retry(self, post, sleep):
+    def test_rate_limit_cannot_change_vision_model_or_route(self, post, sleep):
         import os
         import requests
         from tools.notebook_report_renderer import analysis_environment
@@ -168,27 +168,43 @@ class PlannerViewTests(unittest.TestCase):
             r.status_code = 429
             r._content = b"busy"
             return r
-        success = reply()
-        success.json.return_value["output"] = [{"type": "message", "content": [
-            {"type": "output_text", "text": "inspected"}]}]
-        post.side_effect = [busy() for _ in range(4)] + [success, success]
+        post.side_effect = [busy() for _ in range(4)]
         with patch("os.environ", dict(os.environ, OPENAI_VISION_FALLBACK_API_KEY="backup",
                                      OPENAI_VISION_FALLBACK_MODEL="gpt-5-mini")):
             self.assertNotIn("OPENAI_VISION_FALLBACK_API_KEY", analysis_environment())
-            args = ([("test", self.ref)], "read")
-            self.assertEqual(primary.analyze_images_prompt(*args), "inspected")
-            self.assertEqual(primary.last_vision_route, "official_fallback")
-            primary.analyze_images_prompt(*args)
-            self.assertEqual(primary.last_vision_route, "primary")
-        for i, call in enumerate(post.call_args_list):
-            official = i == 4
-            host = "api.openai.com" if official else "relay.invalid"
-            self.assertEqual(call.args[0], f"https://{host}/v1/responses")
-            self.assertEqual(call.kwargs["headers"]["Authorization"],
-                             "Bearer backup" if official else "Bearer primary")
+            with self.assertRaisesRegex(APIError, "429"):
+                primary.analyze_images_prompt([("test", self.ref)], "read")
+        self.assertEqual(post.call_count, 4)
+        for call in post.call_args_list:
+            self.assertEqual(call.args[0], "https://relay.invalid/v1/responses")
+            self.assertFalse(call.kwargs["allow_redirects"])
+            self.assertEqual(call.kwargs["headers"]["Authorization"], "Bearer primary")
+            self.assertEqual(call.kwargs["json"]["model"], "gpt-5")
+            self.assertEqual(call.kwargs["json"]["reasoning"], {"effort": "high"})
         self.assertEqual(sleep.call_count, 3)
-        self.assertEqual(primary.usage["vision_fallback_successes"], 1)
-        self.assertEqual(primary.usage["total"], 24)
+
+    @patch("providers.openai_provider.requests.post")
+    def test_verify_model_and_effort_before_consuming_tool_calls_or_reviews(self, post):
+        with patch.dict("os.environ", OPENAI_STRICT_MODEL="1"):
+            provider = OpenAIProvider(api_key="fixture", model="gpt-6.2-sol", reasoning_effort="high")
+        post.return_value = reply()
+        data = post.return_value.json.return_value
+        data.update(model=provider.model, reasoning={"effort": "high"})
+        provider.chat_with_tools(self.messages)
+        provider.analyze_images_prompt([("test", self.ref)], "read")
+        self.assertEqual(provider.usage["verified_responses"], 2)
+        for call in post.call_args_list:
+            self.assertEqual(call.kwargs["json"]["model"], provider.model)
+            self.assertEqual(call.kwargs["json"]["reasoning"], {"effort": "high"})
+        for model, reasoning in [("other", {"effort": "high"}), (provider.model, None),
+                                 (provider.model, {"effort": "medium"})]:
+            provider.start_usage_window()
+            data.update(model=model, reasoning=reasoning)
+            with self.assertRaisesRegex(APIError, "did not match"):
+                provider.analyze_images_prompt([("test", self.ref)], "read")
+            with self.assertRaisesRegex(APIError, "did not match"):
+                provider.chat_with_tools(self.messages)
+        self.assertEqual(post.call_count, 5)
 
     @patch("providers.openai_provider.requests.post")
     def test_vision_backup_does_not_bypass_quota(self, post):

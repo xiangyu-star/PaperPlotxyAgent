@@ -1,0 +1,161 @@
+"""Exercise provider transport recovery with offline requests fixtures."""
+
+import errno
+import json
+from pathlib import Path
+import ssl
+import tempfile
+import unittest
+from unittest.mock import Mock, call, patch
+
+from PIL import Image
+import requests
+from urllib3.exceptions import MaxRetryError, ProtocolError, ProxyError, SSLError
+
+from agent.react_tool_agent import ReActToolAgent
+from agent.step_budget import StepBudget
+from providers.llm_provider import APIError
+from providers.openai_provider import OpenAIProvider, request_failure
+
+
+def tls_eof():
+    error = ssl.SSLEOFError(8, "[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol")
+    return requests.exceptions.SSLError(MaxRetryError(None, "/v1/responses", SSLError(error)))
+
+
+def provider_reply(model, answer="ok", output=None):
+    response = requests.Response()
+    response.status_code = 200
+    response._content = json.dumps({
+        "model": model,
+        "choices": [{"message": {"role": "assistant", "content": answer}}],
+        "output": output if output is not None else [
+            {"type": "message", "content": [{"type": "output_text", "text": answer}]},
+        ],
+        "usage": {"total_tokens": 12},
+    }).encode()
+    return response
+
+
+class OpenAITLSRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch("providers.openai_provider.load_dotenv"))
+        self.enterContext(patch("providers.openai_provider.os.environ", {}))
+        self.post = self.enterContext(patch("providers.openai_provider.requests.post"))
+        self.sleep = self.enterContext(patch("providers.openai_provider.time.sleep"))
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.messages = [{"role": "user", "content": "check"}]
+        self.tools = [{"type": "function", "function": {"name": "read_local_file"}}]
+        self.image = self.root / "panel.png"
+        Image.new("RGB", (8, 8)).save(self.image)
+
+    def provider(self, model):
+        return OpenAIProvider(api_key="fixture", model=model, base_url="https://provider.invalid/v1",
+                              reasoning_effort="high")
+
+    def test_eof_recovers_text_and_vision_on_both_api_routes(self):
+        routes = [
+            ("text chat", "gpt-4o", "chat/completions", lambda p: p.chat(self.messages)),
+            ("tool chat", "gpt-4o", "chat/completions",
+             lambda p: p.chat_with_tools(self.messages, self.tools)["content"]),
+            ("tool Responses", "gpt-5", "responses",
+             lambda p: p.chat_with_tools(self.messages, self.tools)["content"]),
+            ("vision chat", "gpt-4o", "chat/completions",
+             lambda p: p.analyze_images_prompt([("sample", self.image)], "read")),
+            ("vision Responses", "gpt-5", "responses",
+             lambda p: p.analyze_images_prompt([("sample", self.image)], "read")),
+        ]
+        for label, model, path, invoke in routes:
+            with self.subTest(route=label):
+                provider = self.provider(model)
+                self.post.reset_mock()
+                self.sleep.reset_mock()
+                self.post.side_effect = [tls_eof(), provider_reply(model)]
+
+                self.assertEqual(invoke(provider), "ok")
+                self.assertEqual(self.post.call_count, 2)
+                self.assertEqual(self.post.call_args_list[0], self.post.call_args_list[1])
+                self.assertEqual(self.post.call_args.args[0], f"https://provider.invalid/v1/{path}")
+                self.assertNotIn("verify", self.post.call_args.kwargs)
+                self.assertEqual(provider.usage["total"], 12)
+                self.sleep.assert_called_once_with(2)
+
+    def test_wrapped_connection_reset_recovers(self):
+        reset = requests.ConnectionError(
+            ProtocolError("Connection aborted.", ConnectionResetError(errno.ECONNRESET, "peer reset"))
+        )
+        self.post.side_effect = [reset, provider_reply("gpt-4o")]
+        provider = self.provider("gpt-4o")
+
+        self.assertEqual(provider.chat(self.messages), "ok")
+        self.assertEqual(self.post.call_count, 2)
+        self.assertEqual(request_failure(reset), ("connection_reset", True))
+
+    def test_responses_rejects_tls_trust_and_protocol_failures_immediately(self):
+        certificate = ssl.SSLCertVerificationError(1, "certificate verify failed")
+        failures = {
+            "proxy certificate": lambda: requests.exceptions.ProxyError(
+                MaxRetryError(None, "/v1/responses", ProxyError("proxy", SSLError(certificate)))
+            ),
+            "hostname": lambda: requests.exceptions.SSLError("Hostname mismatch"),
+            "protocol": lambda: requests.exceptions.SSLError("[SSL: WRONG_VERSION_NUMBER] wrong version number"),
+            "unknown SSL": lambda: requests.exceptions.SSLError("Unknown SSL issue"),
+        }
+        routes = {
+            "tool": lambda p: p.chat_with_tools(self.messages, self.tools),
+            "vision": lambda p: p.analyze_images_prompt([("sample", self.image)], "read"),
+        }
+        for route, invoke in routes.items():
+            for label, failure in failures.items():
+                with self.subTest(route=route, failure=label):
+                    provider = self.provider("gpt-5")
+                    self.post.reset_mock()
+                    self.post.side_effect = failure()
+
+                    with self.assertRaises(APIError) as error:
+                        invoke(provider)
+                    self.assertEqual(request_failure(error.exception), ("tls_error", False))
+                    self.assertEqual(self.post.call_count, 1)
+                    self.sleep.assert_not_called()
+
+    def test_persistent_eof_ends_after_two_provider_retries(self):
+        self.post.side_effect = [tls_eof() for _ in range(3)]
+        provider = self.provider("gpt-5")
+
+        with self.assertRaises(APIError) as error:
+            provider.analyze_images_prompt([("sample", self.image)], "read")
+
+        self.assertEqual(request_failure(error.exception), ("tls_interrupted", True))
+        self.assertEqual(self.post.call_count, 3)
+        self.assertEqual(self.sleep.call_args_list, [call(2), call(8)])
+
+    def test_planner_waits_once_per_stage_and_does_not_replay_an_executed_tool(self):
+        model = "gpt-5"
+        registry = Mock()
+        registry.openai_tools.return_value = self.tools
+        registry.execute.return_value = "contents"
+        agent = ReActToolAgent(provider=self.provider(model), registry=registry, project_root=self.root)
+        agent._case = self.root
+        agent._budget = StepBudget(stage="stage3_manuals")
+        self.post.side_effect = [
+            provider_reply(model, output=[{
+                "type": "function_call",
+                "call_id": "tool_1",
+                "name": "read_local_file",
+                "arguments": '{"path":"fixture"}',
+            }]),
+            tls_eof(), tls_eof(), tls_eof(),
+            provider_reply(model),
+            tls_eof(), tls_eof(), tls_eof(),
+        ]
+
+        self.assertEqual(agent.chat_turn("check", verbose=False)["status"], "completed")
+        registry.execute.assert_called_once_with("read_local_file", {"path": "fixture"})
+        self.assertEqual(self.post.call_args_list[1:5], [self.post.call_args_list[1]] * 4)
+        self.assertEqual(self.post.call_args_list[4].kwargs["json"]["input"][-1]["output"], "contents")
+        with self.assertRaises(APIError):
+            agent.chat_turn("check again", verbose=False)
+        registry.execute.assert_called_once()
+        retries = [event for event in agent._budget.events if event["event"] == "planner_retry"]
+        self.assertEqual([event["reason"] for event in retries], ["tls_interrupted"])
+        self.assertEqual(self.sleep.call_args_list, [call(2), call(8), call(12), call(2), call(8)])

@@ -143,7 +143,7 @@ def trial(paper, figure, style, target, preflight=False):
                                               "--reference-package", "/app/"+STYLE]
     credentials = {} if preflight else {k: os.environ[k] for k in (
         "OPENAI_API_KEY", "OPENAI_MODEL", "OPENAI_BASE_URL", "OPENAI_REASONING_EFFORT",
-        "OPENAI_VISION_FALLBACK_API_KEY", "OPENAI_VISION_FALLBACK_MODEL") if k in os.environ}
+        "OPENAI_STRICT_MODEL") if k in os.environ}
     if not preflight and not credentials.get("OPENAI_API_KEY"):
         raise ValueError("OPENAI_API_KEY is required")
     with tempfile.TemporaryDirectory() as tmp:
@@ -154,6 +154,12 @@ def trial(paper, figure, style, target, preflight=False):
         (runtime / "jobs").mkdir()
         record = dict(commit=commit, image_id=image_id, task=task, files=files,
                       mounts={"/app":"read-only", "/app/jobs":"empty"}, resume=False)
+        if not preflight:
+            record["provider"] = {
+                "model": credentials.get("OPENAI_MODEL", "gpt-6.2-sol"),
+                "reasoning_effort": credentials.get("OPENAI_REASONING_EFFORT", "high"),
+                "verify_response": credentials.get("OPENAI_STRICT_MODEL") == "1",
+            }
         (target / "inputs.json").write_text(json.dumps(record, indent=2), encoding="utf-8")
         with (target / "run.log").open("xb") as log:
             proc = subprocess.run(command(runtime, jobs, image_id, task),

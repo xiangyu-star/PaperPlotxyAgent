@@ -1,21 +1,81 @@
+import errno
 import json
 import os
 import re
 import random
+import ssl
 import time
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 import requests
 from dotenv import load_dotenv
+from urllib3.exceptions import SSLError as Urllib3SSLError
 
 from .kimi_vision import FIGURE_ANALYSIS_SYSTEM_PROMPT
 from .llm_provider import LLMProvider, ConfigurationError, APIError, QuotaExhausted, TokenBudgetReached
 
 
+_TLS_ERRORS = (ssl.SSLError, Urllib3SSLError, requests.exceptions.SSLError)
+_RETRYABLE_INTERRUPTION = ("tls_interrupted", "connection_reset")
+
+
+def _connection_interruption(exc: Exception) -> str | None:
+    """Distinguish socket interruption from a TLS negotiation or trust failure."""
+    pending = [exc]
+    seen = set()
+    tls_error = eof = reset = False
+    while pending:
+        error = pending.pop()
+        if id(error) in seen:
+            continue
+        seen.add(id(error))
+
+        if isinstance(error, _TLS_ERRORS):
+            tls_error = True
+            reason = getattr(error, "reason", None)
+            text = str(error).replace("_", " ").lower()
+            if (
+                isinstance(error, ssl.SSLCertVerificationError)
+                or (isinstance(reason, str) and reason != "UNEXPECTED_EOF_WHILE_READING")
+                or re.search(
+                    r"certificate (?:verif(?:y|ication) failed|required|unknown|has expired)|"
+                    r"self.signed certificate|hostname (?:mismatch|.+doesn't match)|"
+                    r"wrong version number|unsupported protocol|protocol version|handshake failure",
+                    text,
+                )
+            ):
+                return "tls_error"
+            eof = eof or (
+                isinstance(error, ssl.SSLEOFError)
+                or reason == "UNEXPECTED_EOF_WHILE_READING"
+                or "unexpected eof while reading" in text
+                or "eof occurred in violation of protocol" in text
+            )
+        if isinstance(error, OSError):
+            reset = reset or (
+                isinstance(error, ConnectionResetError)
+                or error.errno == errno.ECONNRESET
+                or getattr(error, "winerror", None) == 10054
+            )
+        if isinstance(error, (requests.ConnectionError, *_TLS_ERRORS)):
+            reset = reset or bool(re.search(
+                r"connection reset by peer|forcibly closed by the remote host", str(error), re.I,
+            ))
+
+        # requests and urllib3 wrap socket and SSL exceptions in several forms.
+        nested = (error.__cause__ or error.__context__, getattr(error, "reason", None),
+                  getattr(error, "original_error", None), *error.args)
+        pending.extend(item for item in nested if isinstance(item, Exception))
+
+    if tls_error:
+        return "tls_interrupted" if eof or reset else "tls_error"
+    return "connection_reset" if reset else None
+
+
 def request_failure(exc: Exception) -> tuple[str, bool]:
     """Report a safe category and whether one delayed planner retry is useful."""
-    if not isinstance(exc, (APIError, requests.RequestException, TimeoutError, ConnectionError)):
+    if not isinstance(exc, (APIError, requests.RequestException, TimeoutError, ConnectionError, *_TLS_ERRORS)):
         return type(exc).__name__, False
     cause = exc
     for _ in range(6):
@@ -27,8 +87,10 @@ def request_failure(exc: Exception) -> tuple[str, bool]:
                 return "context_limit", False
             # Rate limits and billing errors are already handled by _post_with_rate_limit.
             return f"HTTP {status}", status in (408, 500, 502, 503, 504)
-        if isinstance(cause, requests.exceptions.SSLError):
-            return "tls_error", False
+        if isinstance(cause, (requests.ConnectionError, ConnectionResetError, *_TLS_ERRORS)):
+            interruption = _connection_interruption(cause)
+            if interruption:
+                return interruption, interruption in _RETRYABLE_INTERRUPTION
         if isinstance(cause, (requests.Timeout, TimeoutError)):
             return "request_timeout", True
         if isinstance(cause, (requests.ConnectionError, ConnectionError)):
@@ -71,6 +133,7 @@ def _cooldown(response: requests.Response, attempt: int) -> float:
 def _post_with_rate_limit(endpoint: str, *, usage=None, planner_preview=None, **kwargs) -> requests.Response:
     """Wait at the request boundary. Do not replay tools or retry billing failures."""
     waited = 0.0
+    transport_delays = iter((2, 8))
     # Apply only on the wire. Neither message history nor replay logs own the image.
     extra = planner_preview if not (usage or {}).get("preview_fallbacks") else None
     for attempt in range(4):
@@ -79,7 +142,19 @@ def _post_with_rate_limit(endpoint: str, *, usage=None, planner_preview=None, **
             payload = kwargs["json"]
             key = "input" if "input" in payload else "messages"
             request = dict(kwargs, json={**payload, key: [*payload[key], extra]})
-        response = requests.post(endpoint, **request)
+        while True:
+            try:
+                response = requests.post(endpoint, allow_redirects=False, **request)
+                break
+            except requests.ConnectionError as exc:
+                if _connection_interruption(exc) not in _RETRYABLE_INTERRUPTION:
+                    raise
+                delay = next(transport_delays, None)
+                if delay is None:
+                    raise
+                time.sleep(delay)
+        if 300 <= response.status_code < 400:
+            raise APIError("Provider endpoint returned a redirect")
         if response.status_code in (400, 402, 403, 429) and re.search(
                 r"insufficient_quota|billing_hard_limit|quota exhausted|insufficient balance|"
                 r"insufficient credits|余额不足|额度已用尽", response.text, re.I):
@@ -129,6 +204,7 @@ class OpenAIProvider(LLMProvider):
                 "OPENAI_API_KEY not set. Provide api_key or set OPENAI_API_KEY environment variable."
             )
         self.model = (model or os.environ.get("OPENAI_MODEL", "gpt-6.2-sol")).strip()
+        self.strict_model = os.environ.get("OPENAI_STRICT_MODEL") == "1"
         self.reasoning_effort = (
             reasoning_effort
             if reasoning_effort is not None
@@ -152,10 +228,19 @@ class OpenAIProvider(LLMProvider):
     def _before_request(self):
         if not hasattr(self, "usage"):
             self.start_usage_window()
+        if self.usage.get("profile_mismatch"):
+            raise APIError("Provider response did not match the requested model or reasoning effort")
         if self.usage["limit"] and self.usage["total"] >= self.usage["limit"]:
             raise TokenBudgetReached("Reported token limit reached")
 
     def _record_usage(self, data):
+        if self.strict_model:
+            reasoning = data.get("reasoning")
+            effort = reasoning.get("effort") if isinstance(reasoning, dict) else None
+            if data.get("model") != self.model or (self.reasoning_effort and effort != self.reasoning_effort):
+                self.usage["profile_mismatch"] = True
+                raise APIError("Provider response did not match the requested model or reasoning effort")
+            self.usage["verified_responses"] = self.usage.get("verified_responses", 0) + 1
         usage = data.get("usage") or {}
         if not isinstance(usage, dict) or not usage:
             self.usage["unreported_responses"] += 1
@@ -297,6 +382,8 @@ class OpenAIProvider(LLMProvider):
                 break
             except (requests.exceptions.SSLError, requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
                 last_exc = e
+                if _connection_interruption(e):
+                    raise APIError(f"OpenAI Responses API request failed: {e}") from e
                 if attempt < 3:
                     time.sleep(2 * attempt)
                     continue
@@ -459,32 +546,6 @@ class OpenAIProvider(LLMProvider):
         max_tokens: int = 6000,
         timeout: int = 180,
     ) -> str:
-        """Use the primary route first. A separate official credential is opt-in."""
-        self.last_vision_route = "primary"
-        args = (image_paths, user_prompt, system_prompt, max_tokens, timeout)
-        try:
-            return self._analyze_images_prompt(*args)
-        except (TokenBudgetReached, QuotaExhausted):
-            raise
-        except APIError as exc:
-            reason, _ = request_failure(exc)
-            key = os.environ.get("OPENAI_VISION_FALLBACK_API_KEY", "").strip()
-            model = os.environ.get("OPENAI_VISION_FALLBACK_MODEL", "").strip()
-            if (reason != "HTTP 429" or not key or not model or key == self.api_key
-                    or self.usage.get("vision_fallback_attempts", 0) >= 4):
-                raise
-        # Do not inherit OPENAI_BASE_URL here. Never pass the backup secret to a relay.
-        self._before_request()
-        backup = OpenAIProvider(api_key=key, base_url="https://api.openai.com/v1",
-                                model=model, reasoning_effort="medium")
-        backup.usage = self.usage
-        self.usage["vision_fallback_attempts"] = self.usage.get("vision_fallback_attempts", 0) + 1
-        self.last_vision_route = "official_fallback"
-        answer = backup._analyze_images_prompt(*args)
-        self.usage["vision_fallback_successes"] = self.usage.get("vision_fallback_successes", 0) + 1
-        return answer
-
-    def _analyze_images_prompt(self, image_paths, user_prompt, system_prompt, max_tokens, timeout):
         """Send one or more labeled images + structured prompt to OpenAI Vision.
 
         Automatically uses `/v1/responses` (with `input_image` + transient retry) for
@@ -534,9 +595,7 @@ class OpenAIProvider(LLMProvider):
             if system_prompt:
                 payload["instructions"] = system_prompt
             if self.reasoning_effort:
-                # Medium effort is faster and ideal for visual inspection while still thorough
-                effort = "medium" if self.reasoning_effort == "high" else self.reasoning_effort
-                payload["reasoning"] = {"effort": effort}
+                payload["reasoning"] = {"effort": self.reasoning_effort}
 
             base = self.base_url
             if base.endswith("/chat/completions"):
@@ -565,6 +624,8 @@ class OpenAIProvider(LLMProvider):
                     requests.exceptions.Timeout,
                 ) as e:
                     last_exc = e
+                    if _connection_interruption(e):
+                        raise APIError(f"OpenAI Vision Responses API failed: {e}") from e
                     if attempt < 3:
                         time.sleep(2 * attempt)
                         continue
