@@ -38,6 +38,11 @@ STAGE_REFERENCES = {
         "references/publication-artwork-standards.md",
         "references/panel-style-and-cache.md",
     ],
+    "manuals": [
+        "references/gsea-report-alignment.md",
+        "references/compact-package-and-manuals.md",
+        "references/reference-package-alignment.md",
+    ],
     "visual_release": [
         "references/visual-report-release.md",
         "references/publication-artwork-standards.md",
@@ -82,6 +87,7 @@ class BackendSkillBridge:
             "skill_dir": str(self.skill_dir),
             "skill_md_exists": (self.skill_dir / "SKILL.md").exists(),
             "references": refs,
+            "missing_references": sorted({ref for paths in STAGE_REFERENCES.values() for ref in paths} - set(refs)),
             "scripts": scripts,
             "stages": list(STAGE_REFERENCES.keys()),
         }
@@ -100,9 +106,7 @@ class BackendSkillBridge:
         if include_skill_md:
             parts.append(self.read_skill_md().strip())
         for rel in STAGE_REFERENCES.get(stage, []):
-            target = self.skill_dir / rel
-            if target.exists():
-                parts.append(f"--- REFERENCE: {rel} ---\n{target.read_text(encoding='utf-8').strip()}")
+            parts.append(f"--- REFERENCE: {rel} ---\n{self.read_reference(rel).strip()}")
         return "\n\n".join(parts)
 
     def _run_script(self, script_name: str, args: list[str], cwd: Path | None = None) -> dict:

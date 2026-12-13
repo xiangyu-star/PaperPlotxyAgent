@@ -271,14 +271,18 @@ def build_default_registry(
             _vision_provider_holder[0] = OpenAIProvider()
         return _vision_provider_holder[0]
 
-    def _get_skill_guidance(stage: str = "source_discovery") -> dict:
+    def _get_skill_guidance(stage: str = "source_discovery", offset: int = 0) -> dict:
+        if stage not in bridge.info()["stages"]:
+            return {"error": "Unknown stage", "available_stages": bridge.info()["stages"]}
+        offset = max(0, int(offset))
         text = bridge.build_stage_prompt(stage=stage, include_skill_md=True)
         return {
             "skill_name": bridge.SKILL_NAME,
             "stage": stage,
             "available_stages": bridge.info()["stages"],
-            "guidance_excerpt": text[:16000],
-            "truncated": len(text) > 16000,
+            "guidance_excerpt": text[offset:offset + 16000],
+            "next_offset": offset + 16000 if offset + 16000 < len(text) else None,
+            "truncated": len(text) > offset + 16000,
         }
 
     def _resolve_paper_metadata(query: str) -> dict:
@@ -1077,15 +1081,11 @@ def build_default_registry(
             "properties": {
                 "stage": {
                     "type": "string",
-                    "enum": [
-                        "source_discovery",
-                        "scientific_contract",
-                        "reconstruction_r",
-                        "reconstruction_python",
-                        "visual_release",
-                    ],
+                    "enum": bridge.info()["stages"],
                     "description": "Workflow stage whose Skill instructions should be loaded.",
-                }
+                },
+                "offset": {"type": "integer", "minimum": 0,
+                           "description": "For a truncated result, request the next page using next_offset."},
             },
             "required": ["stage"],
         },
@@ -1843,7 +1843,7 @@ class ReActToolAgent:
                 18,
                 (
                     f"【Stage 3 GSEA 对齐 14 章双语手册编写与离线 OmicsForge HTML 渲染】针对 jobs/{slug}/package：\n"
-                    "1) 按后端语言编写严格对齐 PlotXY GSEA 14 章蓝图的双语手册：Python 包编写 `*_cn.ipynb`/`*_en.ipynb`（禁留 `.Rmd`），R 包编写 `*_cn.Rmd`/`*_en.Rmd`。末两章用表格，预览和来源不添加外链；\n"
+                    "1) 先读 get_skill_guidance(stage='manuals')，如有 next_offset 继续读取。按后端语言编写严格对齐 PlotXY GSEA 14 章蓝图的双语手册：Python 包编写 `*_cn.ipynb`/`*_en.ipynb`（禁留 `.Rmd`），R 包编写 `*_cn.Rmd`/`*_en.Rmd`。末两章用表格，预览和来源不添加外链；\n"
                     "2) 必须满足全部排版门禁：Section 1 内含 `.hero-note` + 4 卡片 `.summary-grid`（禁止 Section 1 上方堆表）、14 章精确中英文 H1 标题与分层 H2 子节、第 3 章标准 Unicode `├──`/`└──` 目录树、第 6 章完整列出全部 80–100 参数、第 8 章内用 `.figure-preview-inline` 无外框单列展示复现图与原图裁片、如实标注最终状态与对象级溯源；\n"
                     "3) 调用 render_bilingual_reports 执行并渲染带最新 OmicsForge 阅读主题的离线 `*_cn.html` 与 `*_en.html`。"
                 ),

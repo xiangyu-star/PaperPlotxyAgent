@@ -18,6 +18,9 @@ phase2f_validation/
 snapshots/
 discovery/
 references/
+# The embedded skill's reference rules are part of the runtime.
+!/.agents/skills/paper-figure-reproduction-backend/references/
+!/.agents/skills/paper-figure-reproduction-backend/references/*.md
 database/
 figures/
 project_checkpoint_manifest.json

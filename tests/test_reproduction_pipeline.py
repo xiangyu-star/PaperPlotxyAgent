@@ -97,6 +97,23 @@ class ReproductionTests(unittest.TestCase):
         line["spans"] = line["spans"][1:]
         self.assertEqual(audit["_body_sizes"](line), [4.2])
 
+    def test_skill_reference_manifest_and_pagination(self):
+        from skills_runtime.backend_skill_bridge import BackendSkillBridge
+        bridge = BackendSkillBridge(ROOT)
+        self.assertEqual(bridge.info()["missing_references"], [])
+        registry = build_default_registry(ROOT)
+        pages = []
+        offset = 0
+        while offset is not None:
+            page = json.loads(registry.execute("get_skill_guidance", {"stage": "manuals", "offset": offset}))
+            pages.append(page["guidance_excerpt"])
+            offset = page["next_offset"]
+        self.assertGreater(len(pages), 1)
+        self.assertEqual("".join(pages), bridge.build_stage_prompt("manuals"))
+        self.assertIn("gsea-report-alignment.md", "".join(pages))
+        with self.assertRaises(FileNotFoundError):
+            BackendSkillBridge(self.root).build_stage_prompt("manuals")
+
     def test_pipeline_process_lock_and_abrupt_exit(self):
         from tools.pipeline_status import pipeline_session, pipeline_status
         self.assertEqual(pipeline_status(self.work)["status"], "UNTRACKED")
