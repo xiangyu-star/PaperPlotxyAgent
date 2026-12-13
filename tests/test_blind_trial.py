@@ -69,6 +69,7 @@ class BlindTrialTests(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 blind.trial("paper", "Fig 1", None, Path(tmp))
         args = blind.command("runtime", "empty", "image", [])
+        self.assertIn("--init", args)
         self.assertEqual([args[i+1] for i,a in enumerate(args) if a=="--mount"],
                          ["type=bind,source=runtime,target=/app,readonly",
                           "type=bind,source=empty,target=/app/jobs"])

@@ -488,7 +488,7 @@ class ReproductionTests(unittest.TestCase):
         script.touch()
         with patch("agent.react_tool_agent._find_rscript", return_value="Rscript"), \
              patch("agent.react_tool_agent._find_pandoc_dir", return_value=None), \
-             patch("agent.react_tool_agent.subprocess.run") as run:
+             patch("agent.react_tool_agent.run_script") as run:
             for lang, message, dep in [
                     ("r", "Error in library(pkg) : there is no package called ‘test.pkg’", "test.pkg"),
                     ("python", "ModuleNotFoundError: No module named 'test_pkg'", "test_pkg"),

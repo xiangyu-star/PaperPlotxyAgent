@@ -24,6 +24,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Callable
 
+from tools.script_process import run_script
 from providers.openai_provider import OpenAIProvider
 from skills_runtime.backend_skill_bridge import BackendSkillBridge
 from tools.job_manager import JobManager
@@ -899,15 +900,15 @@ def build_default_registry(
             return {"ok": False, "error": f"Unsupported language: {language}"}
 
         try:
-            proc = subprocess.run(
+            duration = min(max(int(timeout_seconds), 5), 300)
+            proc = run_script(
                 cmd,
                 cwd=str(wd),
                 env=env,
-                capture_output=True,
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                timeout=min(max(int(timeout_seconds), 5), 300),
+                timeout=duration,
             )
             diagnostics = {}
             if proc.returncode:
@@ -941,7 +942,7 @@ def build_default_registry(
                 "stderr": excerpt(proc.stderr),
             }
         except subprocess.TimeoutExpired:
-            return {"ok": False, "error": f"Execution timed out after {timeout_seconds}s"}
+            return {"ok": False, "failure_kind": "timeout", "error": f"Execution timed out after {duration}s"}
         except Exception as e:
             return {"ok": False, "error": str(e)}
 

@@ -121,7 +121,7 @@ def build():
 
 
 def command(runtime, jobs, image_id, task):
-    return ["docker", "run", "--rm", "-i", "--name", "paperplot-blind-worker",
+    return ["docker", "run", "--rm", "--init", "-i", "--name", "paperplot-blind-worker",
             "--user", "10001:10001", "--cap-drop=ALL", "--security-opt=no-new-privileges",
             "--read-only", "--tmpfs", "/tmp:rw,exec,nosuid,mode=1777", "--shm-size=512m",
             "--env", "HOME=/tmp/home", "--env", "OPENBLAS_NUM_THREADS=1",
