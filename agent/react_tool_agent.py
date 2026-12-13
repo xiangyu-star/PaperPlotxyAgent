@@ -382,12 +382,12 @@ def build_default_registry(
         if figure_hint.strip():
             target = figure_key(figure_hint)
             if target:
-                hint_matches = [rel for rel in all_files if find_figure(rel, target)]
+                hint_matches = scan["figure_file_matches"]
                 # Some repositories use Fig.sN filenames for Extended Data. Keep
                 # these explicit fallback candidates separate from exact hits.
                 if target[0] == "extended":
                     alias = ("supplement", target[1], target[2])
-                    alternate_matches = [rel for rel in all_files if find_figure(rel, alias)]
+                    alternate_matches = [rel for rel in all_files if find_figure(rel, alias, path=True)]
             else:
                 hint_matches = [rel for rel in all_files if figure_hint.lower() in rel.lower()]
         return {
@@ -1557,6 +1557,24 @@ def stage_issue(stage: str, case: Path, result: dict) -> str:
     return ""
 
 
+def bounded_context(messages: list[dict], limit: int = 200000) -> list[dict]:
+    """Shorten older observations for the provider, preserving the tool-call protocol and local history."""
+    sizes = [len(json.dumps(m, ensure_ascii=False)) for m in messages]
+    excess = sum(sizes) - limit
+    if excess <= 0:
+        return messages
+    view = list(messages)
+    for idx, message in enumerate(messages[:-1]):
+        if excess <= 0:
+            break
+        body = message.get("content")
+        if message.get("role") == "tool" and isinstance(body, str) and len(body) > 1500:
+            excerpt = body[:750] + "\n[older result shortened; read again if needed]\n" + body[-450:]
+            view[idx] = {**message, "content": excerpt}
+            excess -= len(body) - len(excerpt)
+    return view
+
+
 def report_preview_issue(html: Path) -> str:
     """Check that chapter 8 actually contains this run's preview and original, in order."""
     import base64
@@ -1640,7 +1658,7 @@ class ReActToolAgent:
 
         for step in range(1, self.max_steps + 1):
             assistant_msg = self.provider.chat_with_tools(
-                messages=self.messages,
+                messages=bounded_context(self.messages),
                 tools=self.registry.openai_tools(),
                 tool_choice="auto",
             )
@@ -1714,7 +1732,7 @@ class ReActToolAgent:
             }
         )
         summary_msg = self.provider.chat_with_tools(
-            messages=self.messages,
+            messages=bounded_context(self.messages),
             tools=None,
             tool_choice="none",
         )
@@ -1840,8 +1858,14 @@ class ReActToolAgent:
                     try:
                         result = self.chat_turn(task, verbose=verbose)
                     except Exception as exc:
-                        history.append({"status": "ERROR", "error_type": type(exc).__name__})
-                        retryable = re.search(r"(?i)timeout|timed out|after retries|\b(?:429|5\d\d)\b", str(exc))
+                        # Preserve actionable failure categories without storing response bodies or API keys.
+                        http = re.search(r"(?i)HTTP (?:error )?(\d{3})", str(exc))
+                        code = http[1] if http else ""
+                        context_limit = re.search(r"(?i)context.length|context.window|too many tokens|maximum context|input too long", str(exc))
+                        reason = "context_limit" if context_limit else ("HTTP " + code if code else type(exc).__name__)
+                        history.append({"status": "ERROR", "error_type": type(exc).__name__, "issue": reason})
+                        retryable = context_limit or code in {"408", "413", "429", "500", "502", "503", "504"} or re.search(
+                            r"(?i)timeout|timed out|after retries", str(exc))
                         if not attempt and retryable:
                             self.reset()
                             task = f"{goal}\n{prior_handoff}\n检查已有文件，继续未完成的工作。\n{prompt}"

@@ -61,6 +61,36 @@ class ReproductionTests(unittest.TestCase):
         self.assertEqual(obs["possible_supplement_aliases"], ["Fig.s8b.R"])
         self.assertEqual(agent._active_figure, "")
 
+    def test_directory_context_and_notebook_outputs(self):
+        folder = self.work / "Extended_Data_Figures"
+        folder.mkdir()
+        script = folder / "Fig.s8b_example.R"
+        script.write_text("# Fig.S8b")
+        notebook = self.work / "analysis.ipynb"
+        notebook.write_text(json.dumps({"cells": [
+            {"cell_type": "code", "source": ["# Figure 8B"], "outputs": [{"text": "Figure S8b"}]}
+        ]}))
+        matches = scan_repository(self.work, "Extended Data Fig 8B")
+        self.assertEqual(matches["figure_file_matches"], [str(script.relative_to(self.work))])
+        self.assertEqual(len(matches["figure_term_matches"]), 1)
+        supplement = scan_repository(self.work, "Figure S8B")
+        self.assertFalse(supplement["figure_file_matches"])
+        self.assertFalse(supplement["figure_term_matches"])
+        main = scan_repository(self.work, "Figure 8B")
+        self.assertEqual(main["figure_term_matches"][0]["cell_number"], 1)
+
+    def test_bounded_context_keeps_tool_pairs(self):
+        from agent.react_tool_agent import bounded_context
+        history = [{"role": "system", "content": "instruction"},
+                   {"role": "assistant", "tool_calls": [{"id": "first"}]},
+                   {"role": "tool", "tool_call_id": "first", "content": "x" * 9000},
+                   {"role": "user", "content": "next"}]
+        sent = bounded_context(history, 3000)
+        self.assertEqual(len(sent), len(history))
+        self.assertEqual(sent[2]["tool_call_id"], "first")
+        self.assertLess(len(sent[2]["content"]), 3000)
+        self.assertEqual(len(history[2]["content"]), 9000)
+
     def test_long_namespaced_caption(self):
         xml = ('<article xmlns="urn:jats"><fig><label>Fig. 8</label><caption>' + "a" * 3600
                + ' (O) final</caption></fig><fig><label>Fig. S8</label><caption>other</caption></fig>'

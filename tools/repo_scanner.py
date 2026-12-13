@@ -22,7 +22,7 @@ def generate_figure_variants(figure_id: str) -> list[str]:
 
 _FIGURE = re.compile(
     r"(?<![a-z0-9])(?:(?P<kind>extended[ ._-]*data|ed|supp(?:lementary|lemental)?)[ ._-]*)?"
-    r"(?:fig(?:ure)?|panel)[ ._-]*(?P<s>s[ ._-]*)?(?P<number>\d+)(?P<panel>[a-z]?)(?![a-z0-9])",
+    r"(?:fig(?:ure)?|panel)[ ._-]*(?P<s>s[ ._-]*)?(?P<number>\d+)(?P<panel>(?:[ _-]?[a-z])?)(?![a-z0-9])",
     re.I,
 )
 
@@ -42,12 +42,24 @@ def _figure_match_key(match: re.Match) -> tuple[str, int, str]:
         family = "supplement"
     else:
         family = "main"
-    return family, int(match["number"]), match["panel"].lower()
+    return family, int(match["number"]), match["panel"].lstrip(" _-").lower()
 
 
-def find_figure(text: str, target: tuple[str, int, str] | None) -> re.Match | None:
+def find_figure(text: str, target: tuple[str, int, str] | None, *, path: bool = False,
+                source: Path | None = None) -> re.Match | None:
+    family = None
+    if path or source:
+        # Authors sometimes reuse supplementary numbering within explicitly
+        # labelled Extended Data folders. Bare S names remain ambiguous.
+        for directory in re.split(r"[/\\]", text if path else str(source))[:-1]:
+            if re.match(r"(?i)^extended[ ._-]*data(?:$|[ ._-]|fig)", directory):
+                family = "extended"
+            elif re.match(r"(?i)^supp(?:lemental|lementary)?(?:$|[ ._-]|fig)", directory):
+                family = "supplement"
     for match in _FIGURE.finditer(text):
         key = _figure_match_key(match)
+        if family and not match["kind"] and (path or match["s"]):
+            key = (family, *key[1:])
         if target is None or (target[:2] == key[:2] and (not target[2] or target[2] == key[2])):
             return match
     return None
@@ -55,6 +67,7 @@ def find_figure(text: str, target: tuple[str, int, str] | None) -> re.Match | No
 
 PLOT_EXPORT_FUNCTIONS = [
     "ggsave",
+    "savefig(",
     "pdf(",
     "png(",
     "svg(",
@@ -73,6 +86,7 @@ def scan_repository(repo_path: str | Path, figure_id: str = "") -> dict:
     result = {
         "code_files": [],
         "figure_term_matches": [],
+        "figure_file_matches": [],
         "candidate_entry_scripts": [],
         "plot_export_matches": [],
         "function_definitions": [],
@@ -110,6 +124,8 @@ def scan_repository(repo_path: str | Path, figure_id: str = "") -> dict:
             })
 
         if _is_code_file(ext):
+            if find_figure(str(rel), target, path=True):
+                result["figure_file_matches"].append(str(rel))
             _scan_code_file(file_path, rel, result, target)
 
     result["candidate_entry_scripts"] = _find_entry_scripts(result["code_files"])
@@ -137,6 +153,19 @@ def _is_image_file(ext: str) -> bool:
 def _scan_code_file(file_path: Path, rel: Path, result: dict, target: tuple[str, int, str] | None) -> None:
     try:
         with open(file_path, "r", encoding="utf-8", errors="replace") as f:
+            if file_path.suffix.lower() == ".ipynb":
+                # Saved notebook outputs can contain megabytes of encoded figures.
+                # Search only source cells, retaining cell IDs for navigation.
+                cells = json.load(f).get("cells", [])
+                for index, cell in enumerate(cells, 1):
+                    for number, line in enumerate("".join(cell.get("source", [])).splitlines(), 1):
+                        before = len(result["figure_term_matches"])
+                        _check_figure_terms(line, rel, number, line, result, target)
+                        if before < len(result["figure_term_matches"]):
+                            result["figure_term_matches"][-1]["cell_number"] = index
+                        if cell.get("cell_type") == "code" and not line.strip().startswith("#"):
+                            _check_plot_exports(line, rel, number, line, result)
+                return
             lines = f.readlines()
     except Exception:
         return
@@ -158,7 +187,7 @@ def _scan_code_file(file_path: Path, rel: Path, result: dict, target: tuple[str,
 def _check_figure_terms(
     text: str, rel: Path, lineno: int, raw_line: str, result: dict, target: tuple[str, int, str] | None
 ) -> None:
-    match = find_figure(text, target)
+    match = find_figure(text, target, source=rel)
     if match:
         result["figure_term_matches"].append({
             "file_path": str(rel), "line_number": lineno,
@@ -236,7 +265,7 @@ def _find_entry_scripts(code_files: list[dict]) -> list[str]:
     candidates = []
     for f in code_files:
         name = Path(f["path"]).name.lower()
-        if name in {"main.r", "run.r", "render.r", "make_figure.r", "figure.r"}:
+        if name in {"main.py", "run.py", "plot.py", "main.r", "run.r", "render.r", "make_figure.r", "figure.r"}:
             candidates.append(f["path"])
     if not candidates:
         for f in code_files:
