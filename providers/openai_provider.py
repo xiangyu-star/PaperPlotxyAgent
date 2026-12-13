@@ -12,6 +12,40 @@ from .kimi_vision import FIGURE_ANALYSIS_SYSTEM_PROMPT
 from .llm_provider import LLMProvider, ConfigurationError, APIError, QuotaExhausted, TokenBudgetReached
 
 
+def request_failure(exc: Exception) -> tuple[str, bool]:
+    """Report a safe category and whether one delayed planner retry is useful."""
+    if not isinstance(exc, (APIError, requests.RequestException, TimeoutError, ConnectionError)):
+        return type(exc).__name__, False
+    cause = exc
+    for _ in range(6):
+        if isinstance(cause, requests.HTTPError) and cause.response is not None:
+            status = cause.response.status_code
+            if status in (400, 413, 422) and re.search(
+                    r"context.length|context.window|too many tokens|maximum context|input too long",
+                    cause.response.text[:1000], re.I):
+                return "context_limit", False
+            # Rate limits and billing errors are already handled by _post_with_rate_limit.
+            return f"HTTP {status}", status in (408, 500, 502, 503, 504)
+        if isinstance(cause, requests.exceptions.SSLError):
+            return "tls_error", False
+        if isinstance(cause, (requests.Timeout, TimeoutError)):
+            return "request_timeout", True
+        if isinstance(cause, (requests.ConnectionError, ConnectionError)):
+            return "connection_error", True
+        if isinstance(cause, requests.exceptions.ChunkedEncodingError):
+            return "interrupted_response", True
+        if isinstance(cause, (json.JSONDecodeError, requests.exceptions.JSONDecodeError)):
+            return "invalid_json_response", True
+        cause = cause.__cause__ or cause.__context__
+        if cause is None:
+            break
+    if str(exc).startswith("Provider requested an extended cooldown"):
+        return "extended_cooldown", False
+    if str(exc).startswith("No choices in OpenAI API response"):
+        return "empty_response", True
+    return type(exc).__name__, False
+
+
 def _post_with_rate_limit(endpoint: str, **kwargs) -> requests.Response:
     """Respect server cooldowns across text, tool and vision requests without retrying billing errors."""
     for attempt in range(4):

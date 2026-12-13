@@ -21,11 +21,12 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Any, Callable
 
 from tools.script_process import run_script
-from providers.openai_provider import OpenAIProvider
+from providers.openai_provider import OpenAIProvider, request_failure
 from skills_runtime.backend_skill_bridge import BackendSkillBridge
 from tools.job_manager import JobManager
 from tools.literature_resolver import (
@@ -2158,6 +2159,25 @@ class ReActToolAgent:
         self._budget = None
         self._case = None
 
+    def _request_plan(self, **kwargs):
+        """Retry a failed inference before invoking tools, at most once per stage."""
+        try:
+            return self.provider.chat_with_tools(**kwargs)
+        except (QuotaExhausted, TokenBudgetReached):
+            raise
+        except Exception as exc:
+            reason, transient = request_failure(exc)
+            budget = self._budget
+            if not budget or not transient or any(
+                    row.get("event") == "planner_retry" and row.get("stage") == budget.stage
+                    for row in budget.events):
+                raise
+            budget.events.append({"event": "planner_retry", "stage": budget.stage,
+                                  "step": budget.used, "reason": reason})
+        # Reuse the same messages. No tools are replayed and no new repair window is needed.
+        time.sleep(12)
+        return self.provider.chat_with_tools(**kwargs)
+
     def _budget_summary(self):
         result = self._budget.summary()
         if isinstance(self.provider, OpenAIProvider) and isinstance(self.provider.usage, dict):
@@ -2252,7 +2272,7 @@ class ReActToolAgent:
                 self.messages.append({"role": "user", "content": "[流程提示] " + guidance})
                 guidance = ""
             messages = self._model_messages()
-            assistant_msg = self.provider.chat_with_tools(
+            assistant_msg = self._request_plan(
                 messages=messages,
                 tools=self._planner_tools(),
                 tool_choice="auto",
@@ -2396,7 +2416,7 @@ class ReActToolAgent:
                 ),
             }
         )
-        summary_msg = self.provider.chat_with_tools(
+        summary_msg = self._request_plan(
             messages=self._model_messages(),
             tools=None,
             tool_choice="none",
@@ -2574,14 +2594,10 @@ class ReActToolAgent:
                         break
                     except Exception as exc:
                         # Preserve actionable failure categories without storing response bodies or API keys.
-                        http = re.search(r"(?i)HTTP (?:error )?(\d{3})", str(exc))
-                        code = http[1] if http else ""
-                        context_limit = re.search(r"(?i)context.length|context.window|too many tokens|maximum context|input too long", str(exc))
-                        reason = "context_limit" if context_limit else ("HTTP " + code if code else type(exc).__name__)
-                        history.append({"status": "ERROR", "error_type": type(exc).__name__, "issue": reason})
-                        retryable = context_limit or code in {"408", "413", "429", "500", "502", "503", "504"} or re.search(
-                            r"(?i)timeout|timed out|after retries", str(exc))
-                        if not attempt and retryable:
+                        reason, _ = request_failure(exc)
+                        history.append({"status": "ERROR", "error_type": type(exc).__name__,
+                                        "issue": reason, "budget_used": self._budget.used})
+                        if not attempt and reason == "context_limit":
                             self.reset()
                             task = f"{goal}\n{prior_handoff}\n检查已有文件，继续未完成的工作。\n{prompt}"
                             continue

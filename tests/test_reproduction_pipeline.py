@@ -1093,6 +1093,48 @@ class ReproductionTests(unittest.TestCase):
         preview.write_bytes(b"new plot")
         self.assertNotEqual(baseline, repair_snapshot(self.case, "stage2_reconstruction"))
 
+    def test_safe_planner_failure_classification(self):
+        import requests
+        from providers.openai_provider import APIError, request_failure
+        for status, expected in [(401, ("HTTP 401", False)), (429, ("HTTP 429", False)),
+                                 (503, ("HTTP 503", True)), (400, ("context_limit", False))]:
+            response = requests.Response()
+            response.status_code = status
+            response._content = b"context_length_exceeded HTTP 502 timeout private text"
+            error = APIError(response.text)
+            error.__context__ = requests.HTTPError(response=response)
+            self.assertEqual(request_failure(error), expected)
+        self.assertEqual(request_failure(APIError("HTTP 502 context length")), ("APIError", False))
+        self.assertEqual(request_failure(requests.exceptions.SSLError()), ("tls_error", False))
+        self.assertEqual(request_failure(requests.exceptions.ChunkedEncodingError()),
+                         ("interrupted_response", True))
+        self.assertEqual(request_failure(requests.exceptions.JSONDecodeError("bad", "", 0)),
+                         ("invalid_json_response", True))
+
+    @patch("agent.react_tool_agent.time.sleep")
+    def test_transient_recovery_keeps_messages_and_is_bounded(self, sleep):
+        from agent.step_budget import StepBudget
+        from providers.openai_provider import APIError, QuotaExhausted
+        import requests
+        agent = ReActToolAgent(project_root=self.root, provider=Mock())
+        agent._budget = StepBudget()
+        agent._budget.start_stage("stage2_reconstruction")
+        failure = APIError("private text")
+        failure.__cause__ = requests.Timeout("private url")
+        call = agent.provider.chat_with_tools
+        call.side_effect = [failure, {"content": "done"}, failure, QuotaExhausted()]
+        self.assertEqual(agent._request_plan(messages=agent.messages), {"content": "done"})
+        self.assertEqual(call.call_args_list[0], call.call_args_list[1])
+        with self.assertRaises(APIError):
+            agent._request_plan(messages=agent.messages)
+        agent._budget.start_stage("stage3_manuals")
+        with self.assertRaises(QuotaExhausted):
+            agent._request_plan(messages=agent.messages)
+        sleep.assert_called_once_with(12)
+        self.assertEqual(call.call_count, 4)
+        self.assertNotIn("private", json.dumps(agent._budget.events))
+        self.assertEqual(agent._budget.events[0]["reason"], "request_timeout")
+
     def test_planner_defers_release_before_reports(self):
         from agent.step_budget import StepBudget
         agent = ReActToolAgent(project_root=self.root, provider=Mock())
