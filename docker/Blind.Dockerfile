@@ -28,3 +28,9 @@ RUN cd /tmp && \
     rm RcppNumerical.tar.gz apeglm.tar.gz Makevars
 USER 10001:10001
 RUN Rscript --vanilla -e 'stopifnot(all(vapply(c("DESeq2","apeglm","edgeR","limma"), requireNamespace, logical(1), quietly=TRUE)))'
+
+# Keep R's standard recommended statistical libraries in the read-only runtime.
+USER root
+RUN apt-get -o Acquire::Retries=2 update && apt-get -o Acquire::Retries=2 install -y --no-install-recommends r-recommended && rm -rf /var/lib/apt/lists/*
+USER 10001:10001
+RUN Rscript --vanilla -e 'stopifnot(all(vapply(c("survival","cluster","Matrix","mgcv","boot"), requireNamespace, logical(1), quietly=TRUE)))'
