@@ -716,7 +716,8 @@ class BudgetTests(unittest.TestCase):
         p = OpenAIProvider(api_key="fixture", model="gpt-5", reasoning_effort="high")
         p.start_usage_window(20)
         response = Mock(status_code=200)
-        response.json.return_value = {"output": [], "usage": {
+        response.json.return_value = {"output": [{"type": "message", "content": [
+            {"type": "output_text", "text": "ok"}]}], "usage": {
             "input_tokens": 17, "output_tokens": 6, "input_tokens_details": {"cached_tokens": 5}}}
         with patch("providers.openai_provider.requests.post", return_value=response) as post:
             p.chat_with_tools([{"role": "user", "content": "test"}])

@@ -20,7 +20,8 @@ from tools.planner_view import prepare_source_panel, preview_message
 def reply(status=200, text=""):
     result = Mock(status_code=status, text=text, headers={"Retry-After": "2"})
     result.json.return_value = {
-        "output": [], "choices": [{"message": {"role": "assistant", "content": "ok"}}],
+        "output": [{"type": "message", "content": [{"type": "output_text", "text": "ok"}]}],
+        "choices": [{"message": {"role": "assistant", "content": "ok"}}],
         "usage": {"total_tokens": 12},
     }
     return result
@@ -104,25 +105,44 @@ class PlannerViewTests(unittest.TestCase):
         self.plan()
         Image.new("RGB", (8, 6), "black").save(self.ref)
         self.plan()
-        self.assertEqual([len(c.kwargs["json"]["input"]) for c in post.call_args_list], [2, 1, 1])
+        self.assertEqual([len(c.kwargs["json"]["input"]) for c in post.call_args_list], [2, 1, 2])
         self.assertGreaterEqual(sleep.call_args.args[0], 2)
         self.assertEqual(self.agent.provider.usage["preview_fallbacks"], 1)
+        self.assertEqual(self.agent.provider.usage["planner_previews"], 1)
         self.assertEqual(self.agent.provider.usage["total"], 24)
         self.agent.provider.start_usage_window(100)
         self.assertNotIn("preview_fallbacks", self.agent.provider.usage)
 
     @patch("providers.openai_provider.requests.post")
     def test_rejected_image_and_billing(self, post):
-        post.side_effect = [reply(415), reply()]
+        post.side_effect = [reply(415), reply(), reply()]
         self.plan()
-        self.assertEqual([len(c.kwargs["json"]["input"]) for c in post.call_args_list], [2, 1])
+        Image.new("RGB", (8, 6), "black").save(self.ref)
+        self.plan()
+        self.assertEqual([len(c.kwargs["json"]["input"]) for c in post.call_args_list], [2, 1, 1])
+        self.assertTrue(self.agent.provider.usage["preview_disabled"])
         self.agent.provider.start_usage_window(100)
         self.agent._shown_pairs.clear()
         post.side_effect = [reply(429, "insufficient_quota")]
         with self.assertRaises(QuotaExhausted):
             self.plan()
-        self.assertEqual(post.call_count, 3)
+        self.assertEqual(post.call_count, 4)
         self.assertNotIn("preview_fallbacks", self.agent.provider.usage)
+
+    @patch("providers.openai_provider.requests.post")
+    def test_payload_rejection_is_local_unless_image_modality_is_unsupported(self, post):
+        for code, text, final_length in [(413, "too large", 2), (400, "input too long", 2),
+                                         (422, "this model does not support image inputs", 1)]:
+            with self.subTest(code=code):
+                self.agent.provider.start_usage_window()
+                self.agent._shown_pairs.clear()
+                post.reset_mock()
+                post.side_effect = [reply(code, text), reply(), reply()]
+                self.plan()
+                Image.new("RGB", (8, 6), (code % 256, 128, 0)).save(self.ref)
+                self.plan()
+                self.assertEqual([len(c.kwargs["json"]["input"]) for c in post.call_args_list],
+                                 [2, 1, final_length])
 
     def test_changed_pair_limit_and_corrupt_input(self):
         seen = set()

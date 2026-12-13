@@ -178,3 +178,64 @@ class OpenAITLSRecoveryTests(unittest.TestCase):
         retries = [event for event in agent._budget.events if event["event"] == "planner_retry"]
         self.assertEqual([event["reason"] for event in retries], ["tls_interrupted"])
         self.assertEqual(self.sleep.call_args_list, [call(2), call(8), call(12), call(2), call(8)])
+
+    def test_slow_generation_requests_one_short_action_without_mutating_history(self):
+        agent = ReActToolAgent(provider=self.provider("gpt-5"), registry=Mock(), project_root=self.root)
+        agent._budget = StepBudget(stage="stage3_manuals")
+        self.post.side_effect = [requests.ReadTimeout(), provider_reply("gpt-5")]
+        result = agent._request_plan(messages=self.messages, tools=self.tools)
+        self.assertEqual(result["content"], "ok")
+        self.assertEqual(self.post.call_count, 2)
+        self.assertEqual(self.messages, [{"role": "user", "content": "check"}])
+        payload = self.post.call_args.kwargs["json"]
+        self.assertIn("append=true", payload["input"][-1]["content"])
+        self.assertEqual(payload["input"][:-1], self.messages)
+        self.assertEqual(payload["model"], "gpt-5")
+        self.assertEqual(payload["reasoning"], {"effort": "high"})
+        self.sleep.assert_called_once_with(12)
+        self.assertEqual(agent._budget.events[-1]["reason"], "request_timeout")
+
+    def test_incomplete_output_cannot_execute_a_tool_or_end_the_stage(self):
+        item = {"type": "function_call", "call_id": "call", "name": "write_job_file",
+                "arguments": '{"content":"partial"}'}
+        for output, status in [([], "completed"), ([{"type": "reasoning"}], "completed"),
+                               ([{**item, "status": "incomplete"}], "completed"),
+                               ([item], "incomplete"), ([{**item, "arguments": ""}], "completed")]:
+            with self.subTest(output=output, status=status):
+                registry = Mock()
+                registry.openai_tools.return_value = self.tools
+                agent = ReActToolAgent(provider=self.provider("gpt-5"), registry=registry, project_root=self.root)
+                agent._budget = StepBudget(stage="stage3_manuals")
+                agent._case = self.root
+                first = provider_reply("gpt-5", output=output)
+                first._content = json.dumps({**first.json(), "status": status}).encode()
+                self.post.side_effect = [first, provider_reply("gpt-5", "recovered")]
+                result = agent.chat_turn("test", verbose=False)
+                registry.execute.assert_not_called()
+                self.assertEqual(result["final_answer"], "recovered")
+                self.assertEqual(agent.provider.usage["total"], 24)
+                self.assertNotIn("append=true", repr(agent.messages))
+                self.assertEqual(agent._budget.events[-1]["reason"], "empty_response")
+
+    def test_refusal_does_not_trigger_replanning(self):
+        agent = ReActToolAgent(provider=self.provider("gpt-5"), registry=Mock(), project_root=self.root)
+        agent._budget = StepBudget(stage="stage3_manuals")
+        self.post.return_value = provider_reply("gpt-5", output=[
+            {"type": "message", "content": [{"type": "refusal", "refusal": "declined"}]}])
+        with self.assertRaisesRegex(APIError, "declined"):
+            agent._request_plan(messages=self.messages, tools=self.tools)
+        self.post.assert_called_once()
+        self.sleep.assert_not_called()
+
+    def test_independent_interruptions_after_progress_have_a_stage_ceiling(self):
+        agent = ReActToolAgent(provider=self.provider("gpt-5"), registry=Mock(), project_root=self.root)
+        agent._budget = StepBudget(stage="stage3_manuals")
+        self.post.side_effect = [requests.ReadTimeout(), provider_reply("gpt-5")] * 4
+        for step in (1, 8, 15):
+            agent._budget.used = step
+            agent._request_plan(messages=self.messages, tools=self.tools)
+        agent._budget.used = 22
+        with self.assertRaises(APIError):
+            agent._request_plan(messages=self.messages, tools=self.tools)
+        self.assertEqual(self.sleep.call_args_list, [call(12)] * 3)
+        self.assertEqual(self.post.call_count, 7)

@@ -30,7 +30,7 @@ from urllib.parse import parse_qs, urlsplit
 from tools.script_process import run_script
 from tools.parameter_probe import probe_parameters
 from tools.text_search import repeated_catalogue, text_hits
-from providers.openai_provider import OpenAIProvider, request_failure
+from providers.openai_provider import OpenAIProvider, request_failure, wait_for_retry
 from skills_runtime.backend_skill_bridge import BackendSkillBridge
 from tools.job_manager import JobManager
 from tools.literature_resolver import (
@@ -2701,15 +2701,17 @@ class ReActToolAgent:
         self._allow_geometry = False
 
     def _request_plan(self, **kwargs):
-        """Retry a failed inference before invoking tools, at most once per stage."""
+        """Recover interrupted planning without replaying any executed tools."""
         budget = self._budget
+        if budget and isinstance(self.provider, OpenAIProvider) and kwargs.get("tools") and kwargs.get("tool_choice") != "none":
+            kwargs["staged_planning"] = True
         measurement = self.registry.measurement_preview if isinstance(self.registry, ToolRegistry) else None
         if (budget and self._case and (budget.stage == "stage2_reconstruction" or measurement or
                 (budget.stage == "stage1_discovery" and self._source_panel and not any(
                     event.get("event") == "source_panel_attempt" for event in budget.events)))
                 and kwargs.get("tools") and kwargs.get("tool_choice") != "none"
                 and isinstance(self.provider, OpenAIProvider)
-                and not getattr(self.provider, "usage", {}).get("preview_fallbacks")):
+                and not getattr(self.provider, "usage", {}).get("preview_disabled")):
             responses = self.provider._should_use_responses_api(has_tools=True)
             if measurement:
                 preview = measurement_message(*measurement, responses=responses)
@@ -2730,15 +2732,26 @@ class ReActToolAgent:
             raise
         except Exception as exc:
             reason, transient = request_failure(exc)
-            budget = self._budget
-            if not budget or not transient or any(
-                    row.get("event") == "planner_retry" and row.get("stage") == budget.stage
-                    for row in budget.events):
+            if not budget or not transient:
+                raise
+            retries = [row for row in budget.events
+                       if row.get("event") == "planner_retry" and row.get("stage") == budget.stage]
+            # Recover a later, independent outage after several successful turns.
+            # Consecutive failures still stop immediately after one delayed retry.
+            if len(retries) >= 3 or (retries and budget.used - retries[-1]["step"] < 5):
                 raise
             budget.events.append({"event": "planner_retry", "stage": budget.stage,
                                   "step": budget.used, "reason": reason})
-        # Reuse the same messages. No tools are replayed and no new repair window is needed.
-        time.sleep(12)
+        if reason in {"request_timeout", "empty_response", "interrupted_response"} and (
+                kwargs.get("tools") and kwargs.get("tool_choice") != "none"):
+            # Keep the recovery hint out of permanent history and the cached prefix.
+            kwargs["messages"] = [*kwargs["messages"], {
+                "role": "user",
+                "content": ("[流程提示] 上次规划未返回完整结果，本步尚未执行。先提交一个短操作。"
+                            "长脚本分段写入，核对首段写入成功后再用 append=true 续写。"
+                            "保留已执行步骤的结果。"),
+            }]
+        wait_for_retry(12, reason)
         return self.provider.chat_with_tools(**kwargs)
 
     def _budget_summary(self):

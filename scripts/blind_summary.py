@@ -5,6 +5,7 @@ import datetime
 import hashlib
 from html import escape
 import json
+import math
 from pathlib import Path
 import re
 import time
@@ -12,6 +13,13 @@ from urllib.parse import quote
 
 STAGES = ("stage1_discovery", "stage2_reconstruction", "stage3_manuals", "stage4_audit_release")
 LABELS = ("来源", "绘图", "手册", "交付")
+PROVIDER_ISSUES = {
+    "read_timeout": "读取响应超时", "connect_timeout": "连接超时", "request_timeout": "请求超时",
+    "connection_error": "连接失败", "connection_reset": "连接重置", "tls_interrupted": "TLS 连接中断",
+    "tls_error": "TLS 错误", "rate_limit": "接口限流", "server_error": "服务端错误",
+    "empty_response": "响应为空或未完成", "interrupted_response": "传输中断",
+    "invalid_json_response": "响应格式异常",
+}
 
 
 def read(path):
@@ -244,6 +252,48 @@ def review_history(root, work):
     return f"<details><summary>逐轮对照</summary><ol>{''.join(rows)}</ol></details>"
 
 
+def request_status(case, progress):
+    """Elapsed time is a host observation, not a worker heartbeat."""
+    step = progress.get("step")
+    if progress.get("status") != "RUNNING" or type(step) is not int or step < 1:
+        return ""
+    label = f"第 {step} 步"
+    state = case.parent / "state.json"
+    match = re.fullmatch(r"case(\d{1,8})", case.name)
+    active = read(state).get("active")
+    now = time.time()
+    try:
+        live = (match and isinstance(active, list) and int(match[1]) in active
+                and 0 <= now - state.stat().st_mtime <= 120)
+    except OSError:
+        live = False
+    if not live:
+        return "最后记录 " + label
+    event = progress.get("provider_activity")
+    if not isinstance(event, dict):
+        updated = progress.get("updated")
+        if isinstance(updated, (int, float)) and 0 < updated <= now:
+            return f"{label}，距上次上报 {int(now - updated)} 秒"
+        return label
+    since, attempt = event.get("since"), event.get("attempt")
+    if (not isinstance(since, (int, float)) or not 0 < since <= now
+            or type(attempt) is not int or attempt < 1):
+        return label
+    kind = "视觉" if event.get("kind") == "vision" else "规划"
+    label += f"，{kind}请求第 {attempt} 次"
+    if event.get("phase") == "request":
+        seconds = int(now - since)
+        return f"{label}，已等待 {seconds} 秒" + ("（慢请求）" if seconds >= 60 else "")
+    retry_at = event.get("retry_at")
+    if (event.get("phase") == "retry_wait" and isinstance(retry_at, (int, float))
+            and 0 <= retry_at - since <= 600):
+        reason = PROVIDER_ISSUES.get(str(event.get("reason")), "暂时失败")
+        remaining = math.ceil(retry_at - now)
+        wait = f"预计 {remaining} 秒后重试" if remaining > 0 else "已到预计重试时间，等候新记录"
+        return f"{label}，{reason}，{wait}"
+    return label
+
+
 def summarize(case):
     job = case / "jobs/trial"
     work = job / "_work"
@@ -287,6 +337,10 @@ def summarize(case):
         status = "交付校验通过" if checksum(job, result.get("detail")) else "交付校验异常"
     if not status and progress.get("stage") in STAGES:
         status = LABELS[STAGES.index(progress["stage"])] + "阶段"
+    if not result.get("status"):
+        activity = request_status(case, progress)
+        if activity:
+            status = " · ".join(filter(None, (status, activity)))
     elapsed = max(0, (progress.get("updated", 0) - progress.get("started", 0)) / 60) if progress.get("started") else 0
     cached = usage.get("cached_input", 0) / max(1, usage.get("input", 0))
     events = incidents(case / "run.log")
@@ -294,7 +348,8 @@ def summarize(case):
         events["接口限流"] += usage["rate_limits"]
     for event in budget.get("events", []):
         if event.get("event") == "planner_retry":
-            events["请求重试"] += 1
+            reason = PROVIDER_ISSUES.get(str(event.get("reason")))
+            events["请求重试" + (f"（{reason}）" if reason else "")] += 1
         elif event.get("event") == "handoff_review":
             visual += " · 交接补评" + ("未完成" if event.get("outcome") == "review_unavailable" else "")
     if result.get("status") == "ERROR":
@@ -320,6 +375,19 @@ def summarize(case):
     counts = "，".join(f"{k} × {v}" for k, v in events.most_common())
     if usage.get("cooldown_seconds"):
         counts += f"（等待 {usage['cooldown_seconds']} 秒）"
+    stats = progress.get("provider_stats")
+    if isinstance(stats, dict):
+        notes = []
+        if type(stats.get("slow_requests")) is int and stats["slow_requests"] > 0:
+            longest = stats.get("longest_seconds")
+            duration = f"（最长 {longest:.1f} 秒）" if type(longest) in (int, float) else ""
+            notes.append(f"慢请求 × {stats['slow_requests']}{duration}")
+        if type(stats.get("retry_waits")) is int and stats["retry_waits"] > 0:
+            notes.append(f"接口等待重试 × {stats['retry_waits']}")
+        issue = PROVIDER_ISSUES.get(str(stats.get("last_issue")))
+        if issue:
+            notes.append("最近接口异常为" + issue)
+        counts = "，".join(filter(None, (counts, *notes)))
     previews = "—"
     if "planner_previews" in usage or "preview_fallbacks" in usage:
         previews = f"{usage.get('planner_previews', 0)} / {usage.get('preview_fallbacks', 0)}"
@@ -403,6 +471,7 @@ table{{border-collapse:collapse;width:100%}}td:last-child{{max-width:24em}}</sty
 <ul>{''.join(outputs)}</ul>
 <table><tr>{''.join('<th>'+v+'</th>' for v in headers)}</tr>{''.join(rows)}</table>
 <p>只统计已启动任务。耗时截至最近一次程序进度上报，重试按已写入阶段记录的次数计算。
+阶段栏的等待时长按汇总时间计算，单次接口请求达到 60 秒标为慢请求。重试时间为预计值。队列未确认运行时只显示最后记录。
 看图请求成功仅代表服务端接受图文请求，无法证明模型理解了图片。“本轮未报”只记录评审差异，不证明问题已经修好。点击自动评审查看最近一次同尺寸对照。重叠与裁切取自该轮 PDF 检测。自动通过需核对当前文件指纹。独立看图单列，若发现缺陷，不能仅凭自动评分认定视觉验收通过。数据来源与交付校验单独记录，近似重建本身不构成视觉失败。交付校验核对 ZIP 的 SHA-256。
 展开“智能体调用”可查看同一阶段每次尝试从首次请求视觉评审起的写文件、脚本执行及送评步骤。数字为阶段内步号，同一步可调用多个工具。调用记录不表示执行成功，评分和对照图见“逐轮对照”。
 参数实测分母为契约声明项，分子为独立验证生效的绘图、导出或路径项。未测项不计为失败，单项未见变化会标记复测。点击可查记录。

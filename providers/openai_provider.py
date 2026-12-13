@@ -12,6 +12,7 @@ import requests
 from dotenv import load_dotenv
 from urllib3.exceptions import SSLError as Urllib3SSLError
 
+from tools.pipeline_status import provider_event
 from .kimi_vision import FIGURE_ANALYSIS_SYSTEM_PROMPT
 from .llm_provider import LLMProvider, ConfigurationError, APIError, QuotaExhausted, TokenBudgetReached
 
@@ -130,12 +131,48 @@ def _cooldown(response: requests.Response, attempt: int) -> float:
     return (10, 30, 120)[attempt]
 
 
+def _transport_label(exc):
+    if isinstance(exc, requests.ConnectTimeout):
+        return "connect_timeout"
+    if isinstance(exc, requests.ReadTimeout):
+        return "read_timeout"
+    if isinstance(exc, requests.Timeout):
+        return "request_timeout"
+    return _connection_interruption(exc) or "connection_error"
+
+
+def _observed_post(endpoint, request):
+    """Only report actual transport boundaries and fixed categories, never request data."""
+    provider_event("request")
+    reason = ""
+    try:
+        response = requests.post(endpoint, allow_redirects=False, **request)
+        if response.status_code == 429:
+            reason = "rate_limit"
+        elif response.status_code in (500, 502, 503, 504):
+            reason = "server_error"
+        return response
+    except requests.RequestException as exc:
+        reason = _transport_label(exc)
+        raise
+    finally:
+        provider_event("finished", reason=reason)
+
+
+def wait_for_retry(delay, reason):
+    provider_event("retry_wait", reason=reason, delay=delay)
+    try:
+        time.sleep(delay)
+    finally:
+        provider_event("finished")
+
+
 def _post_with_rate_limit(endpoint: str, *, usage=None, planner_preview=None, **kwargs) -> requests.Response:
     """Wait at the request boundary. Do not replay tools or retry billing failures."""
     waited = 0.0
     transport_delays = iter((2, 8))
     # Apply only on the wire. Neither message history nor replay logs own the image.
-    extra = planner_preview if not (usage or {}).get("preview_fallbacks") else None
+    extra = planner_preview if not (usage or {}).get("preview_disabled") else None
     for attempt in range(4):
         request = kwargs
         if extra:
@@ -144,7 +181,7 @@ def _post_with_rate_limit(endpoint: str, *, usage=None, planner_preview=None, **
             request = dict(kwargs, json={**payload, key: [*payload[key], extra]})
         while True:
             try:
-                response = requests.post(endpoint, allow_redirects=False, **request)
+                response = _observed_post(endpoint, request)
                 break
             except requests.ConnectionError as exc:
                 if _connection_interruption(exc) not in _RETRYABLE_INTERRUPTION:
@@ -152,7 +189,7 @@ def _post_with_rate_limit(endpoint: str, *, usage=None, planner_preview=None, **
                 delay = next(transport_delays, None)
                 if delay is None:
                     raise
-                time.sleep(delay)
+                wait_for_retry(delay, _transport_label(exc))
         if 300 <= response.status_code < 400:
             raise APIError("Provider endpoint returned a redirect")
         if response.status_code in (400, 402, 403, 429) and re.search(
@@ -163,6 +200,15 @@ def _post_with_rate_limit(endpoint: str, *, usage=None, planner_preview=None, **
             extra = None
             if usage is not None:
                 usage["preview_fallbacks"] = usage.get("preview_fallbacks", 0) + 1
+                # A busy route or oversized payload says nothing about the next image.
+                if response.status_code == 415 or (
+                    response.status_code in (400, 422) and re.search(
+                        r"(?:unsupported|does not support|not supported|not allowed).{0,60}(?:image|vision)|"
+                        r"(?:image|vision).{0,60}(?:unsupported|not supported|not allowed)",
+                        response.text[:1000], re.I,
+                    )
+                ):
+                    usage["preview_disabled"] = True
             if response.status_code != 429:
                 continue
         if extra and response.status_code == 200 and usage is not None:
@@ -179,7 +225,7 @@ def _post_with_rate_limit(endpoint: str, *, usage=None, planner_preview=None, **
         waited += delay
         if usage is not None:
             usage["cooldown_seconds"] = round(usage.get("cooldown_seconds", 0) + delay, 1)
-        time.sleep(delay)
+        wait_for_retry(delay, "rate_limit")
     raise AssertionError("Unexpected retry state")
 
 
@@ -281,6 +327,7 @@ class OpenAIProvider(LLMProvider):
         max_tokens: int,
         timeout: int,
         planner_preview: dict | None = None,
+        staged_planning: bool = False,
     ) -> dict:
         """Use OpenAI /v1/responses so gpt-6.2-sol supports reasoning_effort=high + function tools."""
         headers = {
@@ -365,8 +412,6 @@ class OpenAIProvider(LLMProvider):
         if self.disable_proxy:
             req_kwargs["proxies"] = {"http": "", "https": ""}
 
-        import time
-
         last_exc: Exception | None = None
         data: dict | None = None
         for attempt in range(1, 4):
@@ -374,7 +419,7 @@ class OpenAIProvider(LLMProvider):
                 self._before_request()
                 resp = _post_with_rate_limit(endpoint, usage=self.usage, planner_preview=planner_preview, **req_kwargs)
                 if resp.status_code in (500, 502, 503, 504) and attempt < 3:
-                    time.sleep(2 * attempt)
+                    wait_for_retry(2 * attempt, "server_error")
                     continue
                 resp.raise_for_status()
                 data = resp.json()
@@ -382,10 +427,14 @@ class OpenAIProvider(LLMProvider):
                 break
             except (requests.exceptions.SSLError, requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
                 last_exc = e
+                # The staged planner can ask for a smaller next action. Repeating a
+                # long generation here first would consume several full timeouts.
+                if staged_planning and isinstance(e, requests.ReadTimeout):
+                    raise APIError("OpenAI Responses API read timed out") from e
                 if _connection_interruption(e):
                     raise APIError(f"OpenAI Responses API request failed: {e}") from e
                 if attempt < 3:
-                    time.sleep(2 * attempt)
+                    wait_for_retry(2 * attempt, _transport_label(e))
                     continue
                 if isinstance(e, requests.exceptions.Timeout):
                     raise APIError("OpenAI Responses API request timed out")
@@ -402,24 +451,40 @@ class OpenAIProvider(LLMProvider):
         output_items = data.get("output") or []
         text_parts: list[str] = []
         tool_calls: list[dict] = []
+        if data.get("status") in ("failed", "cancelled"):
+            raise APIError("OpenAI Responses API did not complete the request")
+        if data.get("status") == "incomplete":
+            details = data.get("incomplete_details") or {}
+            if details.get("reason") == "content_filter":
+                raise APIError("OpenAI Responses API stopped by content filter")
+            raise APIError("No choices in OpenAI API response: incomplete output")
 
         for item in output_items:
             itype = item.get("type")
             if itype == "function_call":
+                if (item.get("status") in ("incomplete", "in_progress", "failed")
+                        or not (item.get("call_id") or item.get("id")) or not item.get("name")
+                        or not item.get("arguments")):
+                    raise APIError("No choices in OpenAI API response: incomplete tool call")
                 tool_calls.append(
                     {
                         "id": item.get("call_id") or item.get("id"),
                         "type": "function",
                         "function": {
                             "name": item.get("name", ""),
-                            "arguments": item.get("arguments") or "{}",
+                            "arguments": item["arguments"],
                         },
                     }
                 )
             elif itype == "message":
                 for part in item.get("content") or []:
+                    if part.get("type") == "refusal":
+                        raise APIError("OpenAI Responses API declined the request")
                     if part.get("type") in ("output_text", "text") and part.get("text"):
                         text_parts.append(part["text"])
+
+        if not tool_calls and not any(text.strip() for text in text_parts):
+            raise APIError("No choices in OpenAI API response")
 
         result_msg: dict = {
             "role": "assistant",
@@ -612,7 +677,7 @@ class OpenAIProvider(LLMProvider):
                     self._before_request()
                     resp = _post_with_rate_limit(endpoint, usage=self.usage, json=payload, **req_base)
                     if resp.status_code in (500, 502, 503, 504) and attempt < 3:
-                        time.sleep(2 * attempt)
+                        wait_for_retry(2 * attempt, "server_error")
                         continue
                     resp.raise_for_status()
                     data = resp.json()
@@ -627,7 +692,7 @@ class OpenAIProvider(LLMProvider):
                     if _connection_interruption(e):
                         raise APIError(f"OpenAI Vision Responses API failed: {e}") from e
                     if attempt < 3:
-                        time.sleep(2 * attempt)
+                        wait_for_retry(2 * attempt, _transport_label(e))
                         continue
                     raise APIError(f"OpenAI Vision Responses API failed after retries: {e}")
                 except requests.exceptions.HTTPError as e:
@@ -673,6 +738,7 @@ class OpenAIProvider(LLMProvider):
         max_tokens: int = 8192,
         timeout: int = 180,
         planner_preview: dict | None = None,
+        staged_planning: bool = False,
     ) -> dict:
         """Call OpenAI Chat Completions (or Responses API for reasoning models + tools).
 
@@ -685,6 +751,7 @@ class OpenAIProvider(LLMProvider):
                 tools=tools,
                 tool_choice=tool_choice,
                 planner_preview=planner_preview,
+                staged_planning=staged_planning,
                 max_tokens=max_tokens,
                 timeout=timeout,
             )
