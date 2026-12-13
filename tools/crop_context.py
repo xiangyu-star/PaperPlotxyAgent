@@ -12,38 +12,54 @@ def print_scale(panel_width: int, full_width: int) -> dict:
             "if_full_width_183_mm": round(183 * ratio, 2)}
 
 
-def _match(parent: Image.Image, panel: Image.Image):
+def _match(parent: Image.Image, panel: Image.Image, rerender=None):
     """Anchor on a non-blank row, then require a unique full pixel match."""
     w, h = panel.size
-    best, anchor = 0, None
+    anchors = []
     for y in range(0, h, max(1, h // 29)):
         row = panel.crop((0, y, w, y + 1))
         variety = len(row.getcolors(w))
-        if variety > best:
-            best, anchor = variety, (y, row.tobytes())
-    if best < 2:
+        if variety >= 2:
+            anchors.append((variety, y, row.tobytes()))
+    if not anchors:
         return None
-    y, needle = anchor
+    anchors.sort(reverse=True)
     data = parent.tobytes()
+    possible = None
+    for _, y, needle in anchors[:4]:
+        start = 0
+        row_boxes = set()
+        for _ in range(64):
+            pos = data.find(needle, start)
+            if pos < 0:
+                break
+            start = pos + 1
+            if pos % 3:
+                continue
+            line, left = divmod(pos // 3, parent.width)
+            top = line - y
+            if top < 0 or top + h > parent.height or left + w > parent.width:
+                continue
+            row_boxes.add((left, top, left+w, top+h))
+        else:
+            continue
+        if row_boxes:
+            possible = row_boxes if possible is None else possible & row_boxes
+    if not possible or len(possible) > 8:
+        return None
     found = None
-    start = 0
-    for _ in range(64):
-        pos = data.find(needle, start)
-        if pos < 0:
-            return found
-        start = pos + 1
-        if pos % 3:
-            continue
-        line, left = divmod(pos // 3, parent.width)
-        top = line - y
-        if top < 0 or top + h > parent.height or left + w > parent.width:
-            continue
-        box = (left, top, left+w, top+h)
-        if ImageChops.difference(parent.crop(box), panel).getbbox() is None:
+    for box in possible:
+        identical = ImageChops.difference(parent.crop(box), panel).getbbox() is None
+        if not identical and rerender:
+            # MuPDF can antialias strokes differently at a clip's edge. Require
+            # exact equality after rendering just the candidate rectangle.
+            clipped = rerender(box)
+            identical = clipped.size == panel.size and ImageChops.difference(clipped, panel).getbbox() is None
+        if identical:
             if found is not None:
                 return None
             found = box
-    return None
+    return found
 
 
 def source_context(work: Path, reference: Path, dest: Path, pdf_pages=()) -> dict:
@@ -52,9 +68,15 @@ def source_context(work: Path, reference: Path, dest: Path, pdf_pages=()) -> dic
     with Image.open(reference) as image:
         if image.width * image.height > 12_000_000 or min(image.size) < 24:
             return {}
+        dpi = image.info.get("dpi")
+        scale_hint = None
+        if (isinstance(dpi, (tuple, list)) and len(dpi) >= 2
+                and all(isinstance(v, (int, float)) and 72 <= v <= 1201 for v in dpi[:2])
+                and abs(dpi[0] - dpi[1]) < 0.5):
+            scale_hint = round(dpi[0]) / 72
         panel = image.convert("RGB")
     if pdf_pages:
-        context = _from_pdf(work, panel, dest, pdf_pages)
+        context = _from_pdf(work, panel, dest, pdf_pages, scale_hint)
         if context:
             return context
     remaining = 70_000_000
@@ -111,7 +133,7 @@ def _margin_image(parent, box, dest):
     return {"crop_xyxy": list(box), "source_size": list(parent.size), "context": str(dest)}
 
 
-def _from_pdf(work, panel, dest, pdf_pages):
+def _from_pdf(work, panel, dest, pdf_pages, scale_hint):
     """Verify a rendered clip against recently inspected pages of this task."""
     import pymupdf
     remaining = 75_000_000
@@ -124,7 +146,10 @@ def _from_pdf(work, panel, dest, pdf_pages):
                 if not 1 <= number <= len(doc):
                     continue
                 page = doc[number-1]
-                for scale in (4, 3, 2, 300/72, 5, 6, 1):
+                scales = [4, 3, 2, 300/72, 5, 6, 1]
+                if scale_hint:
+                    scales.insert(0, scale_hint)
+                for scale in dict.fromkeys(scales):
                     width, height = page.rect.width * scale, page.rect.height * scale
                     if (width+1 < panel.width or height+1 < panel.height
                             or width*height > min(remaining, 22_000_000)):
@@ -133,7 +158,11 @@ def _from_pdf(work, panel, dest, pdf_pages):
                     pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
                     parent = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
                     del pix
-                    box = _match(parent, panel)
+                    def render_clip(bounds):
+                        clip = pymupdf.Rect([v/scale for v in bounds])
+                        exact = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), clip=clip, alpha=False)
+                        return Image.frombytes("RGB", (exact.width, exact.height), exact.samples)
+                    box = _match(parent, panel, rerender=render_clip)
                     if not box:
                         del parent
                         continue

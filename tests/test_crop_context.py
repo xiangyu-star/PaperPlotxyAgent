@@ -61,6 +61,27 @@ class CropChecks(unittest.TestCase):
         self.assertEqual(review["reference_extent"], "incomplete")
         self.assertEqual(review["convergence_status"], "REFINING")
 
+    def test_honors_embedded_dpi_and_clip_specific_antialiasing(self):
+        import pymupdf
+        from tools.crop_context import _match
+        path = self.work / "test.pdf"
+        with pymupdf.open() as doc:
+            page = doc.new_page(width=140, height=110)
+            page.insert_text((15, 29), "Subjects", fontsize=10)
+            page.draw_rect((24, 38, 99, 78), fill=(.4, .7, .2))
+            doc.save(path)
+        with pymupdf.open(path) as doc:
+            page = doc[0]
+            panel = page.get_pixmap(dpi=450, clip=pymupdf.Rect(10, 12, 110, 90))
+            panel.save(self.reference)
+        result = source_context(self.work, self.reference, self.root / "margin.png", [(path, 1)])
+        self.assertEqual(result["crop_xyxy"], [62, 75, 688, 563])
+        clipped = self.sheet.crop((61, 15, 197, 180))
+        parent = self.sheet.copy()
+        parent.putpixel((62, 19), (254, 254, 254))
+        self.assertIsNone(_match(parent, clipped))
+        self.assertEqual(_match(parent, clipped, lambda box: self.sheet.crop(box)), (61, 15, 197, 180))
+
     def test_verified_crop_and_ambiguous_matches(self):
         path = self.root / "context.png"
         result = source_context(self.work, self.reference, path)
