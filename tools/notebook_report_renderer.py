@@ -250,6 +250,10 @@ def inspect_rendered_html_health(html_path: Path) -> dict[str, Any]:
         m.group(0)[:120]
         for m in re.finditer(r"<pre\b[^>]*>[\s\S]*?</pre>", text, re.I)
         if leak_re.search(m.group(0))
+        # An escaped HTML literal in highlighted source is expected. Output
+        # streams and tables still have to contain real rendered markup.
+        and not re.match(r"""<pre\s+class=["']sourceCode\s+(?:python|r)["']>\s*<code\b""",
+                         m.group(0), re.I)
     ]
     has_theme = "omicsforge-report-reading-theme" in text
     has_preview_css = ".figure-preview-header" in text and ".figure-preview-image" in text

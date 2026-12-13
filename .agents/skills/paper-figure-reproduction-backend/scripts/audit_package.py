@@ -517,6 +517,8 @@ def main() -> int:
                 m.group(0)
                 for m in re.finditer(r"<pre\b[^>]*>[\s\S]*?</pre>", html_text, re.I)
                 if RAW_HTML_LEAK_RE.search(m.group(0))
+                and not re.match(r"""<pre\s+class=["']sourceCode\s+(?:python|r)["']>\s*<code\b""",
+                                 m.group(0), re.I)
             ]
             if leaked_pre_blocks:
                 add(

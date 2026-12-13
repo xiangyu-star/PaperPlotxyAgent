@@ -58,8 +58,12 @@ def reference_subsections(reference):
 
 
 def check_subsections(sections, expected, locale):
+    if expected is None:
+        return
     missing = []
     empty = []
+    extra = [i for i, section in enumerate(sections, 1)
+             if i not in expected and section.select_one(".section.level2 > h2")]
     for number in expected:
         nested = sections[number-1].select(".section.level2")
         if not nested:
@@ -73,8 +77,9 @@ def check_subsections(sections, expected, locale):
             ):
                 empty.append(number)
                 break
-    require(not missing and not empty, f"{locale}: add descriptive ## subsections like the reference. "
-            f"Missing in chapters {missing}, empty in chapters {empty}. Use actual files and results.")
+    require(not missing and not empty and not extra, f"{locale}: match the reference's numbered ## sections. "
+            f"Missing in chapters {missing}, empty in chapters {empty}, extra in chapters {extra}. "
+            "Keep additional prose inline. Use .figure-preview-header inside .figure-preview-inline for the preview.")
 
 
 def audit(package, reference=None, browser_path=None):
@@ -99,7 +104,7 @@ def audit(package, reference=None, browser_path=None):
             require(actual == titles, f"{locale}: chapter hierarchy. Expected {titles}, found {actual}")
             sections = doc.select(".section.level1")
             require(len(sections) == 14, "Expected the 14-chapter GSEA profile")
-            check_subsections(sections, nested_by_locale.get(locale, []), locale)
+            check_subsections(sections, nested_by_locale.get(locale), locale)
             for selector in (".hero-note", ".summary-grid",):
                 require(sections[0].select_one(selector), f"Missing {selector}")
             require(len(sections[0].select(".summary-card")) == 4, "Overview cards")

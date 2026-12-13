@@ -49,7 +49,7 @@ from tools.notebook_report_renderer import (
 from tools.repo_checkout import checkout, checkout_info
 from tools.repo_scanner import figure_key, find_figure, scan_repository
 from tools.planner_view import preview_message
-from tools.reference_outline import reference_outline
+from tools.reference_outline import outline_issues, reference_outline
 from tools.visual_critic import critique_figure_pair, orientation_check
 from tools.pdf_text_audit import audit_pdf_text_collisions, compare_label_layouts
 from agent.step_budget import StepBudget
@@ -2215,13 +2215,15 @@ def stage_issue(stage: str, case: Path, result: dict) -> str:
             return "Create a matching main and plot pair."
         return parameter_issue(package) or visual_issue(package)
     elif stage == "stage3_manuals":
+        problems = []
         for locale in ("cn", "en"):
             pages = list(package.glob(f"*_{locale}.html"))
             if len(pages) != 1 or not pages[0].stat().st_size:
                 return f"Render a single non-empty {locale} report."
-            issue = report_preview_issue(pages[0])
+            issue = report_preview_issue(pages[0], result.get("manual_reference"))
             if issue:
-                return f"{pages[0].name}: {issue}"
+                problems.append(f"{pages[0].name}: {issue}")
+        return "\n".join(problems)
     elif stage == "stage4_audit_release":
         for step in reversed(result.get("trace", [])):
             for call in reversed(step["calls"]):
@@ -2311,7 +2313,7 @@ def bounded_context(messages: list[dict], limit: int = 200000) -> list[dict]:
     return view
 
 
-def report_preview_issue(html: Path) -> str:
+def report_preview_issue(html: Path, outline: dict | None = None) -> str:
     """Check that chapter 8 actually contains this run's preview and original, in order."""
     import base64
     from bs4 import BeautifulSoup
@@ -2319,12 +2321,16 @@ def report_preview_issue(html: Path) -> str:
     if soup.select_one("#header .author, #header .subtitle"):
         return "Render again with only title and date above chapter 1."
     sections = soup.select(".section.level1")
+    problems = outline_issues(sections, outline or {}, html.stem[-2:], (html.parent / "main.py").is_file())
     if len(sections) == 14:
-        if not sections[7].select_one(".figure-preview-inline"):
-            return "Use the inline preview in chapter 8 without a card."
+        if not sections[7].select_one(".figure-preview-inline .figure-preview-header h2"):
+            problems.append("Use .figure-preview-inline with .figure-preview-header > h2 in chapter 8, "
+                            "without a card or an extra numbered preview subsection.")
         for number in (13, 14):
             if not sections[number - 1].select_one("table tbody tr"):
-                return f"Chapter {number} needs a populated table."
+                problems.append(f"Chapter {number} needs a populated table.")
+    if problems:
+        return " ".join(problems)
     headings = soup.select("h1:not(.title)")
     if len(headings) != 14:
         return f"Expected 14 chapters, found {len(headings)}."
@@ -2661,11 +2667,14 @@ class ReActToolAgent:
                 if (budget.stage == "stage3_manuals" and fn_name == "render_bilingual_reports"
                         and isinstance(outcome, dict) and outcome.get("ok") is True
                         and isinstance(outcome.get("package_dir"), str)
-                        and Path(outcome["package_dir"]).resolve() == (self._case / "package").resolve()
-                        and not stage_issue(budget.stage, self._case, {})):
-                    self.trace.extend(turn_trace)
-                    return {"status": "completed", "steps_used": step, "trace": turn_trace,
-                            "final_answer": "中英文手册已渲染并核对预览，进入离线浏览器验收。"}
+                        and Path(outcome["package_dir"]).resolve() == (self._case / "package").resolve()):
+                    outline = reference_outline(self.registry.reference_package)
+                    problem = stage_issue(budget.stage, self._case, {"manual_reference": outline})
+                    if not problem:
+                        self.trace.extend(turn_trace)
+                        return {"status": "completed", "steps_used": step, "trace": turn_trace,
+                                "final_answer": "中英文手册已渲染并核对预览，进入离线浏览器验收。"}
+                    guidance += "手册渲染完成。请修正以下结构差异并重新渲染，保留已确认的图形。\n" + problem
                 if pending_revision and step - pending_revision[0] in (3, 6):
                     preview = self._case / "package/example_output/preview.png"
                     if preview.is_file() and hashlib.sha256(preview.read_bytes()).hexdigest() == pending_revision[1]:

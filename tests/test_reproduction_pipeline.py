@@ -787,6 +787,9 @@ class ReproductionTests(unittest.TestCase):
         doc = BeautifulSoup(sections("New input", "<p>Result</p>"), "html.parser")
         chapters = doc.select(".level1")
         audit.check_subsections(chapters, expected["cn"], "cn")
+        with self.assertRaisesRegex(ValueError, "extra in chapters"):
+            audit.check_subsections(chapters, [], "cn")
+        audit.check_subsections(chapters, None, "cn")
         doc.p.decompose()
         with self.assertRaisesRegex(ValueError, "empty"):
             audit.check_subsections(chapters, expected["cn"], "cn")
@@ -864,6 +867,16 @@ class ReproductionTests(unittest.TestCase):
             pre = BeautifulSoup(output, "html.parser").pre
             self.assertEqual(json.loads(pre["data-parameter-rows"]), [["caption", value, "Title"]])
             self.assertEqual(pre.code.get_text(), "caption\t" + r"A & B\nC\tD\rE" + "\tTitle")
+
+    def test_html_literals_only_allowed_in_highlighted_source(self):
+        from tools.notebook_report_renderer import inspect_rendered_html_health
+        page = self.root / "example.html"
+        source = ('<pre class="sourceCode python"><code class="sourceCode language-python">'
+                  'display(HTML("&lt;table&gt;"))</code></pre>')
+        page.write_text(source)
+        self.assertEqual(inspect_rendered_html_health(page)["leaked_html_pre_blocks"], 0)
+        page.write_text(source + '<pre><code>&lt;table&gt;</code></pre>')
+        self.assertEqual(inspect_rendered_html_health(page)["leaked_html_pre_blocks"], 1)
 
     def test_unicode_checks_ignore_bundled_scripts(self):
         from tools.notebook_report_renderer import inspect_rendered_html_health, analysis_environment
@@ -1486,6 +1499,21 @@ class ReproductionTests(unittest.TestCase):
         self.assertIn("APPROXIMATE_PUBLIC_RECONSTRUCTION", final["answer_excerpt"])
         contract.write_text("{}")
         self.assertIn("changed", agent._try_release(self.case)[1])
+
+    def test_manual_reference_reports_heading_and_nesting_drift_together(self):
+        from bs4 import BeautifulSoup
+        from tools.reference_outline import outline_issues
+        doc = BeautifulSoup('<section><h1>Notebook</h1><div class="section level2"><h2>test</h2></div></section>'
+                            '<section><h1>Unrelated</h1></section>', 'html.parser')
+        outline = {"chapter_titles": {"en": ["1 Rmd", "2 Run main.R"]},
+                   "chapters_with_subsections": {"en": [2]}}
+        issues = outline_issues(doc.select("section"), outline, "en", True)
+        self.assertEqual(len(issues), 2)
+        self.assertIn("Run main.py", issues[0])
+        self.assertIn("found [1]", issues[1])
+        doc.select("h1")[1].string = "2 Run main.py"
+        doc.select("section")[1].append(doc.div.extract())
+        self.assertFalse(outline_issues(doc.select("section"), outline, "en", True))
 
     def test_manual_reference_outline_stays_with_designated_archive(self):
         import zipfile
