@@ -499,7 +499,7 @@ def build_default_registry(
         file_glob: str = "*",
         max_hits: int = 40,
     ) -> dict:
-        """Search text/regex across files inside a workspace directory (no probe script needed)."""
+        """Return bounded snippets around matches, including minified XML and notebooks."""
         import fnmatch
         import os
 
@@ -517,7 +517,7 @@ def build_default_registry(
             rx = re.compile(re.escape(query), re.IGNORECASE)
 
         skip_parts = {".git", "__pycache__", ".venv", "venv", "node_modules"}
-        text_exts = {".r", ".py", ".rmd", ".md", ".txt", ".json", ".tsv", ".csv", ".html", ".css", ".yml", ".yaml", ".ipynb", ".sh"}
+        text_exts = {".r", ".py", ".rmd", ".md", ".txt", ".json", ".tsv", ".csv", ".html", ".css", ".yml", ".yaml", ".ipynb", ".sh", ".xml", ".nxml", ".jats"}
         limit = max(1, min(int(max_hits), 100))
         pat = file_glob or "*"
         hits: list[dict] = []
@@ -536,29 +536,42 @@ def build_default_registry(
                         continue
                     yield cur_path / fname
 
+        skipped = []
         for p in _iter_files():
-            if p.suffix.lower() not in text_exts:
+            if p.is_symlink() or p.suffix.lower() not in text_exts:
+                if len(skipped) < 10:
+                    skipped.append({"file": p.relative_to(root).as_posix(), "reason": "unsupported or symbolic link"})
                 continue
             try:
-                if p.stat().st_size > 2_500_000:
+                if p.stat().st_size > 16_000_000:
+                    if len(skipped) < 10:
+                        skipped.append({"file": p.relative_to(root).as_posix(), "reason": "file exceeds 16 MB"})
                     continue
                 lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
             except OSError:
+                if len(skipped) < 10:
+                    skipped.append({"file": p.relative_to(root).as_posix(), "reason": "read error"})
                 continue
             for idx, line in enumerate(lines, 1):
-                if rx.search(line):
+                shown_until = -1
+                for match in rx.finditer(line):
+                    if match.start() < shown_until:
+                        continue
+                    left = max(0, min(match.start() - 90, len(line) - 260))
+                    shown_until = left + 260
                     hits.append(
                         {
                             "file": p.relative_to(root).as_posix(),
                             "line": idx,
-                            "text": line[:260],
+                            "column": match.start() + 1,
+                            "text": line[left:shown_until],
                         }
                     )
                     if len(hits) >= limit:
                         return {"ok": True, "query": query, "hit_count": len(hits), "truncated": True, "hits": hits}
-        return {"ok": True, "query": query, "hit_count": len(hits), "truncated": False, "hits": hits}
+        return {"ok": True, "query": query, "hit_count": len(hits), "truncated": False, "hits": hits, "skipped_examples": skipped}
 
-    def _read_local_file(file_path: str, start_line: int = 1, end_line: int = 350) -> dict:
+    def _read_local_file(file_path: str, start_line: int = 1, end_line: int = 350, start_column: int = 1) -> dict:
         p = _resolve_path(file_path)
         try:
             p.relative_to(root)
@@ -571,12 +584,32 @@ def build_default_registry(
         start = max(1, int(start_line))
         end = min(start + 499, max(start, int(end_line)))
         lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
-        snippet = "\n".join(f"{i}: {line}" for i, line in enumerate(lines[start - 1 : end], start=start))
+        column = max(1, int(start_column))
+        if start <= len(lines) and column > len(lines[start - 1]) + 1:
+            return {"error": "Start column exceeds line length."}
+        remaining = 20000
+        parts = []
+        cursor = None
+        for i in range(start, min(end, len(lines)) + 1):
+            pos = column - 1 if i == start else 0
+            prefix = ("\n" if parts else "") + f"{i}: "
+            if remaining <= len(prefix):
+                cursor = {"start_line": i, "start_column": pos + 1}
+                break
+            piece = lines[i-1][pos:pos + remaining - len(prefix)]
+            parts.append(prefix + piece)
+            remaining -= len(parts[-1])
+            if pos + len(piece) < len(lines[i-1]):
+                cursor = {"start_line": i, "start_column": pos + len(piece) + 1}
+                break
+        if cursor is None and end < min(len(lines), int(end_line)):
+            cursor = {"start_line": end + 1, "start_column": 1}
         return {
             "file_path": str(p),
             "total_lines": len(lines),
-            "shown_lines": f"{start}-{min(end, len(lines))}",
-            "content": snippet[:20000],
+            "shown_lines": f"{start}-{start+len(parts)-1}" if parts else "",
+            "content": "".join(parts),
+            "next_read": {**cursor, "end_line": int(end_line)} if cursor else None,
         }
 
     @lru_cache(maxsize=3)

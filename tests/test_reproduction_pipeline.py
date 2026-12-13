@@ -290,6 +290,28 @@ class ReproductionTests(unittest.TestCase):
             self.assertEqual(len(hits), 1)
             self.assertTrue(hits[0]["caption"].endswith(ending))
 
+    def test_xml_hits_and_continuation_on_long_unwrapped_lines(self):
+        registry = build_default_registry(self.root)
+        source = self.work / "article.nxml"
+        line = "<article>" + "甲" * 25000 + "Fig. 7" + "乙" * 24500 + "Fig. 7</article>"
+        source.write_text(line + "\nend", encoding="utf-8")
+        args = {"rel_dir":str(source), "query": "Fig. 7"}
+        matches = json.loads(registry.execute("search_workspace_text", args))
+        self.assertEqual(matches["hit_count"], 2)
+        self.assertEqual(matches["hits"][0]["column"], line.index("Fig. 7")+1)
+        self.assertTrue(all("Fig. 7" in hit["text"] for hit in matches["hits"]))
+        args = {"start_line":1, "end_line":1}
+        parts = []
+        while args:
+            result = json.loads(registry.execute("read_local_file", {"file_path":str(source), **args}))
+            parts.append(result["content"].split(": ",1)[1])
+            args = result["next_read"]
+            self.assertLessEqual(len(parts),3)
+        self.assertEqual("".join(parts), line)
+        result = json.loads(registry.execute("read_local_file", {"file_path":str(source)}))
+        self.assertEqual(result["shown_lines"], "1-1")
+        self.assertEqual(result["total_lines"], 2)
+
     def test_source_files_are_routed_by_figure_family(self):
         names = ["Source Data Fig. 80", "Source Data Extended Data Fig. 8",
                  "Supplementary Table 1 discussing Fig. 8", "Source data for Figure 8",
