@@ -33,7 +33,7 @@ RAW_HTML_LEAK_RE = re.compile(
 AGENT_JARGON_PATTERNS = [
     (re.compile(r"\b(?:NEEDS_REFINEMENT|CONVERGED_READY_FOR_RELEASE|VISUAL_REVIEW_NEEDED)\b"), "internal agent verdict/convergence token"),
     (re.compile(r"\b(?:blocking_defects|visual_audit)\b"), "internal visual critic field/folder"),
-    (re.compile(r"(?:第\s*[0-9一二三四五六七八九十]+(?:[–—-][0-9一二三四五六七八九十]+)?\s*轮|Round\s*[0-9]+(?:[–—-][0-9]+)?\b)", re.I), "internal iteration round number"),
+    (re.compile(r"(?:第\s*[0-9一二三四五六七八九十]+(?:[–—-][0-9一二三四五六七八九十]+)?\s*轮|\bRound[ \t]*[0-9]+(?:[–—-][0-9]+)?\b)", re.I), "internal iteration round number"),
     (re.compile(r"(?:视觉审查第|收敛状态|收敛规则|本手册阶段不验证|尚未由本手册验证|评分(?:为)?\s*[0-9]{1,3}\s*/\s*100)"), "internal visual-review score or process disclaimer"),
     (re.compile(r"\bStage\s*[1-4]\b|阶段\s*[1-4]\b"), "internal agent pipeline stage label"),
 ]
@@ -496,7 +496,7 @@ def main() -> int:
             if 'class="hero-callout"' in html_text:
                 add(findings, "ERROR", "invalid_callout_class", html_file.name, "Use class='hero-note' instead of unrecognized 'hero-callout'")
             summary_cards = html_text.count('class="summary-card"') + html_text.count("class='summary-card'")
-            if 'class="summary-grid"' not in html_text or summary_cards < 4:
+            if 'class="summary-grid"' not in html_text or summary_cards != 4:
                 add(findings, "ERROR", "missing_summary_grid", html_file.name, f"Rendered HTML must include a 4-card .summary-grid inside Section 1 (found {summary_cards} cards)")
             if not re.search(r'class=["\'][^"\']*\bfigure-preview-(?:inline|panel)\b', html_text):
                 add(findings, "ERROR", "missing_figure_preview_panel", html_file.name, "Missing inline preview container in the output chapter")
@@ -513,6 +513,9 @@ def main() -> int:
             sec1_pos = html_text.find('class="section level1"')
             if hdr_end >= 0 and sec1_pos > hdr_end and "<table" in html_text[hdr_end:sec1_pos]:
                 add(findings, "ERROR", "preamble_before_section1", html_file.name, "Do not place loose tables above Section 1; put .hero-note and .summary-grid inside Section 1")
+            if hdr_end >= 0 and sec1_pos > hdr_end and re.search(
+                    r"""class=["'](?:author|subtitle)\b""", html_text[hdr_end:sec1_pos], re.I):
+                add(findings, "ERROR", "report_byline", html_file.name, "Use the figure title and date only")
             if "|-- " in html_text or "`-- " in html_text:
                 add(findings, "ERROR", "ascii_directory_tree", html_file.name, "Use Unicode box-drawing characters (├──, └──, │) in directory trees matching GSEA_cn.html, not |-- / `--")
             h1_texts = [re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", m)).strip() for m in re.findall(r"<h1\b(?![^>]*\btitle\b)[^>]*>(.*?)</h1>", html_text, re.S | re.I)]
@@ -523,10 +526,20 @@ def main() -> int:
                 chapter = chapters[7]
                 if not re.search(r"""class=["'][^"']*\bfigure-preview-(?:panel|inline)\b""", chapter):
                     add(findings, "ERROR", "preview_location", html_file.name, "Place the figure preview inside chapter 8")
+            if len(chapters) == 14:
+                for number in (13, 14):
+                    if not re.search(r"<table\b[^>]*>.*?<tbody\b[^>]*>.*?<tr\b", chapters[number-1], re.I | re.S):
+                        add(findings, "ERROR", "missing_final_table", html_file.name, f"Chapter {number} requires a populated table")
+                if not re.search(r"""class=["'][^"']*\bfigure-preview-inline\b""", chapters[7]):
+                    add(findings, "ERROR", "framed_preview", html_file.name, "Use .figure-preview-inline for the two stacked previews")
+                if len(re.findall(r"<img\b", chapters[7], re.I)) != 2:
+                    add(findings, "ERROR", "preview_count", html_file.name, "Expected two images in chapter 8")
+                if re.search(r"""<a\b[^>]*\bhref\s*=\s*["'](?!#)|<a\b[^>]*\bdownload\b""", "".join(chapters), re.I):
+                    add(findings, "ERROR", "manual_link", html_file.name, "Keep only internal navigation links")
             joined_h1 = " | ".join(h1_texts)
             if html_file.name.endswith("_cn.html"):
                 required_cn_h1 = [
-                    "目的", "图形任务概述", "目录结构", "核心输入文件", "参数区",
+                    "目的", "图形任务概述", "目录结构", "核心输入文件", "选择状态文件", "参数区",
                     "命令行接口契约", "输出文件解释", "中间结果表",
                     "运行方式", "依赖与环境", "随机性和字体", "后续整理和调用说明", "最小自查清单",
                 ]
@@ -544,9 +557,9 @@ def main() -> int:
                 ):
                     joined_low = joined_low.replace(source, canonical)
                 required_en_h1 = [
-                    "purpose", "task overview", "directory structure", "core input", "parameter",
+                    "purpose", "task overview", "directory structure", "core input", "selection state", "parameter",
                     "cli contract", "output file", "intermediate result",
-                    "how to run", "dependencies", "randomness", "self-check",
+                    "how to run", "dependencies", "randomness", "integration notes", "self-check",
                 ]
                 missing_h1 = [k for k in required_en_h1 if k not in joined_low]
                 if missing_h1:

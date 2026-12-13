@@ -37,6 +37,18 @@
 | `visual_critique_figures` | 两阶段多模态视觉自审：自动裁切 Top-4 空间差异热点（`H1`–`H4`）+ 差异热力图 + 多模态视觉 Rubric 审查，输出结构化 `PASS/NEEDS_REFINEMENT` 与代码级修改建议 |
 | `list_jobs` | 查看 `jobs/` 下已有任务状态 |
 
+### 报告验收
+
+R 和 Python 共用 [GSEA 的 14 章目录](.agents/skills/paper-figure-reproduction-backend/references/gsea-report-alignment.md) 和[成品目录规范](.agents/skills/paper-figure-reproduction-backend/references/compact-package-and-manuals.md)。页首只放图名和日期。第 6 章从契约读取分组、默认值及中英文说明。第 8 章先放复现图，再放论文原图，两张图单列、无框。第 13、14 章分别用表格说明调用约定和实际检查结果。
+
+使用本地 GSEA 模板复核已有报告时，在项目根目录运行下列命令。模板 ZIP 留在本机，交付包中只放当前图需要的文件。
+
+```text
+python .agents/skills/paper-figure-reproduction-backend/scripts/audit_gsea_report.py <绘图包目录> <GSEA示例ZIP>
+```
+
+此项检查使用 Beautiful Soup、Playwright 和 Chromium，离线核对中英文 HTML 的参数、视图切换、预览位置和两种屏幕宽度。参数在绘图时是否生效还需通过后端运行核实。
+
 ## 目录结构
 
 ```text

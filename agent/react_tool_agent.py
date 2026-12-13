@@ -88,15 +88,15 @@ DEFAULT_SYSTEM_PROMPT = (
     "   - Unified reference & output filenames: `figure_ref/original_figure.<ext>` and dot-prefixed `example_output/preview.png`, `example_output/preview.pdf`, `example_output/preview.<role>.tsv`.\n"
     "   - Parameter richness: Expose 80–100 meaningful, genuinely wired PlotXY parameters organized into >=5 semantic groups "
     "in `main.py`/`main.R`, `plot.py`/`plot.R`, and `backend_contract.json` "
-    "(with `group`, `type`, `default`, `allowed`/`range`, `ui_control`, `meaning`).\n"
+    "(with `group`, `type`, `default`, `allowed`/`range`, `ui_control`, `meaning`, `meaning_cn`).\n"
     "   - Python packages (`main.py`/`plot.py`) MUST author bilingual Jupyter Notebooks (`*_cn.ipynb` and `*_en.ipynb`), NEVER `.Rmd`. "
     "R packages (`main.R`/`plot.R`) author bilingual `*_cn.Rmd` and `*_en.Rmd`.\n"
     "   - Bilingual HTML manuals MUST mirror the PlotXY GSEA **14-chapter** blueprint EXACTLY (crisp, concise, user-facing technical style — ZERO agent iteration rounds, scores, `PASS`/`NEEDS_REFINEMENT`/`CONVERGED_READY_FOR_RELEASE`, `Stage 1–4`, or `尚未由本手册验证` noise!): "
     "NO loose tables above Section 1; Section 1 contains `<div class=\"hero-note\">` and a 4-card `<div class=\"summary-grid\">`; "
     "Section 3 directory tree uses Unicode box-drawing (`├──`, `└──`, `│   `) inside ```` ```text ````; "
-    "Section 6 (`main.R 参数区`) uses `df_print: default` with clean `data.frame(parameter=..., default=..., meaning=...)` (matching `GSEA_cn.Rmd` / OmicsForge `>_ 输出` & interactive parameter styling — NEVER `htmltools::tags` inside `results='asis'`!); "
+    "Section 6 groups all parameters using <pre data-parameter-rows=...><code>raw text</code></pre> with an HTML-escaped JSON array of [name, displayed default, localized meaning] strings, enabling table/raw toggles, copy, Boolean badges and swatches. "
     "Section 8 (`输出文件解释`) embeds one frameless `.figure-preview-inline` block with two stacked figures (0-space HTML indentation so Pandoc never escapes them!) showing reproduced preview + reference crop; "
-    "Section 14 (`最小自查清单`) is a single clean executable `data.frame(check=..., passed=...)` table.\n"
+    "Use title and date only. No byline, subtitle, external source link or download button. Chapter 13 has an integration table and contract excerpt. Chapter 14 has a table of computed checks and actual outcomes.\n"
     "   - Clean, idiomatic delivered code (STRICT): Write clean, human-readable `main.R`/`plot.R`/`main.py`/`plot.py` with one statement per line, clear section comments, and consistent indentation. NEVER code-golf or chain multiple statements per line with `;`.\n"
     "   - Publication Artwork & Adobe Illustrator Standards (STRICT, aligned with Nature Portfolio official guidelines — see `references/publication-artwork-standards.md`):\n"
     "     * Design natively at 1:1 real panel print size so Adobe Illustrator requires ZERO global shrinking: estimate the target panel's real share of the published figure width (e.g., `panel_px_w / full_fig_px_w * 183 mm` for a double-column figure: compact subpanel **60–89 mm**, medium subpanel **90–136 mm**, full-width/dense panel **150–183 mm**, max height **<= 220 mm**) while matching the cropped panel's exact aspect ratio (never oversized `260+ mm` canvases!).\n"
@@ -624,7 +624,7 @@ def build_default_registry(
             "pages": pages_out,
         }
 
-    def _write_job_file(rel_path: str, content: str) -> dict:
+    def _write_job_file(rel_path: str, content: str, append: bool = False) -> dict:
         """Safely create or overwrite a text file strictly inside jobs/."""
         target = _resolve_path(rel_path, job=True)
         try:
@@ -632,8 +632,14 @@ def build_default_registry(
         except ValueError:
             return {"ok": False, "error": f"Access denied: write_job_file may only write inside {jobs_root}"}
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(content, encoding="utf-8")
-        return {"ok": True, "file_path": str(target), "bytes_written": target.stat().st_size}
+        if not isinstance(append, bool) or not isinstance(content, str):
+            return {"ok": False, "error": "Expected text content and a Boolean append flag."}
+        if append and not target.is_file():
+            return {"ok": False, "error": "Write the first chunk without append."}
+        with target.open("a" if append else "w", encoding="utf-8", newline="") as stream:
+            stream.write(content)
+        return {"ok": True, "file_path": str(target), "bytes_written": len(content.encode("utf-8")),
+                "total_bytes": target.stat().st_size}
 
     def _download_to_job(url: str, rel_path: str, max_mb: int = 150) -> dict:
         """Download a public file (Source Data xlsx/tsv/csv, reference figure png, etc.) strictly into jobs/ and record SHA-256."""
@@ -741,7 +747,7 @@ def build_default_registry(
             return {"ok": False, "error": f"Access denied: workdir must reside inside {jobs_root}"}
 
         lang = language.strip().lower()
-        env = analysis_environment()
+        env = analysis_environment(r=lang == "r")
         env["PYTHONDONTWRITEBYTECODE"] = "1"
         if lang == "r":
             rscript = _find_rscript()
@@ -910,7 +916,7 @@ def build_default_registry(
         if not rmds:
             return {"ok": False, "error": f"No *_cn.Rmd or *_en.Rmd found in {pkg}"}
 
-        env = analysis_environment()
+        env = analysis_environment(r=True)
         env["RSTUDIO_PANDOC"] = pandoc_dir
         env["PYTHONDONTWRITEBYTECODE"] = "1"
 
@@ -1270,7 +1276,8 @@ def build_default_registry(
             "type": "object",
             "properties": {
                 "rel_path": {"type": "string", "description": "Path relative to jobs/ (e.g., 'tnbc_fig7a/package/plot.R')."},
-                "content": {"type": "string", "description": "Full UTF-8 file content."},
+                "content": {"type": "string", "description": "UTF-8 text. For long files send short chunks."},
+                "append": {"type": "boolean", "description": "False for first chunk, true for later chunks. Include newlines."},
             },
             "required": ["rel_path", "content"],
         },
@@ -1606,6 +1613,15 @@ def report_preview_issue(html: Path) -> str:
     import base64
     from bs4 import BeautifulSoup
     soup = BeautifulSoup(html.read_bytes(), "html.parser", from_encoding="utf-8")
+    if soup.select_one("#header .author, #header .subtitle"):
+        return "Render again with only title and date above chapter 1."
+    sections = soup.select(".section.level1")
+    if len(sections) == 14:
+        if not sections[7].select_one(".figure-preview-inline"):
+            return "Use the inline preview in chapter 8 without a card."
+        for number in (13, 14):
+            if not sections[number - 1].select_one("table tbody tr"):
+                return f"Chapter {number} needs a populated table."
     headings = soup.select("h1:not(.title)")
     if len(headings) != 14:
         return f"Expected 14 chapters, found {len(headings)}."
@@ -1616,6 +1632,8 @@ def report_preview_issue(html: Path) -> str:
         if node.find_parent("a", href=True):
             return "Remove links from preview images."
         images.append(node.get("src", ""))
+    if len(images) != 2:
+        return "Chapter 8 must contain the default reproduction followed by the original."
     for idx, rel in enumerate(("example_output/preview.png", "figure_ref/original_figure.png")):
         path = html.parent / rel
         if idx >= len(images) or not images[idx].startswith("data:image/"):
@@ -1624,6 +1642,16 @@ def report_preview_issue(html: Path) -> str:
             data = base64.b64decode(images[idx].split(",", 1)[1])
         except (ValueError, IndexError):
             return "Invalid data URI in chapter 8."
+        if idx == 0 and images[idx].startswith("data:image/svg+xml"):
+            import pymupdf
+            try:
+                with pymupdf.open(path.with_suffix(".pdf")) as doc:
+                    expected = doc[0].get_svg_image(text_as_path=True).encode("utf-8")
+            except (OSError, ValueError, RuntimeError, IndexError):
+                return "Cannot verify the embedded SVG against preview.pdf."
+            if data.replace(b"\r\n", b"\n").strip() != expected.replace(b"\r\n", b"\n").strip():
+                return "Regenerate the embedded SVG from page one of the current preview.pdf."
+            continue
         if not path.is_file() or path.read_bytes() != data:
             return f"Image {idx + 1} is stale or out of order. Embed {rel} unchanged."
     return ""
@@ -1710,10 +1738,16 @@ class ReActToolAgent:
             for tc in tool_calls:
                 fn_name = tc["function"]["name"]
                 raw_args = tc["function"].get("arguments") or "{}"
+                invalid_call = ""
                 try:
                     parsed_args = json.loads(raw_args)
-                except json.JSONDecodeError:
+                    if not isinstance(parsed_args, dict):
+                        raise ValueError("Not an object")
+                except (ValueError, TypeError):
                     parsed_args = {}
+                    invalid_call = "Invalid or truncated JSON arguments. No action taken. Retry with a smaller JSON object."
+                    if fn_name == "write_job_file":
+                        invalid_call += " Split content into short chunks. Set append=true only after the first successful write."
 
                 if self._active_figure and isinstance(parsed_args, dict):
                     if fn_name == "scan_local_repo" and not parsed_args.get("figure_hint"):
@@ -1726,7 +1760,8 @@ class ReActToolAgent:
 
                 if self.progress_callback:
                     self.progress_callback(step=step, tool=fn_name)
-                observation = self.registry.execute(fn_name, parsed_args)
+                observation = (json.dumps({"ok": False, "error": invalid_call}) if invalid_call
+                               else self.registry.execute(fn_name, parsed_args))
                 if verbose:
                     preview = observation.replace("\n", " ")[:220]
                     print(f"[Step {step} | OBSERVATION] {preview}...", flush=True)
@@ -1843,8 +1878,8 @@ class ReActToolAgent:
                 18,
                 (
                     f"【Stage 3 GSEA 对齐 14 章双语手册编写与离线 OmicsForge HTML 渲染】针对 jobs/{slug}/package：\n"
-                    "1) 先读 get_skill_guidance(stage='manuals')，如有 next_offset 继续读取。按后端语言编写严格对齐 PlotXY GSEA 14 章蓝图的双语手册：Python 包编写 `*_cn.ipynb`/`*_en.ipynb`（禁留 `.Rmd`），R 包编写 `*_cn.Rmd`/`*_en.Rmd`。末两章用表格，预览和来源不添加外链；\n"
-                    "2) 必须满足全部排版门禁：Section 1 内含 `.hero-note` + 4 卡片 `.summary-grid`（禁止 Section 1 上方堆表）、14 章精确中英文 H1 标题与分层 H2 子节、第 3 章标准 Unicode `├──`/`└──` 目录树、第 6 章完整列出全部 80–100 参数、第 8 章内用 `.figure-preview-inline` 无外框单列展示复现图与原图裁片、如实标注最终状态与对象级溯源；\n"
+                    "1) 先读 get_skill_guidance(stage='manuals')，如有 next_offset 继续读取。按后端语言编写严格对齐 PlotXY GSEA 14 章蓝图的双语手册：Python 包编写 `*_cn.ipynb`/`*_en.ipynb`（禁留 `.Rmd`），R 包编写 `*_cn.Rmd`/`*_en.Rmd`。页首只放图名与日期。第 13 章用调用约定表与契约摘要，第 14 章用实际检查结果表。预览和来源不添加外链；\n"
+                    "2) 必须满足全部排版门禁：Section 1 内含 `.hero-note` + 4 卡片 `.summary-grid`（禁止 Section 1 上方堆表）、14 章精确中英文 H1 标题与分层 H2 子节、第 3 章标准 Unicode `├──`/`└──` 目录树、第 6 章完整列出全部 80–100 参数、第 8 章内用 `.figure-preview-inline` 无外框单列展示复现图与原图裁片（.figure-comparison 内两个 figure + figcaption，首图可由 PyMuPDF 读取当前 preview.pdf 首页并用 get_svg_image(text_as_path=True) 嵌入，或使用原始 preview.png。第二张嵌入 original_figure.png）、如实标注最终状态与对象级溯源；\n"
                     "3) 调用 render_bilingual_reports 执行并渲染带最新 OmicsForge 阅读主题的离线 `*_cn.html` 与 `*_en.html`。"
                 ),
             ),

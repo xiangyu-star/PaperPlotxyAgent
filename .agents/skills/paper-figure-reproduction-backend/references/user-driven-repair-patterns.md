@@ -12,7 +12,7 @@ This reference records reusable decisions from repeated paper-figure backend rep
 
 ## Compact package and reports
 
-When a designated Heatmap-style example controls the delivery, reproduce its 15-section CN/EN outline and shared CSS. The sections are: purpose, task overview, directory, inputs, selection state, main parameters, CLI contract, outputs, generated/reference figures, intermediate tables, run instructions, dependencies/environment, randomness/fonts, integration, and self-check.
+Follow the [GSEA 14-chapter manual](gsea-report-alignment.md) in both languages. Use the latest compact reports for parameter tables, unframed comparison and final checks.
 
 Use a compact user-facing root tree: README, main, plot, backend contract, bilingual Rmd/HTML, shared CSS, package/environment records, compact input, current outputs and reference. Do not add `docs/`, logs, debug images, trial plots, browser profiles, extracted test copies, stale success markers or unrelated plot families when the user requests the compact profile. Keep maintainer evidence outside the package. The output directory must contain exactly the declared current outputs.
 

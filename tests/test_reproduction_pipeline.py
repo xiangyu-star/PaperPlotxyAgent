@@ -258,9 +258,101 @@ class ReproductionTests(unittest.TestCase):
             folder = self.root / lang
             self.assertEqual((folder / "report_style.css").read_text(), "/* css */")
             doc = (folder / f"sample_cn.{ext}").read_text("utf8")
-            self.assertIn("# main.R" if lang == "R" else "# main.py", doc)
+            self.assertIn("main.R 参数区" if lang == "R" else "main.py 参数区", doc)
             self.assertNotIn("old-title", doc)
             self.assertNotIn("# comment", doc)
+
+    def test_compact_manual_defaults_in_both_languages(self):
+        import re
+        for lang, ext in (("R", "Rmd"), ("Python", "ipynb")):
+            dest = self.root / lang
+            subprocess.run([sys.executable, "-X", "utf8", str(SCRIPTS / "new_case.py"),
+                            str(dest), "--paper", "demo", "--doi", "id", "--plot-family", "sample",
+                            "--panel", "8b", "--language", lang, "--delivery-profile", "compact"],
+                           check=True, capture_output=True)
+            for locale in ("cn", "en"):
+                raw = (dest / f"sample_{locale}.{ext}").read_text("utf8")
+                if ext == "ipynb":
+                    raw = "\n".join("".join(c["source"]) for c in json.loads(raw)["cells"]
+                                    if c["cell_type"] == "markdown")
+                chapters = re.split(r"(?m)^# ", raw)[1:]
+                self.assertEqual(len(chapters), 14)
+                self.assertNotRegex(raw, r"(?m)^(?:author|subtitle):")
+                self.assertEqual(chapters[0].count('class="summary-card"'), 4)
+                self.assertLess(chapters[7].index("preview.png"), chapters[7].index("original_figure.png"))
+                for i in (12, 13):
+                    self.assertIn("| --- | --- |", chapters[i])
+
+    def test_unicode_checks_ignore_bundled_scripts(self):
+        from tools.notebook_report_renderer import inspect_rendered_html_health, analysis_environment
+        page = self.root / "test.html"
+        content = ('<style id="omicsforge-report-reading-theme">.figure-preview-header{}'
+                   '.figure-preview-image{}</style><script>const replacement="\ufffd"</script>')
+        page.write_text(content + "<p>字体</p>", "utf8")
+        self.assertTrue(inspect_rendered_html_health(page)["ok"])
+        page.write_text(content + "<p>&lt;U+5B57&gt;</p>", "utf8")
+        self.assertFalse(inspect_rendered_html_health(page)["ok"])
+        with patch("tools.notebook_report_renderer.os.name", "nt"):
+            self.assertEqual(analysis_environment(r=True)["LC_ALL"], ".UTF-8")
+
+    def test_manual_theme_safe_to_apply_twice(self):
+        from tools.notebook_report_renderer import ensure_rmd_has_omicsforge_theme, sync_package_report_style_css
+        path = self.root / "sample_cn.Rmd"
+        path.write_text("# 图形\n\n" + "\x60\x60\x60{=html}\n<style id='omicsforge-report-reading-theme'>x</style>\n\x60\x60\x60\n\n# 保留尾章\n", "utf8")
+        css = self.root / "report_style.css"
+        css.write_text("/* local rules */", "utf8")
+        self.assertFalse(sync_package_report_style_css(self.root, SCRIPTS.parent))
+        self.assertTrue(ensure_rmd_has_omicsforge_theme(path, SCRIPTS.parent))
+        self.assertFalse(ensure_rmd_has_omicsforge_theme(path, SCRIPTS.parent))
+        raw = path.read_text("utf8")
+        self.assertIn("# 保留尾章", raw)
+        self.assertIn("data-parameter-rows", raw)
+        self.assertEqual(raw.count("\x60\x60\x60"), 6)
+        self.assertEqual(raw.count('id="plotxy-preview-layout"'), 1)
+
+    def test_vector_preview_is_bound_to_current_pdf(self):
+        import base64
+        import pymupdf
+        from agent.react_tool_agent import report_preview_issue
+        pdf = self.package / "example_output/preview.pdf"
+        ref = self.package / "figure_ref/original_figure.png"
+        pdf.parent.mkdir(parents=True)
+        ref.parent.mkdir(parents=True)
+        ref.write_bytes(b"reference")
+        def generate(label):
+            with pymupdf.open() as doc:
+                page = doc.new_page()
+                page.insert_text((50, 50), label)
+                pdf.write_bytes(doc.tobytes())
+            with pymupdf.open(pdf) as doc:
+                return base64.b64encode(doc[0].get_svg_image(text_as_path=True).encode()).decode()
+        svg = generate("current")
+        img = base64.b64encode(ref.read_bytes()).decode()
+        report = self.package / "example_cn.html"
+        report.write_text("<h1>chapter</h1>" * 8 + f'<img src="data:image/svg+xml;base64,{svg}">'
+                          f'<img src="data:image/png;base64,{img}">' + "<h1>chapter</h1>" * 6)
+        self.assertFalse(report_preview_issue(report))
+        generate("replacement")
+        self.assertIn("preview.pdf", report_preview_issue(report))
+
+    def test_truncated_tool_arguments_cannot_write(self):
+        provider = Mock()
+        provider.chat_with_tools.side_effect = [
+            {"role": "assistant", "content": None, "tool_calls": [{"type": "function", "id": "broken",
+             "function": {"name": "write_job_file", "arguments": '{"content":"unfinished'}}]},
+            {"role": "assistant", "content": "done"},
+        ]
+        registry = build_default_registry(self.root)
+        with patch.object(registry, "execute", wraps=registry.execute) as run:
+            agent = ReActToolAgent(project_root=self.root, provider=provider, registry=registry)
+            agent.chat_turn("test", verbose=False)
+            run.assert_not_called()
+            self.assertIn("append=true", agent.messages[-2]["content"])
+        args = {"rel_path": "test/_work/long.txt", "content": "甲\n"}
+        self.assertFalse(json.loads(registry.execute("write_job_file", dict(args, append=True)))["ok"])
+        registry.execute("write_job_file", args)
+        registry.execute("write_job_file", dict(args, content="乙", append=True))
+        self.assertEqual((self.work / "long.txt").read_text("utf8"), "甲\n乙")
 
     def test_pdf_search_cache_invalidates_on_replace(self):
         import pymupdf

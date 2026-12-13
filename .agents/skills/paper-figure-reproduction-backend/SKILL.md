@@ -33,7 +33,7 @@ Before every case, read:
 
 When the user supplies an example package or requests workspace conformity, first read [reference-package alignment](references/reference-package-alignment.md). Select the compact or evidence delivery profile before scaffolding; the example and user constraints take precedence over the generic tree.
 
-When the user designates the GSEA example ZIP, follow [GSEA report alignment](references/gsea-report-alignment.md) and audit the extracted bilingual reports using `scripts/audit_gsea_report.py`. Its preview is contained in chapter 8 and its checklist is chapter 14.
+For all PlotXY compact packages, follow [GSEA report alignment](references/gsea-report-alignment.md) and audit the extracted bilingual reports using `scripts/audit_gsea_report.py`. Its preview is contained in chapter 8 and its checklist is chapter 14.
 
 The current PlotXY report baseline embeds locale-specific theme layers in the
 existing Rmd files, extracted from the latest supplied rendered HTML. Preserve these during
@@ -58,7 +58,7 @@ For example-based deliveries, first match [package files and bilingual manual se
 7. Trace every exposed parameter through main default, config/CLI, backend use, resolved evidence, backend contract, and both manuals. Mark it `rerender_only`, `recompute_science`, or `rebuild_figure_ready`.
 8. Run main and CLI/config replay on the current version. Validate input, config, resolved parameters, numerical objects and outputs. Keep maintainer evidence externally for compact delivery; use exit codes and complete staged exports. In an evidence profile, remove stale success and write it last.
 9. Compare generated and reference panels at equal pixel size, using full view plus claim-critical crops. During display-only repair freeze accepted scientific values, identities, ordering, and selection. After two unsuccessful visual iterations, measure pixels/anchors instead of continuing by eye.
-10. Build instructional CN/EN Rmd and HTML using the selected reference’s exact section hierarchy and chunk roles; otherwise use the protected Heatmap grammar. Explain the figure, inputs, controls and outputs before source qualifications. Rmd reads existing artifacts and does not rerun expensive acquisition or analysis. Inspect both rendered pages in a browser for stale images, clipping, overlap, unreadable tables, and language parity.
+10. Build instructional CN/EN sources and HTML using the selected reference’s exact section hierarchy and chunk roles; use the [GSEA 14-chapter profile](references/gsea-report-alignment.md) for PlotXY compact reports. Keep the preview inside chapter 8 and end with two populated tables. Explain the figure, inputs, controls and outputs before source qualifications. Rmd reads existing artifacts and does not rerun expensive acquisition or analysis. Inspect both rendered pages in a browser for stale images, clipping, overlap, unreadable tables, and language parity.
 11. Audit the package, replay from a fresh copy/extraction, regenerate evidence and manuals, remove maintainer-only validation artifacts, and create one minimal ZIP with SHA-256. A skipped gate is `not_run`, never PASS.
 
 ## Decision rules
@@ -73,6 +73,6 @@ For example-based deliveries, first match [package files and bilingual manual se
 
 ## Required deliverable roles
 
-The package must contain figure documentation, main, plot backend, machine-readable contract, source records (embedded or separate), compact real input, current outputs, dependency/environment records, reference panel when redistribution is allowed, and mirrored CN/EN Rmd+HTML with shared CSS. Treat the tree as a role contract, not a file quota. Omit empty, duplicated, stale, internal, or unjustified files.
+The package must contain figure documentation, main, plot backend, machine-readable contract, source records (embedded or separate), compact real input, current outputs, dependency/environment records, reference panel when redistribution is allowed, and paired CN/EN Rmd and HTML for R or notebooks and HTML for Python, with shared CSS. Treat the tree as a role contract, not a file quota. Omit empty, duplicated, stale, internal, or unjustified files.
 
 Use `scripts/new_case.py` to copy a case scaffold. For example-based compact delivery, pass `--delivery-profile compact --reference-package PATH`; inspect and replace the generated report outline with case content. Run `scripts/audit_package.py` before release and `scripts/visual_compare.py` for maintained comparison artifacts outside the user ZIP. Use the checklists in `templates/` at intake and release.

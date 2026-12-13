@@ -214,22 +214,30 @@ def extract_omicsforge_theme_block(skill_dir: Path, locale: str) -> str:
     idx = text.find(OMICSFORGE_THEME_MARKER)
     if idx < 0:
         raise ValueError(f"OmicsForge theme marker not found in {tpl_path}")
-    return text[idx:].strip() + """
-<style id="plotxy-preview-layout">
-.figure-preview-panel, .figure-preview-inline,
-:is(.figure-preview-panel,.figure-preview-inline) :is(figure,img,.figure-preview-image) {
-  display: block !important;
-  background: transparent !important;
-  border: none !important;
-  box-shadow: none !important;
-  padding: 0 !important;
-  max-width: 100%;
+    return _parameter_behavior(text[idx:].strip()) + "\n" + PREVIEW_LAYOUT
+
+
+def _parameter_behavior(theme: str) -> str:
+    # Structured rows retain localized meanings and long values. Keep the
+    # original parser for plain R data.frame output.
+    return theme.replace(
+        "const raw = pre.textContent, data = omicsforgeParseParameterTable(raw);",
+        """const raw = pre.textContent, data = pre.hasAttribute('data-parameter-rows')
+        ? {columns: zh ? ['参数','默认值','说明'] : ['parameter','default','meaning'],rows: JSON.parse(pre.dataset.parameterRows)}
+        : omicsforgeParseParameterTable(raw);""")
+
+
+PREVIEW_LAYOUT = """<style id="plotxy-preview-layout">
+.figure-preview-inline, .figure-preview-inline figure, .figure-preview-inline img {
+  border:0!important; border-radius:0!important; box-shadow:none!important;
+  background:transparent!important; padding:0!important; max-width:100%;
 }
-:is(.figure-preview-panel,.figure-preview-inline) img {
-  height: auto;
-  margin: 1em auto;
-}
-.figure-preview-header { margin-bottom: 1em; }
+.figure-preview-inline .figure-comparison {display:grid;grid-template-columns:minmax(0,1fr);gap:1.25rem;align-items:start}
+.figure-preview-inline figure {display:block;margin:0;min-width:0}
+.figure-preview-inline figcaption {margin:0 0 .65rem;font-weight:600}
+.figure-preview-inline img {display:block;width:100%!important;height:auto}
+.figure-preview-inline .figure-comparison p {margin:0}
+.of-parameter-table th,.of-parameter-table td {white-space:normal;word-break:normal;overflow-wrap:anywhere}
 </style>"""
 
 
@@ -239,10 +247,8 @@ def sync_package_report_style_css(package_dir: Path, skill_dir: Path) -> bool:
     if not tpl_css.is_file():
         return False
     target = package_dir / "report_style.css"
-    if target.is_file():
-        cur = target.read_text(encoding="utf-8", errors="replace")
-        if ".figure-preview-header" in cur and ".figure-preview-image" in cur and "#2c7a7b" in cur:
-            return False
+    if target.is_file() and target.stat().st_size:
+        return False
     target.write_bytes(tpl_css.read_bytes())
     return True
 
@@ -266,6 +272,11 @@ def inspect_rendered_html_health(html_path: Path) -> dict[str, Any]:
     img_srcs = re.findall(r'<img\b[^>]*\bsrc="([^"]+)"', text, re.I)
     broken_imgs = [s for s in img_srcs if not s.startswith("data:image/") and not (html_path.parent / s).is_file()]
     issues: list[str] = []
+    # Self-contained R reports bundle JS libraries which deliberately use
+    # the replacement character when escaping selectors.
+    markup = re.sub(r"<(script|style)\b[^>]*>.*?</\1>", "", text, flags=re.I | re.S)
+    if "\ufffd" in markup or re.search(r"(?:<|&lt;)U\+[0-9A-F]{4,6}(?:>|&gt;)", markup):
+        issues.append("Unicode conversion failed. Render from UTF-8 in a UTF-8 locale.")
     if leaked_pre:
         issues.append(
             f"Found {len(leaked_pre)} <pre> blocks with leaked raw HTML tags (do not emit indented htmltools::tags in results='asis'; use standard knitr::kable() or Markdown tables)."
@@ -293,22 +304,35 @@ def ensure_rmd_has_omicsforge_theme(rmd_path: Path, skill_dir: Path, locale: str
     text = rmd_path.read_text(encoding="utf-8")
     loc = locale or detect_locale(rmd_path)
     theme_block = extract_omicsforge_theme_block(skill_dir, loc)
-    idx = text.find(OMICSFORGE_THEME_MARKER)
-    if idx >= 0:
-        existing_tail = text[idx:].strip()
-        if existing_tail == theme_block:
-            return False
-        rmd_path.write_text(text[:idx].rstrip() + "\n\n\n" + theme_block + "\n", encoding="utf-8")
-        return True
-    rmd_path.write_text(text.rstrip() + "\n\n\n" + theme_block + "\n", encoding="utf-8")
+    # Never cut off user-authored trailing sections, closing fences or CSS.
+    updated = _parameter_behavior(text)
+    for tag, identifier in [("style", "omicsforge-report-reading-theme"),
+                            ("script", "omicsforge-report-reading-behavior"),
+                            ("style", "plotxy-preview-layout")]:
+        pattern = rf"""<{tag}\b[^>]*\bid=["']{identifier}["'][^>]*>.*?</{tag}>"""
+        block = re.search(pattern, theme_block, re.S)
+        if not block:
+            raise ValueError(f"Missing theme block {identifier}")
+        existing = re.search(pattern, updated, re.S)
+        if not existing:
+            updated = updated.rstrip() + "\n\n```{=html}\n" + block.group() + "\n```\n"
+        elif identifier == "plotxy-preview-layout":
+            updated = updated[:existing.start()] + block.group() + updated[existing.end():]
+    if updated == text:
+        return False
+    rmd_path.write_text(updated, encoding="utf-8")
     return True
 
 
-def analysis_environment() -> dict[str, str]:
+def analysis_environment(*, r: bool = False) -> dict[str, str]:
     """Avoid passing model and source-control credentials to analysis subprocesses."""
     env = {k: v for k, v in os.environ.items()
             if not re.search(r"(?i)(?:API_?KEY|TOKEN|PASSWORD|SECRET|GIT_ASKPASS)$", k)}
     env.update(PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
+    # Windows R uses UCRT locale names. POSIX C.UTF-8 can silently fall
+    # back to C and serialize Chinese characters as <U+....> in knitr.
+    if r and os.name == "nt":
+        env.update(LANG=".UTF-8", LC_ALL=".UTF-8", LC_CTYPE=".UTF-8")
     return env
 
 
@@ -544,33 +568,10 @@ def _infer_header_metadata(nb: dict[str, Any], ipynb_path: Path, locale: str) ->
     pkg_dir = ipynb_path.parent
     meta = dict((nb.get("metadata") or {}).get("plotxy_report") or {})
     title = str(meta.get("title") or "").strip()
-    subtitle = str(meta.get("subtitle") or "").strip()
-    author = str(meta.get("author") or "PlotXY figure reproduction").strip()
     date_str = str(meta.get("date") or _dt.date.today().isoformat()).strip()
-
-    contract_path = pkg_dir / "backend_contract.json"
-    if (not title or not subtitle) and contract_path.is_file():
-        try:
-            contract = json.loads(contract_path.read_text(encoding="utf-8"))
-            ident = contract.get("package_identity") or {}
-            plot_family = str(ident.get("plot_family") or ipynb_path.stem.rsplit("_", 1)[0])
-            paper = str(ident.get("paper") or "")
-            panel = str(ident.get("figure_panel") or "")
-            lang = str(ident.get("language") or "Python")
-            if not title:
-                title = plot_family
-            if not subtitle and paper:
-                suffix = f"{lang} 后端复现" if locale == "cn" else f"{lang} Backend Reproduction"
-                panel_lbl = f" {panel}" if panel else ""
-                subtitle = f"{paper}{panel_lbl} · {suffix}"
-        except Exception:
-            pass
-
     if not title:
-        title = ipynb_path.stem.rsplit("_", 1)[0]
-    if not subtitle:
-        subtitle = "Python 后端复现手册" if locale == "cn" else "Python Backend Reproduction Manual"
-    return {"title": title, "subtitle": subtitle, "author": author, "date": date_str}
+        title = ipynb_path.stem.rsplit("_", 1)[0].replace("_", " ")
+    return {"title": title, "date": date_str}
 
 
 def render_ipynb_to_omicsforge_html(
@@ -752,8 +753,6 @@ html {{ -webkit-text-size-adjust: 100%; }}
     <div class="toc-content col-xs-12 col-sm-8 col-md-9">
       <div id="header">
         <h1 class="title toc-ignore">{_html.escape(header["title"])}</h1>
-        <h3 class="subtitle">{_html.escape(header["subtitle"])}</h3>
-        <h4 class="author">{_html.escape(header["author"])}</h4>
         <h4 class="date">{_html.escape(header["date"])}</h4>
       </div>
 {content_html}

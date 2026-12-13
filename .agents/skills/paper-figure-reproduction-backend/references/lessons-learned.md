@@ -37,10 +37,6 @@ For circular plots:
 - Reusing a previous HTML without re-knit produces a formally present but incorrect manual.
 - Boilerplate six-field sections on every file make documentation longer without improving decisions; apply the checklist only to meaningful interfaces and inputs.
 
-## Example-aligned compact heatmap pattern
-
-When a selected example controls the delivery, read [reference-package alignment](reference-package-alignment.md). The Figure 6b repair demonstrated that exact CSS reuse did not preserve the instructional outline; source disclaimers displaced figure interpretation, and generic evidence storage overfilled the release. Extract the reference hierarchy and file roles, select compact storage before coding, and check routine output behavior rather than trimming files only at packaging time. Keep numerical evidence and provenance even when their user-facing storage is consolidated.
-
 ## Example-aligned FC–FC scatter repair
 
 Observed omissions: contract parameters stopped at a fixed three-label vector; tutorial category names could invert inhibitor-response signs; an FC–FC label could obscure the actual rank axis. Corrective controls: gene-keyed 0..N label offsets, ambiguity rejection, explicit filter-then-rank and stable pair identities, semantic named colors and a visual-element interpretation table. Verify unchanged scientific columns and default pixels when changing architecture; separately test a two-label run and genuine invalid inputs. The compact release declares only PNG/PDF and the two reused numerical tables; backups, browser evidence and test results remain outside the package.
@@ -50,4 +46,4 @@ Observed omissions: contract parameters stopped at a fixed three-label vector; t
 
 A later Nature Figure 3f repair exposed a recurring failure mode: code existed, but the package generated random curves, had no real parameter contract, and used a short source-status report. The corrected pattern keeps an explicit author-object mode, a separate vector-coordinate approximation, and no synthetic fallback. The reference panel is measured at equal display size; a soft blue/pink adaptation is recorded as user-modified while contours and coordinates remain frozen. Ridge outlines, fills, baselines, point outlines, palette, axis padding and typography are separate controls.
 
-Repeated user feedback also established that compact packages should contain only declared user-facing roles and four meaningful outputs where applicable. HTML must follow the designated 15-section hierarchy, explain the figure before provenance, and be re-rendered after every plot change. A browser/UI gate that could not be observed is `not_run`; static HTML checks and fresh-copy replay remain separate evidence.
+Repeated user feedback also established that compact packages should contain only declared user-facing roles and the outputs declared for this figure. HTML must follow the GSEA 14-chapter hierarchy, explain the figure before provenance, and be re-rendered after every plot change. A browser/UI gate that could not be observed is `not_run`; static HTML checks and fresh-copy replay remain separate evidence.

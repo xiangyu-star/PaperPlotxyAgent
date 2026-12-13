@@ -29,26 +29,38 @@ def audit(package, reference, browser_path=None):
     expected = {row["name"]: row for row in contract["parameters"]}
     require(len(expected) == len(contract["parameters"]), "Duplicate contract parameter")
     with ZipFile(reference) as archive, sync_playwright() as playwright:
-        require((package / "report_style.css").read_bytes() == archive.read("report_style.css"),
+        styles = [n for n in archive.namelist() if Path(n).name == "report_style.css" and "__MACOSX" not in n]
+        require(len(styles) == 1, "Expected one reference stylesheet")
+        required_css = archive.read(styles[0]).decode("utf-8-sig").replace("\r\n", "\n")
+        require((package / "report_style.css").read_text("utf-8-sig") == required_css,
                 "External CSS differs from the chosen reference")
         browser = playwright.chromium.launch(executable_path=browser_path)
         for locale in ("cn", "en"):
-            ref_name, = [n for n in archive.namelist() if n.endswith("_" + locale + ".html")]
+            ref_name, = [n for n in archive.namelist() if Path(n).parent == Path(styles[0]).parent and n.endswith("_" + locale + ".html")]
             template = BeautifulSoup(archive.read(ref_name), "html.parser")
             report, = package.glob("*_" + locale + ".html")
             doc = BeautifulSoup(report.read_bytes(), "html.parser")
-            require(chapter_titles(doc) == chapter_titles(template), f"{locale}: chapter hierarchy")
+            titles = chapter_titles(template)
+            python = (package / "main.py").is_file()
+            if python:
+                titles = [t.replace("Rmd", "Notebook").replace("main.R", "main.py")
+                           .replace("plot.R", "plot.py") for t in titles]
+            require(chapter_titles(doc) == titles, f"{locale}: chapter hierarchy")
             sections = doc.select(".section.level1")
             require(len(sections) == 14, "Expected the 14-chapter GSEA profile")
             for selector in (".hero-note", ".summary-grid",):
                 require(sections[0].select_one(selector), f"Missing {selector}")
             require(len(sections[0].select(".summary-card")) == 4, "Overview cards")
             for i in (2, 3, 4, 7, 8, 10, 12):
-                require(sections[i].select("pre.r") and len(sections[i].select("pre")) >= 2,
+                source_index = "pre.python" if python else "pre.r"
+                require(sections[i].select(source_index) and sections[i].select("pre:not(.sourceCode):not(.r):not(.python), .nb-html-output, table tbody tr"),
                         f"Chapter {i+1}: runnable example and output required")
             require(sections[7].select_one(".figure-preview-inline .figure-preview-header h2"), "Missing preview header")
             require(sections[7].select_one(".figure-preview-inline img"), "Missing embedded preview")
-            require(sections[13].select_one("table tbody tr"), "Check results table missing")
+            require(doc.select_one("#header .title") and doc.select_one("#header .date"), "Missing title or date")
+            require(not doc.select("#header .subtitle, #header .author"), "Unexpected byline or subtitle")
+            for i in (12, 13):
+                require(sections[i].select_one("table tbody tr"), f"Chapter {i+1}: missing table rows")
             require(not re.search(r"<U\+[0-9A-F]{4,}>", doc.get_text()), "Invalid Unicode in report")
             page = browser.new_page(offline=True, viewport={"width": 1280, "height": 900})
             errors = []
@@ -70,8 +82,10 @@ def audit(package, reference, browser_path=None):
                         matches = value == str(val).upper()
                     elif isinstance(val, (float, int)):
                         matches = float(value) == val
+                    elif isinstance(val, str):
+                        matches = value == (val or '""')
                     else:
-                        matches = value == (val if val else '""')
+                        matches = json.loads(value) == val
                     require(matches, f"{key}: wrong default")
                     require(description == spec["meaning_cn" if locale == "cn" else "meaning"], f"{key}: description")
                     found[key] = value

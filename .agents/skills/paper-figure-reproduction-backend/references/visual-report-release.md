@@ -17,17 +17,7 @@ Circular plots require dedicated checks: outer labels remain upright and tangent
 
 ## Report grammar
 
-CN and EN must mirror title levels, section order, code positions and image order. Follow the designated example’s actual H1/H2/chunk order when present; see [reference-package alignment](reference-package-alignment.md). CSS matching alone is insufficient. With no designated example, use the protected Heatmap grammar:
-
-- title/subtitle/author/date;
-- expanded floating TOC and numbered sections;
-- introductory hero callout and four summary cards;
-- task overview, source mapping, compact directory tree and input contract;
-- real parameter groups and actual command/interface contract;
-- output/evidence tables;
-- generated figure before reference;
-- compact intermediate tables;
-- run instructions, dependencies/environment, randomness/fonts, follow-up integration and final checklist.
+Match the [GSEA profile](gsea-report-alignment.md) in both languages. The 14 top-level headings, chart order and parameter identities must agree. Translate their explanations. Chapter 8 contains the output list and two labeled, unframed figures in one column. Chapters 13 and 14 contain the interface table and computed checks respectively.
 
 Case content replaces template prose. Preview 6–10 rows and about 4–8 audit-critical columns; keep full wide tables on disk. Rmd reads current evidence and must not rerun expensive acquisition/analysis. Use self-contained HTML when practical.
 

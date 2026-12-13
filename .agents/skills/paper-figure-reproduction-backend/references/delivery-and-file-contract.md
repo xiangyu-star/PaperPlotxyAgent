@@ -43,7 +43,7 @@ This is a role catalog, not a file-count target. Docs may merge into the root co
 | example input | smallest real Figure-ready object plus role/schema | non-empty and hard checks | unrelated large matrices, hidden synthetic rows | never for runnable package |
 | example output | current config/resolved/plot data or stats/validation/run manifest/log/PNG/PDF/success as applicable | current and non-empty | old candidates, fake preview | never for COMPLETE |
 | CN/EN Rmd+HTML | current case manual with mirrored structure | Knit and browser inspection | boilerplate, expensive analysis | never for COMPLETE |
-| CSS | protected Heatmap grammar plus narrow recorded overrides | responsive page/TOC/table/code/image check | compensating plot fonts in CSS | never for COMPLETE |
+| CSS | GSEA shared stylesheet and current inline reading behavior | responsive page/TOC/table/code/image check | compensating plot fonts in CSS | never for COMPLETE |
 | figure reference | legal best comparison source and role | identity and visual use recorded | edited target presented as original | omit if unavailable or redistribution forbidden |
 | prepare | stable, needed upstream-to-Figure-ready transformation | command and output identity documented | maintainer-only QA | omit by default |
 
