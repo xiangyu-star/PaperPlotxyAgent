@@ -393,6 +393,27 @@ class ReproductionTests(unittest.TestCase):
         self.assertFalse(_compression_hint(b"plain text"))
         self.assertFalse(_compression_hint(b"\x1f\x8bnot gzip"))
 
+    def test_partial_catalogue_is_only_searchable_explicitly_and_never_complete(self):
+        from contextlib import nullcontext
+        registry = build_default_registry(self.root)
+        registry.active_work = self.work
+        args = {"url": "https://example.org/index", "rel_path": "test/_work/index.html", "max_mb": 1}
+        response = Mock(status_code=200, url=args["url"], headers={"Content-Type": "text/html"})
+        response.iter_content.return_value = [b"<td>sample id</td>", b"x" * 1048576]
+        with patch("requests.get", return_value=nullcontext(response)):
+            result = json.loads(registry.execute("download_to_job", args))
+        self.assertFalse(result["ok"])
+        self.assertFalse(result["resumable"])
+        self.assertFalse((self.work / "index.html").exists())
+        def search(path, query):
+            return json.loads(registry.execute("search_workspace_text", {"rel_dir": str(path), "query": query}))
+        self.assertEqual(search(self.work, "sample id")["hit_count"], 0)
+        for query, expected in [("sample id", 1), ("missing", 0)]:
+            match = search(result["partial_text_path"], query)
+            self.assertTrue(match["incomplete_source"])
+            self.assertTrue(match["truncated"])
+            self.assertEqual(match["hit_count"], expected)
+
     def test_interrupted_download_is_atomic_and_resumable(self):
         from contextlib import nullcontext
         registry = build_default_registry(self.root)

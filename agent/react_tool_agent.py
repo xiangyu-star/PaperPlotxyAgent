@@ -618,6 +618,12 @@ def build_default_registry(
 
         skip_parts = {".git", "__pycache__", ".venv", "venv", "node_modules"}
         text_exts = {".r", ".py", ".rmd", ".md", ".txt", ".json", ".tsv", ".csv", ".html", ".css", ".yml", ".yaml", ".ipynb", ".sh", ".xml", ".nxml", ".jats"}
+        # A caller may explicitly inspect a truncated catalogue, but recursive
+        # searches must never treat it as a complete source.
+        prefix = bool(target.is_file() and target.is_relative_to(_active_case()) and
+                      re.fullmatch(r"\..+\.(?:html?|xml|tsv|csv|txt)\.[0-9a-f]{16}\.part", target.name, re.I))
+        scope = {"incomplete_source": True, "note": "Partial text only. Missing terms are inconclusive. "
+                 "Verify any lead against a complete record."} if prefix else {}
         limit = max(1, min(int(max_hits), 100))
         pat = file_glob or "*"
         hits: list[dict] = []
@@ -638,7 +644,7 @@ def build_default_registry(
 
         skipped = []
         for p in _iter_files():
-            if p.is_symlink() or p.suffix.lower() not in text_exts:
+            if p.is_symlink() or (p.suffix.lower() not in text_exts and not prefix):
                 if len(skipped) < 10:
                     skipped.append({"file": p.relative_to(root).as_posix(), "reason": "unsupported or symbolic link"})
                 continue
@@ -668,8 +674,8 @@ def build_default_registry(
                         }
                     )
                     if len(hits) >= limit:
-                        return {"ok": True, "query": query, "hit_count": len(hits), "truncated": True, "hits": hits}
-        return {"ok": True, "query": query, "hit_count": len(hits), "truncated": False, "hits": hits, "skipped_examples": skipped}
+                        return {"ok": True, **scope, "query": query, "hit_count": len(hits), "truncated": True, "hits": hits}
+        return {"ok": True, **scope, "query": query, "hit_count": len(hits), "truncated": prefix, "hits": hits, "skipped_examples": skipped}
 
     def _read_local_file(file_path: str, start_line: int = 1, end_line: int = 350, start_column: int = 1) -> dict:
         p = _resolve_path(file_path)
@@ -878,9 +884,17 @@ def build_default_registry(
         if token:
             headers.update({"Range": f"bytes={offset}-", "If-Range": token})
 
+        received_text = False
+
         def interrupted(reason: str) -> dict:
-            return {"ok": False, "error": reason, "partial_bytes": partial.stat().st_size if partial.exists() else 0,
-                    "resumable": bool(partial.is_file() and validator.is_file() and validator.stat().st_size)}
+            size = partial.stat().st_size if partial.exists() else 0
+            result = {"ok": False, "error": reason, "partial_bytes": size,
+                      "resumable": bool(size and validator.is_file() and validator.stat().st_size)}
+            if received_text and 0 < size <= 16_000_000:
+                result.update(partial_text_path=str(partial), incomplete_source=True,
+                              note="Search this exact partial_text_path with search_workspace_text before restarting "
+                                   "a large catalogue. Use hits as leads only. No hit cannot rule out a match.")
+            return result
 
         try:
             with requests.get(target_url, headers=headers, timeout=(15, 60), stream=True) as resp:
@@ -919,8 +933,11 @@ def build_default_registry(
                     for chunk in resp.iter_content(chunk_size=65536):
                         size += len(chunk)
                         if size > limit:
+                            stream.flush()
                             return interrupted("File exceeds max_mb. Increase the limit if appropriate.")
                         stream.write(chunk)
+                        if target.suffix.lower() in {".htm", ".html", ".xml", ".tsv", ".csv", ".txt"}:
+                            received_text = True
                 if not size or (total is not None and size != total):
                     return interrupted("Incomplete file. Repeat the same download request.")
                 document = {}
