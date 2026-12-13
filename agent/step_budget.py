@@ -55,6 +55,28 @@ class StepBudget:
         return {"limit": self.limit, "used": self.used, "remaining": self.remaining,
                 "stage_steps": self.used - self.stage_start, "events": list(self.events)}
 
+    def observe_read(self, observation: str) -> bool | None:
+        """Did a read expose new numbered lines, even when request ranges change?
+
+        Retain only hashes in this stage. Tool output itself remains available
+        to the planner, including repeated reads after context compaction.
+        """
+        try:
+            result = json.loads(observation)
+        except (TypeError, ValueError):
+            return None
+        if not isinstance(result, dict) or not result.get("file_path") or not result.get("content"):
+            return None
+        if not isinstance(result["content"], str):
+            return None
+        prefix = str(result["file_path"]) + "\0"
+        keys = {sha256((prefix + line).encode()).hexdigest() for line in result["content"].splitlines()}
+        if not keys:
+            return None
+        fresh = not keys.issubset(self._recent)
+        self._recent.update(keys)
+        return fresh
+
     def observe(self, calls: list[dict]) -> str:
         """Count repeated planner rounds, not the number of calls in a batch."""
         keys = set()
@@ -62,8 +84,11 @@ class StepBudget:
             key = json.dumps([call["tool"], call.get("arguments"), call.get("result_digest")],
                              sort_keys=True, ensure_ascii=False)
             keys.add(sha256(key.encode()).hexdigest())
-        self._idle = self._idle + 1 if keys and keys <= self._recent else 0
+        repeated_reads = bool(calls) and all(call.get("new_lines") is False for call in calls)
+        self._idle = self._idle + 1 if repeated_reads or (keys and keys <= self._recent) else 0
         self._recent.update(keys)
+        if repeated_reads and self._idle == 1:
+            return "reread"
         if self._idle in (3, 6):
             event = "pivot" if self._idle == 3 else "stalled"
             self.events.append({"stage": self.stage, "step": self.used, "event": event,

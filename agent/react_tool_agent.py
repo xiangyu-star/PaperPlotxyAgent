@@ -2071,6 +2071,7 @@ class ReActToolAgent:
                         checks.append(fn_name)
                     if fn_name == "build_release_zip" and isinstance(outcome, dict):
                         receipt = outcome
+                new_lines = budget.observe_read(observation) if budget and fn_name == "read_local_file" else None
                 step_record["calls"].append(
                     {
                         "tool": fn_name,
@@ -2078,6 +2079,7 @@ class ReActToolAgent:
                         "observation_preview": observation[:1000],
                         "result_digest": hashlib.sha256(observation.encode()).hexdigest(),
                         **({"receipt": receipt} if receipt else {}),
+                        **({"new_lines": new_lines} if new_lines is not None else {}),
                     }
                 )
             turn_trace.append(step_record)
@@ -2093,6 +2095,9 @@ class ReActToolAgent:
                     return {"status": "completed", "steps_used": step, "trace": turn_trace,
                             "final_answer": "中英文手册已渲染并核对预览，进入离线浏览器验收。"}
                 signal = budget.observe(step_record["calls"])
+                if signal == "reread":
+                    guidance = ("本轮所有文本行在本阶段均已读取。不要通过改变起止行重复分段。"
+                                "若需核实遗漏，精确搜索对应字段或检查未读数据；已有证据齐全时完成阶段交接。")
                 if signal == "pivot":
                     guidance = ("相同工具请求已连续返回相同结果。停止重复读取，换用不同证据或执行尚未运行的脚本；"
                                 "缺少关键数据时准确说明缺项，禁止编造。")

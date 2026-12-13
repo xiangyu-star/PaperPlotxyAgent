@@ -102,6 +102,24 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual(b.observe([a]), "")
         self.assertEqual(b.observe([a]), "")
 
+    def test_repartitioned_reads_do_not_earn_progress(self):
+        budget = StepBudget()
+        budget.start_stage("stage1_discovery")
+
+        def read(text, path="a.py"):
+            reply = json.dumps({"file_path": path, "content": text})
+            return budget.observe([{"tool": "read_local_file", "result_digest": reply,
+                                    "new_lines": budget.observe_read(reply)}])
+
+        self.assertEqual(read("1: one\n2: two\n3: three"), "")
+        self.assertEqual(read("2: two"), "reread")
+        self.assertEqual(read("1: one\n2: two"), "")
+        self.assertEqual(read("2: two\n3: three"), "pivot")
+        self.assertEqual(read("2: changed"), "")
+        self.assertEqual(read("2: changed", "other.py"), "")
+        budget.start_stage("stage2_reconstruction")
+        self.assertEqual(read("2: changed"), "")
+
     def test_hard_quota_is_not_a_plot_failure_or_retry(self):
         from providers.llm_provider import QuotaExhausted
         self.agent.provider.chat_with_tools.side_effect = QuotaExhausted("sensitive error text")
