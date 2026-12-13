@@ -27,6 +27,9 @@ class StepBudget:
     _seen: set[str] = field(default_factory=set)
     _recent: set[str] = field(default_factory=set)
     _idle: int = 0
+    _labels: list[tuple[int, int]] = field(default_factory=list)
+    _reviewed_digest: str = ""
+    _borrowed: bool = False
     _baselines: set[str] = field(default_factory=set)
 
     def __post_init__(self):
@@ -39,6 +42,9 @@ class StepBudget:
         self._seen.clear()
         self._recent.clear()
         self._idle = 0
+        self._labels.clear()
+        self._reviewed_digest = ""
+        self._borrowed = False
         self._baselines.clear()
 
     @property
@@ -96,6 +102,27 @@ class StepBudget:
             return event
         return ""
 
+    def observe_layout(self, review: dict) -> str:
+        """Detect label fixes that trade overlap for clipping or regress."""
+        if self.stage != "stage2_reconstruction" or not review.get("ok"):
+            return ""
+        digest = (review.get("reviewed_files") or {}).get("example_output/preview.png")
+        if not digest or digest == self._reviewed_digest:
+            return ""
+        self._reviewed_digest = digest
+        audit = review.get("text_collision_audit") or {}
+        if not audit.get("available"):
+            self._labels.clear()
+            return ""
+        current = (audit.get("collision_count", 0), audit.get("clipped_count", 0))
+        previous = self._labels[-1] if self._labels else None
+        self._labels.append(current)
+        if not sum(current) or previous is None or sum(current) < sum(previous):
+            return ""
+        self.events.append({"stage": self.stage, "step": self.used, "event": "layout_pivot",
+                            "collisions": current[0], "clipped": current[1]})
+        return "layout_pivot"
+
     def remember(self, files: dict[str, str]):
         # Changing a timestamp or restoring the original content earns no steps.
         self._baselines.update(files.values())
@@ -114,9 +141,21 @@ class StepBudget:
         self._seen.update(new_checks)
         if not new_files and not new_checks:
             return 0
-        grant = self.repair_window(WINDOWS[self.stage][0])
+        chunk, ceiling, reserve = WINDOWS[self.stage]
+        grant = self.repair_window(chunk)
+        # A fresh, reviewed render may need one final local repair. Keep
+        # downstream steps and a no-tool handoff intact, even at the limit.
+        if (not grant and self.stage == "stage2_reconstruction"
+                and self.used - self.stage_start >= ceiling and self._idle < 3
+                and not self._borrowed and "example_output/preview.png" in new_files
+                and files["example_output/preview.png"] == self._reviewed_digest
+                and self._labels and sum(self._labels[-1])):
+            grant = min(chunk, self.remaining - reserve - 1)
+            if grant > 0:
+                self._borrowed = True
         if grant <= 0 or self._idle >= 3:
             return 0
         self.events.append({"stage": self.stage, "step": self.used, "event": "extend",
-                            "steps": grant, "changed": new_files[:8], "checks": new_checks})
+                            "steps": grant, "changed": new_files[:8], "checks": new_checks,
+                            **({"reason": "reviewed_layout_repair"} if self._borrowed else {})})
         return grant

@@ -46,6 +46,30 @@ class BudgetTests(unittest.TestCase):
         b.start_stage("stage3_manuals")
         self.assertEqual(b.repair_window(16), 16)
 
+    def test_layout_oscillation_and_one_review_bound_spare_window(self):
+        b = StepBudget(160, used=36)
+        b.start_stage("stage2_reconstruction")
+        path = "example_output/preview.png"
+        def review(key, collisions, clipped):
+            return b.observe_layout({"ok": True, "reviewed_files": {path: key},
+                                     "text_collision_audit": {"available": True,
+                                                              "collision_count": collisions,
+                                                              "clipped_count": clipped}})
+        self.assertEqual(review("first", 72, 0), "")
+        self.assertEqual(review("next", 0, 2), "")
+        self.assertEqual(review("next", 0, 2), "")
+        self.assertEqual(review("third", 2, 0), "layout_pivot")
+        b.used = 116
+        self.assertEqual(b.extension({path: "not-reviewed"}, []), 0)
+        self.assertEqual(b.extension({path: "third"}, []), 9)
+        b.used += 9
+        self.assertEqual(b.remaining, 35)
+        review("fourth", 1, 0)
+        self.assertEqual(b.extension({path: "fourth"}, []), 0)
+        b.start_stage("stage3_manuals")
+        self.assertEqual(review("ignored", 5, 0), "")
+        self.assertEqual(b.repair_window(18), 18)
+
     def test_progress_at_boundary_keeps_the_same_conversation(self):
         self.agent._case = self.work.parent
         self.agent._budget = StepBudget()

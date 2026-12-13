@@ -2271,6 +2271,13 @@ class ReActToolAgent:
                         elif budget and budget.stage == "stage2_reconstruction":
                             guidance = ("视觉评审执行完毕，图仍未通过。优先解决 blocking_defects 后重画并复核。"
                                         "不要开始编写手册或交付审计。")
+                        if (budget and fn_name == "visual_critique_figures"
+                                and budget.observe_layout(outcome) == "layout_pivot"):
+                            guidance += ("文字碰撞和裁切总数没有下降。暂停重复视觉请求，先对具体冲突的文字测量边界，"
+                                         "在 _work 内用同一输入比较少量局部位置、朝向和间距组合。"
+                                         "用 tools.pdf_text_audit.audit_pdf_text_collisions 检查各候选 PDF，"
+                                         "同时检查碰撞和裁切，不删标签、不缩小主体。将有效调整写回绘图代码和默认配置，"
+                                         "重绘后查看 pdf_preflight，再进行完整视觉复核。")
                     if fn_name == "build_release_zip" and isinstance(outcome, dict):
                         receipt = outcome
                 new_lines = budget.observe_read(observation) if budget and fn_name == "read_local_file" else None
