@@ -901,6 +901,7 @@ def build_default_registry(
                         stream.write(chunk)
                 if not size or (total is not None and size != total):
                     return interrupted("Incomplete file. Repeat the same download request.")
+                document = {}
                 if size < 512 * 1024 and ("text/html" in ctype.lower() or target.suffix.lower() in {".htm", ".html"}):
                     from bs4 import BeautifulSoup
                     page = BeautifulSoup(partial.read_bytes(), "html.parser")
@@ -909,19 +910,26 @@ def build_default_registry(
                     if issue:
                         validator.write_text("", encoding="utf-8")
                         return {"ok": False, **issue}
+                    document = {"html_tables": len(page.find_all("table")),
+                                "html_table_rows": len(page.select("table tr"))}
+                    if not document["html_tables"] and page.find("img"):
+                        document["html_hint"] = ("No static table. Check caption and image sources if needed. "
+                                                 "Do not require an HTML table to process independent source data.")
                 digest = hashlib.sha256()
                 with partial.open("rb") as stream:
                     header = stream.read(65536)
                     digest.update(header)
                     for block in iter(lambda: stream.read(1024 * 1024), b""):
                         digest.update(block)
-                inventory = _compression_hint(header)
+                inventory = {**document, **_compression_hint(header)}
                 if target.suffix.lower() == ".zip":
+                    from tools.workbook_preview import workbook_inventory
                     try:
                         with zipfile.ZipFile(partial) as archive:
                             infos = archive.infolist()
                             entries = [z.filename for z in infos if not z.is_dir()]
                         inventory = {
+                            **workbook_inventory(entries),
                             "member_count": len(entries), "members": [n[:256] for n in entries[:80]],
                             "directory_count": len(infos) - len(entries), "entry_count": len(infos),
                             "truncated": len(entries) > 80 or any(len(n) > 256 for n in entries),
@@ -1717,7 +1725,7 @@ def build_default_registry(
         parameters={
             "type": "object", "properties": {
                 "file_path": {"type": "string", "description": "Local workbook or archive in the current job work directory."},
-                "member": {"type": "string", "description": "Exact ZIP member path, omit for standalone XLS/XLSX."},
+                "member": {"type": "string", "description": "Exact Excel member path from workbook_members. For ZIP, omission returns index only. Omit for standalone XLS/XLSX."},
                 "sheet": {"type": "string", "description": "Exact sheet name, omit for overview."},
                 "start_row": {"type": "integer", "minimum": 1},
                 "start_column": {"type": "integer", "minimum": 1},
@@ -2738,7 +2746,9 @@ class ReActToolAgent:
                     f"【Stage 1 自主来源发现与数据方案决策】目标论文：{paper_query}；目标图号：{figure_id}；任务目录：jobs/{slug}/。\n"
                     f"请严格把所有下载的源数据、参考图、克隆仓库和预处理脚本放在 jobs/{slug}/_work/ 下。\n"
                     "自主完成：1) 锁定 DOI/PMCID 与图注；2) 查找并下载官方参考图与 Source Data / 附表；"
-                    "已保存的 saved_xml 或 saved_html 直接读取，先核对附件包的成员清单，用 inspect_workbook 直接查看包内表格，再单独下载缺失项；3) 查找并克隆官方代码仓库，完整阅读目标绘图脚本，记录其核心绘图 API、输入要求与统计逻辑；\n"
+                    "直接读取 saved_xml 或 saved_html。ZIP 看 workbook_count，仅对 Excel 文件调用 inspect_workbook，包内表格指定 member。先核实网页有表格还是图片；"
+                    "3) 找到作者发布的目标绘图脚本，完整阅读并记录其核心绘图 API、输入要求与统计逻辑。若已下载对应版本的脚本和数据，按需补齐依赖，避免重复克隆上游工具。"
+                    "逐面板核对必要输入。辅助材料的读取失败应单独记录，不能中断独立可验证的目标数据处理。所需证据齐全即交接；\n"
                     "4) **自主决定数据路径（严禁停下来让用户选方案）**：\n"
                     "   - 若官方 Source Data / 附表齐全，直接整理并输出 `STATUS: SOURCE_READY`；\n"
                     "   - 若作者官方绘图脚本存在，但部分私有中间结果未公开、而上游 GEO/公开附表可用，请直接下载公开数据完成透明独立重建，在第一行写出 `STATUS: APPROXIMATE_PUBLIC_RECONSTRUCTION` 并列出每组数据的对象级溯源（`AUTHOR_DERIVED` vs `PUBLIC_RECONSTRUCTION`）；\n"

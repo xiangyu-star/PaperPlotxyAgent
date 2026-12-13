@@ -1,10 +1,27 @@
 """Bounded, read-only previews of downloaded supplementary workbooks."""
+from collections import Counter
 from io import BytesIO
 from pathlib import Path
 from zipfile import ZipFile
 from xml.etree import ElementTree
 
 from openpyxl import load_workbook
+
+
+def workbook_inventory(entries: list[str]) -> dict:
+    """Index all direct files, even if the download receipt truncates its member list."""
+    books = [s for s in entries if s.lower().endswith((".xls", ".xlsx"))
+             and not Path(s).name.startswith(("._", "~$")) and "__MACOSX" not in Path(s).parts]
+    suffixes = Counter(Path(s).suffix.lower()[:20] or "(none)" for s in entries)
+    return {
+        "workbook_count": len(books),
+        "workbook_members": [name[:256] for name in books[:20]],
+        "workbook_names_truncated": len(books) > 20 or any(len(n) > 256 for n in books),
+        "file_types": dict(suffixes.most_common(12)),
+        "workbook_hint": ("Select the exact Excel member for inspect_workbook."
+                          if books else "No direct .xls/.xlsx candidates. Skip inspect_workbook for this ZIP. "
+                          "This does not rule out data in other formats or sources."),
+    }
 
 
 def _legacy_preview(data, member, sheet, start_row, start_column):
@@ -49,6 +66,10 @@ def workbook_preview(path: Path, member: str = "", sheet: str = "", start_row: i
                      start_column: int = 1) -> dict:
     """Show declared dimensions and source cells, never evaluate formulas or unpack a ZIP."""
     limit = 64 * 1024 * 1024
+    if not member and path.suffix.lower() == ".zip":
+        with ZipFile(path) as bundle:
+            index = workbook_inventory([z.filename for z in bundle.infolist() if not z.is_dir()])
+        return {"ok": True, "format": "zip", "index_only": True, "previews": [], **index}
     if member:
         if path.suffix.lower() != ".zip" or not member.lower().endswith((".xlsx", ".xls")):
             raise ValueError("Specify a ZIP and the exact .xls or .xlsx member.")

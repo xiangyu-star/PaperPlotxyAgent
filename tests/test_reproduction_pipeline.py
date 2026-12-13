@@ -315,11 +315,48 @@ class ReproductionTests(unittest.TestCase):
             self.assertEqual(result["ok"], success)
             if success:
                 self.assertEqual(result["members"], ["nested/table.xlsx", "plot.webp"])
+                self.assertEqual(result["workbook_members"], ["nested/table.xlsx"])
                 self.assertEqual((result["entry_count"], result["directory_count"], result["member_count"]),
                                  (3, 1, 2))
                 self.assertIn("not z.is_dir()", result["inventory_note"])
             self.assertFalse((self.work/"nested").exists())
             self.assertEqual((self.work/"attachments.zip").read_bytes(), buf.getvalue())
+
+    def test_attachment_index_without_excel_does_not_treat_images_as_a_workbook(self):
+        registry = build_default_registry(self.root)
+        registry.active_work = self.work
+        path = self.work / "images.zip"
+        with zipfile.ZipFile(path, "w") as z:
+            for n in range(90):
+                z.writestr(f"img/{n}.JPG", "placeholder")
+            z.writestr("data.csv", "a,b\n")
+            z.writestr("__MACOSX/._book.xlsx", "metadata")
+        args = {"file_path": str(path)}
+        out = json.loads(registry.execute("inspect_workbook", args))
+        self.assertTrue(out["index_only"])
+        self.assertFalse(out["previews"])
+        self.assertEqual(out["workbook_count"], 0)
+        self.assertEqual(out["file_types"][".jpg"], 90)
+        self.assertIn("Skip", out["workbook_hint"])
+        with zipfile.ZipFile(path, "a") as z:
+            z.writestr("nested/late.XLSX", "never read by index")
+        out = json.loads(registry.execute("inspect_workbook", args))
+        self.assertEqual(out["workbook_members"], ["nested/late.XLSX"])
+        self.assertFalse((self.work / "nested").exists())
+
+    def test_html_download_reports_static_rows_before_extraction(self):
+        from contextlib import nullcontext
+        registry = build_default_registry(self.root)
+        for content, rows in [(b'<figure><img src="tab.png"></figure>', 0),
+                              (b"<table><tr><td>A</td></tr></table>", 1)]:
+            reply = Mock(status_code=200, url="https://example.org/table",
+                         headers={"Content-Type": "text/html"})
+            reply.iter_content.return_value = [content]
+            with patch("requests.get", return_value=nullcontext(reply)):
+                result = json.loads(registry.execute("download_to_job", {
+                    "url": reply.url, "rel_path": "test/_work/table.html"}))
+            self.assertEqual(result["html_table_rows"], rows)
+            self.assertEqual("html_hint" in result, not rows)
 
     def test_nested_compression_hints_are_bounded_and_do_not_deserialize(self):
         import gzip
