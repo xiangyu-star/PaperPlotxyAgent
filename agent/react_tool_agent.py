@@ -48,10 +48,10 @@ from tools.notebook_report_renderer import (
 )
 from tools.repo_checkout import checkout, checkout_info
 from tools.repo_scanner import figure_key, find_figure, scan_repository
-from tools.visual_critic import critique_figure_pair
+from tools.visual_critic import critique_figure_pair, orientation_check
 from tools.pdf_text_audit import audit_pdf_text_collisions, compare_label_layouts
 from agent.step_budget import StepBudget
-from providers.llm_provider import QuotaExhausted, TokenBudgetReached
+from providers.llm_provider import APIError, QuotaExhausted, TokenBudgetReached
 
 
 DEFAULT_SYSTEM_PROMPT = (
@@ -178,6 +178,9 @@ class ToolRegistry:
             return json.dumps(result, ensure_ascii=False, indent=2)
         except (QuotaExhausted, TokenBudgetReached):
             raise
+        except APIError as exc:
+            reason, _ = request_failure(exc)
+            return json.dumps({"ok": False, "failure_kind": "provider_error", "issue": reason})
         except Exception as e:
             return json.dumps(
                 {"error": f"{type(e).__name__}: {e}"},
@@ -936,6 +939,19 @@ def build_default_registry(
         except OSError:
             return None
 
+    def _orientation_feedback(generated: Path, reference: Path) -> dict:
+        from PIL import Image
+        try:
+            for path in (generated, reference):
+                if not path.is_file() or not path.resolve().is_relative_to(_active_case()):
+                    return {}
+            with Image.open(generated) as left, Image.open(reference) as right:
+                if max(left.width*left.height, right.width*right.height) > 50_000_000:
+                    return {}
+                return orientation_check(left, right)
+        except (OSError, ValueError, Image.DecompressionBombError):
+            return {}
+
     def _label_feedback(path):
         """Fast local feedback only. Never write a review receipt or approve a plot."""
         try:
@@ -1017,7 +1033,11 @@ def build_default_registry(
             diagnostics = {}
             current_preview = _preview_stamp()
             if not proc.returncode and current_preview and current_preview != previous_preview:
-                diagnostics["pdf_preflight"] = _label_feedback(current_preview[0])
+                pdf = current_preview[0]
+                hint = _orientation_feedback(pdf.with_suffix(".png"), pdf.parent.parent / "figure_ref/original_figure.png")
+                if hint.get("candidate"):
+                    diagnostics["orientation_warning"] = hint
+                diagnostics["pdf_preflight"] = _label_feedback(pdf)
             if proc.returncode:
                 # Keep the exception category and source line visible in short
                 # observation logs without echoing raw stderr to the console.
@@ -1399,16 +1419,25 @@ def build_default_registry(
                             "next_action": "Identical PNG, PDF and reference. No new review was run. "
                                            "Resolve the reported defects in the source before re-rendering."}
         latest_visual.clear()
-        review = critique_figure_pair(
-            provider=_get_vision_provider(),
-            generated_image=gen_p,
-            reference_image=ref_p,
-            output_dir=out_p,
-            round_index=round_index,
-            source_dir=registry.active_work,
-            pdf_pages=tuple(inspected_pdf_pages),
-            figure_context=figure_context,
-        )
+        try:
+            review = critique_figure_pair(
+                provider=_get_vision_provider(),
+                generated_image=gen_p,
+                reference_image=ref_p,
+                output_dir=out_p,
+                round_index=round_index,
+                source_dir=registry.active_work,
+                pdf_pages=tuple(inspected_pdf_pages),
+                figure_context=figure_context,
+            )
+
+        except (QuotaExhausted, TokenBudgetReached):
+            raise
+        except APIError as exc:
+            reason, _ = request_failure(exc)
+            return {"ok": False, "failure_kind": "provider_error", "issue": reason,
+                    "orientation": _orientation_feedback(gen_p, ref_p),
+                    "next_action": "No visual approval. Address local diagnostics before retrying the review."}
 
         receipt = out_p / f"round_{round_index}" / f"critique_round_{round_index}.json"
         if key and review.get("ok") and receipt.is_file() and review.get("reference_extent") != "uncertain":

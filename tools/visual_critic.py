@@ -168,6 +168,26 @@ def color_layout(rgb: np.ndarray) -> dict:
     return centers
 
 
+def orientation_check(generated: Image.Image, reference: Image.Image) -> dict:
+    """Compare coarse ink patterns without reflecting the actual text or exported figure."""
+    def features(image):
+        rgb = np.asarray(image.convert("RGB").resize((48, 48), Image.Resampling.BOX), dtype=float)
+        return rgb - rgb.mean(axis=(0, 1))
+
+    left, right = features(generated), features(reference)
+    denom = float(np.linalg.norm(left) * np.linalg.norm(right))
+    if denom < 1e-6:
+        return {"candidate": None, "reason": "uniform image"}
+    variants = {"unchanged": left, "top_bottom": left[::-1], "left_right": left[:, ::-1],
+                "both_axes": left[::-1, ::-1]}
+    scores = {name: round(float(np.sum(arr*right) / denom), 3) for name, arr in variants.items()}
+    first, second = sorted(scores, key=scores.get, reverse=True)[:2]
+    confident = (first != "unchanged" and scores[first] >= .5
+                 and scores[first] - scores[second] >= .12)
+    return {"candidate": first if confident else None, "correlations": scores,
+            "note": "Inspect axis origins, layer and legend ordering. Never mirror rendered text or change data."}
+
+
 def build_visual_diff_artifacts(
     generated_image: str | Path,
     reference_image: str | Path,
@@ -340,6 +360,7 @@ def build_visual_diff_artifacts(
     return {
         "metrics": {
             "canvas_size": [cw, ch],
+            "orientation": orientation_check(gen_img, ref_img),
             "color_centers_pct_xy_from_top_left": {
                 "generated": color_layout(gen_arr), "reference": color_layout(ref_arr),
             },
@@ -461,6 +482,8 @@ def critique_figure_pair(
     user_prompt = (
         f"Visual QA Round: {round_index}\n"
         f"Figure Context: {figure_context or 'Scientific figure reproduction'}\n"
+        "Inspect any orientation candidate against axis origins and labels. Check placement in code. "
+        "Do not mirror text, rasterize a fix or reverse the data to match a diagnostic. "
         "Use color centers to inspect reversed order, orientation or palette mapping. "
         "Centers can also shift with different data. Do not force coordinates or alter data to match them.\n"
         f"{label_hint}\n"

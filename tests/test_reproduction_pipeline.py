@@ -1154,6 +1154,50 @@ class ReproductionTests(unittest.TestCase):
             self.assertTrue(lock.exists())
             self.assertEqual(os.environ["R_LIBS"], "existing")
 
+    def test_orientation_is_diagnostic_and_tolerates_ambiguity(self):
+        from tools.visual_critic import orientation_check
+        from PIL import ImageDraw
+        ref = Image.new("RGB", (200, 250), "white")
+        self.assertIsNone(orientation_check(ref, ref)["candidate"])
+        draw = ImageDraw.Draw(ref)
+        draw.rectangle((30, 10, 74, 62), fill="black")
+        draw.rectangle((150, 185, 175, 192), fill="blue")
+        self.assertIsNone(orientation_check(ref, ref)["candidate"])
+        for orientation, flag in (("top_bottom", Image.Transpose.FLIP_TOP_BOTTOM),
+                                  ("left_right", Image.Transpose.FLIP_LEFT_RIGHT),
+                                  ("both_axes", Image.Transpose.ROTATE_180)):
+            self.assertEqual(orientation_check(ref.transpose(flag), ref)["candidate"], orientation)
+        symmetric = Image.new("RGB", (200, 250), "white")
+        ImageDraw.Draw(symmetric).rectangle((10, 10, 189, 45), fill="black")
+        self.assertIsNone(orientation_check(symmetric.transpose(Image.Transpose.FLIP_TOP_BOTTOM),
+                                            symmetric)["candidate"])
+
+    @patch("agent.react_tool_agent.critique_figure_pair")
+    def test_vision_outage_preserves_local_diagnostic_without_approval(self, critique):
+        import requests
+        from providers.llm_provider import APIError
+        from PIL import ImageDraw
+        registry = build_default_registry(self.root, provider=Mock())
+        registry.active_work = self.work
+        response = requests.Response()
+        response.status_code = 429
+        err = APIError("private response text")
+        err.__cause__ = requests.HTTPError(response=response)
+        critique.side_effect = err
+        src = Image.new("RGB", (200, 240), "white")
+        ImageDraw.Draw(src).rectangle((15, 20, 60, 80), fill="blue")
+        src.save(self.work / "ref.png")
+        src.transpose(Image.Transpose.FLIP_TOP_BOTTOM).save(self.work / "gen.png")
+        result = registry.execute("visual_critique_figures", {
+            "generated_image":str(self.work / "gen.png"), "reference_image":str(self.work / "ref.png"),
+            "output_dir":str(self.work / "visual_audit")})
+        self.assertNotIn("private", result)
+        info = json.loads(result)
+        self.assertEqual(info["issue"], "HTTP 429")
+        self.assertEqual(info["orientation"]["candidate"], "top_bottom")
+        self.assertFalse(info["ok"])
+        self.assertNotIn("verdict", info)
+
     def test_visual_binding(self):
         review = self.work / "visual_audit/round_1/critique_round_1.json"
         review.parent.mkdir(parents=True)
