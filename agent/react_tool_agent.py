@@ -139,6 +139,7 @@ class ToolRegistry:
 
     def __init__(self):
         self.reference_package = ""
+        self.scaffold_citations: dict[Path, tuple[str, str]] = {}
         self.active_work: Path | None = None
         self.r_library: Path | None = None
         self._paper_evidence: dict[tuple, dict] = {}
@@ -215,7 +216,7 @@ def _safe_slug(name: str) -> str:
     return slug or "unnamed_job"
 
 
-def _derive_canonical_package_name(pkg: Path, fallback: str) -> str:
+def _derive_canonical_package_name(pkg: Path, fallback: str, citation=None) -> str:
     """Build <plot-family>_<year>_<journal>_Fig<panel>_<language> from backend_contract.json."""
     contract_path = pkg / "backend_contract.json"
     if not contract_path.is_file():
@@ -228,11 +229,17 @@ def _derive_canonical_package_name(pkg: Path, fallback: str) -> str:
         paper_str = str(ident.get("paper") or "")
         panel_raw = str(ident.get("figure_panel") or "")
 
-        year_m = re.search(r"\b(19|20)\d{2}\b", paper_str)
+        # The manifest writer may replace a citation with an article title.
+        # Recover only missing bibliographic fields for exactly this package DOI.
+        original = ""
+        doi = str(ident.get("doi") or "").strip().lower()
+        if citation and doi and doi == citation[0].strip().lower():
+            original = citation[1]
+        year_m = re.search(r"\b(19|20)\d{2}\b",
+                           f"{ident.get('year', '')} {paper_str} {original}")
         year = year_m.group(0) if year_m else ""
 
-        journal = ""
-        for j_pat, j_name in (
+        journals = (
             (r"Nature\s+Communications", "NatCommun"),
             (r"Nature\s+Immunology", "NatImmunol"),
             (r"Nature\s+Microbiology", "NatureMicrobiology"),
@@ -246,9 +253,20 @@ def _derive_canonical_package_name(pkg: Path, fallback: str) -> str:
             (r"Cell", "Cell"),
             (r"Science", "Science"),
             (r"Nature", "Nature"),
-        ):
-            if re.search(rf"\b{j_pat}\b", paper_str, re.I):
-                journal = j_name
+        )
+        journal = ""
+        for source in (str(ident.get("journal") or ""), paper_str, original):
+            # Prefer the journal next to the year over words such as "cell" in a title.
+            matched = [(abs(m.end() - y.start()), name) for pattern, name in journals
+                       for m in re.finditer(rf"\b{pattern}\b", source, re.I)
+                       for y in re.finditer(r"\b(?:19|20)\d{2}\b", source)
+                       if abs(m.end() - y.start()) <= 12]
+            if matched:
+                journal = min(matched, key=lambda x: x[0])[1]
+            else:
+                journal = next((name for pattern, name in journals
+                                if re.fullmatch(pattern, source.strip(), re.I)), "")
+            if journal:
                 break
 
         panel_clean = re.sub(r"(?i)^\s*(?:extended\s+data\s+)?fig(?:ure)?\.?\s*", "", panel_raw).strip()
@@ -1104,6 +1122,8 @@ def build_default_registry(
         if reference_package.strip():
             args.extend(["--reference-package", reference_package.strip()])
         res = bridge.run_new_case(args)
+        if res.get("returncode") == 0:
+            registry.scaffold_citations[dest] = (doi, paper)
         return {
             "package_dir": str(dest),
             "delivery_profile": delivery_profile,
@@ -1315,7 +1335,8 @@ def build_default_registry(
                 return {"ok": False, "error": issue}
         release_dir = (case_dir / "release").resolve()
         release_dir.mkdir(parents=True, exist_ok=True)
-        stem = _safe_slug(zip_name) if zip_name.strip() else _derive_canonical_package_name(pkg, f"{case_dir.name}_package")
+        stem = _safe_slug(zip_name) if zip_name.strip() else _derive_canonical_package_name(
+            pkg, f"{case_dir.name}_package", registry.scaffold_citations.get(pkg))
         if stem.endswith(".zip"):
             stem = stem[:-4]
         zip_path = release_dir / f"{stem}.zip"
@@ -2857,6 +2878,7 @@ class ReActToolAgent:
                 self.registry.active_work = None
                 self.registry.r_library = None
                 self.registry.reference_package = ""
+                self.registry.scaffold_citations.clear()
             if library:
                 library.cleanup()
             self._active_figure = ""

@@ -1374,6 +1374,24 @@ class ReproductionTests(unittest.TestCase):
         contract.write_text("{}")
         self.assertIn("changed", agent._try_release(self.case)[1])
 
+    def test_release_name_uses_citation_only_for_the_same_doi(self):
+        from agent.react_tool_agent import _derive_canonical_package_name
+        self.package.mkdir(parents=True, exist_ok=True)
+        identity = {"doi": "10.123/example", "paper": "A cell atlas of muscle",
+                    "figure_panel": "Extended Data Fig. 6d", "plot_family": "density", "language": "R"}
+        contract = self.package / "backend_contract.json"
+        contract.write_text(json.dumps({"package_identity": identity}))
+        citation = ("10.123/EXAMPLE", "A cell atlas, Nature Genetics (2025)")
+        def name():
+            return _derive_canonical_package_name(self.package, "fallback", citation)
+        self.assertEqual(name(), "density_2025_NatGenet_EDFig6d_R")
+        identity["doi"] = "10.123/other"
+        contract.write_text(json.dumps({"package_identity": identity}))
+        self.assertEqual(name(), "fallback")
+        identity.update(journal="Nature Microbiology", year=2024)
+        contract.write_text(json.dumps({"package_identity": identity}))
+        self.assertEqual(name(), "density_2024_NatureMicrobiology_EDFig6d_R")
+
     def test_release_failure_routes_specific_feedback_to_repair(self):
         registry = Mock()
         registry.execute.return_value = '{"ok":false,"error":"browser overflow"}'
