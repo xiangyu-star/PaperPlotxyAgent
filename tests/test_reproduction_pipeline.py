@@ -240,6 +240,26 @@ class ReproductionTests(unittest.TestCase):
         self.assertIn("stage2_reconstruction", result["stages"])
         self.assertNotIn("stage3_manuals", result["stages"])
 
+    def test_resume_surfaces_new_gate_failure_before_manuals(self):
+        agent = ReActToolAgent(project_root=self.root, provider=Mock())
+        (self.work / "inputs.tsv").write_text("x")
+        (self.package / "example_output").mkdir(parents=True)
+        for rel in ["main.py", "plot.py", "example_output/preview.png", "example_output/preview.pdf"]:
+            (self.package / rel).write_text("fixture")
+        (self.package / "backend_contract.json").write_text('{"parameters": []}')
+        (self.work / "stage_handoff.json").write_text(json.dumps({
+            "paper_query": "paper", "figure_id": "Fig 5", "delivery_profile": "compact",
+            "stages": {
+                "stage1_discovery": {"status": "completed", "answer_excerpt": "STATUS: SOURCE_READY"},
+                "stage2_reconstruction": {"status": "completed", "answer_excerpt": "done"},
+            }
+        }))
+        agent.chat_turn = Mock(return_value={"status": "completed", "steps_used": 1, "final_answer": "STATUS: BLOCKED"})
+        result = agent.run_staged_reproduction("paper", "Fig 5", "test", verbose=False, resume=True)
+        self.assertEqual(result["stages"]["stage2_reconstruction"]["status"], "BLOCKED")
+        self.assertIn("Complete the backend contract", agent.chat_turn.call_args.args[0])
+        self.assertNotIn("stage3_manuals", result["stages"])
+
     def test_contract_rejects_scaffold_duplicates_and_missing_runtime_fields(self):
         from agent.react_tool_agent import parameter_issue
         self.package.mkdir()

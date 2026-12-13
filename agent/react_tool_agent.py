@@ -1906,15 +1906,25 @@ class ReActToolAgent:
         try:
             for stage_name, step_budget, prompt in stage_specs:
                 earlier = previous.get(stage_name, {})
+                pending_issue = ""
                 if earlier and stage_name != "stage4_audit_release":
                     answer = earlier.get("answer_excerpt", "")
-                    if earlier.get("status") in {"completed", "INCOMPLETE"} and not stage_issue(
-                            stage_name, case, {"final_answer": answer}):
+                    pending_issue = stage_issue(stage_name, case, {"final_answer": answer})
+                    if earlier.get("status") in {"completed", "INCOMPLETE"} and not pending_issue:
                         stages_summary[stage_name] = {**earlier, "status": "completed", "issue": "", "revalidated": True}
                         prior_handoff += f"\n[{stage_name}]\n{answer}"
                         if verbose:
                             print(f"[PIPELINE] {stage_name}, revalidated", flush=True)
                         continue
+                if resume and (case / "package").is_dir():
+                    # A failed stage may have valid downstream artifacts. Recheck
+                    # them, and give the model a specific repair goal, not a blank project.
+                    prompt = (f"沿用已有任务目录，不重复初始化。先核实并修复缺项：{pending_issue or earlier.get('issue') or '上次中断的步骤'}。\n"
+                              "已通过视觉复核的图若无需改变，应保留原件。修复参数清单或手册时不改动数据和画面。\n" + prompt)
+                    if stage_name == "stage2_reconstruction":
+                        prompt = prompt.replace("调用 scaffold_backend_case", "已有骨架直接沿用，目录不存在时才调用 scaffold_backend_case")
+                elif resume and stage_name == "stage1_discovery":
+                    prompt = "先核实已有来源文件与未完成的下载，避免重复下载，随后补齐证据。\n" + prompt
                 previous = {}
                 self.reset()
                 history = []
@@ -1922,7 +1932,7 @@ class ReActToolAgent:
                 goal = f"Paper: {paper_query} / {figure_id}. Case: jobs/{slug}/"
                 task = f"{goal}\n{prior_handoff}\n{prompt}"
                 for attempt in range(2):
-                    self.max_steps = step_budget if not attempt else 10
+                    self.max_steps = step_budget if not attempt else (16 if stage_name == "stage2_reconstruction" else 10)
                     if verbose:
                         print(f"[PIPELINE] {stage_name}, attempt {attempt + 1}", flush=True)
                     try:
