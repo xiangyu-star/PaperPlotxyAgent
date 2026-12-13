@@ -262,6 +262,14 @@ def build_default_registry(
     bridge = BackendSkillBridge(root)
     _vision_provider_holder: list[OpenAIProvider | None] = [provider]
 
+    def _active_case() -> Path:
+        if registry.active_work is None:
+            return jobs_root
+        case = registry.active_work.resolve().parent
+        if case.parent != jobs_root:
+            raise ValueError("Invalid current case.")
+        return case
+
     def _resolve_path(raw: str, *, job: bool = False) -> Path:
         """Resolve case-relative paths consistently, independent of the caller's cwd."""
         path = Path(raw.strip().replace("\\", "/"))
@@ -737,9 +745,9 @@ def build_default_registry(
         """Safely create or overwrite a text file strictly inside jobs/."""
         target = _resolve_path(rel_path, job=True)
         try:
-            target.relative_to(jobs_root)
+            target.relative_to(_active_case())
         except ValueError:
-            return {"ok": False, "error": f"Access denied: write_job_file may only write inside {jobs_root}"}
+            return {"ok": False, "error": f"Access denied: write_job_file may only write inside {_active_case()}"}
         target.parent.mkdir(parents=True, exist_ok=True)
         if not isinstance(append, bool) or not isinstance(content, str):
             return {"ok": False, "error": "Expected text content and a Boolean append flag."}
@@ -760,7 +768,7 @@ def build_default_registry(
             return {"ok": False, "error": f"Invalid URL: {url}"}
         target = _resolve_path(rel_path, job=True)
         try:
-            target.relative_to(registry.active_work.resolve().parent if registry.active_work else jobs_root)
+            target.relative_to(_active_case())
         except ValueError:
             return {"ok": False, "error": "Access denied: download_to_job must stay inside the current case."}
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -847,7 +855,7 @@ def build_default_registry(
                           start_row: int = 1, start_column: int = 1) -> dict:
         from tools.workbook_preview import workbook_preview
         path = _resolve_path(file_path, job=True)
-        path.relative_to(jobs_root)
+        path.relative_to(_active_case())
         if registry.active_work is not None:
             path.relative_to(registry.active_work.resolve())
         return workbook_preview(path, member, sheet, start_row, start_column)
@@ -862,17 +870,17 @@ def build_default_registry(
         """Execute a Python or R script strictly inside jobs/ with timeout guardrails."""
         sp = _resolve_path(script_path, job=True)
         try:
-            sp.relative_to(jobs_root)
+            sp.relative_to(_active_case())
         except ValueError:
-            return {"ok": False, "error": f"Access denied: script must reside inside {jobs_root}"}
+            return {"ok": False, "error": f"Access denied: script must reside inside {_active_case()}"}
         if not sp.is_file():
             return {"ok": False, "error": f"Script not found: {sp}"}
 
         wd = _resolve_path(workdir, job=True) if workdir.strip() else sp.parent
         try:
-            wd.relative_to(jobs_root)
+            wd.relative_to(_active_case())
         except ValueError:
-            return {"ok": False, "error": f"Access denied: workdir must reside inside {jobs_root}"}
+            return {"ok": False, "error": f"Access denied: workdir must reside inside {_active_case()}"}
 
         lang = language.strip().lower()
         env = analysis_environment(r=lang == "r")
@@ -908,6 +916,13 @@ def build_default_registry(
                 classes = re.findall(r"(?m)^([A-Za-z_][.\w]*(?:Error|Exception|Interrupt))(?::|$)", proc.stderr)
                 lines = re.findall(r'File "[^"]+", line (\d+)', proc.stderr)
                 diagnostics["failure_kind"] = classes[-1] if classes else "script_exit"
+                missing = re.search(
+                    r"(?:there is no package called|No module named|namespace not available:)\s*"
+                    r"['\"‘’“”]?([A-Za-z][a-zA-Z0-9_.-]*)", proc.stderr)
+                if missing:
+                    diagnostics.update(failure_kind="missing_dependency", missing_dependency=missing[1])
+                elif lang == "r" and re.search(r"(?:cannot open file|No such file or directory)", proc.stderr):
+                    diagnostics["failure_kind"] = "missing_input"
                 if lines:
                     diagnostics["last_frame_line"] = int(lines[-1])
 
@@ -941,6 +956,7 @@ def build_default_registry(
         reference_package: str = "",
     ) -> dict:
         dest = (jobs_root / _safe_slug(case_name) / "package").resolve()
+        dest.relative_to(_active_case())
         args = [
             str(dest),
             "--paper", paper,
@@ -980,6 +996,7 @@ def build_default_registry(
 
     def _audit_backend_package(package_dir: str) -> dict:
         pkg = _resolve_path(package_dir, job=True)
+        pkg.relative_to(_active_case())
         res = _audit_delivery(pkg)
         return {
             "package_dir": str(pkg.resolve()),
@@ -993,9 +1010,9 @@ def build_default_registry(
         """Safely delete a single file strictly inside jobs/ (never directories or framework files)."""
         target = _resolve_path(rel_path, job=True)
         try:
-            target.relative_to(jobs_root)
+            target.relative_to(_active_case())
         except ValueError:
-            return {"ok": False, "error": f"Access denied: deletes are restricted strictly to {jobs_root}"}
+            return {"ok": False, "error": f"Access denied: deletes are restricted strictly to {_active_case()}"}
         if not target.exists():
             return {"ok": True, "deleted": False, "path": str(target), "note": "File already absent."}
         if not target.is_file():
@@ -1015,9 +1032,9 @@ def build_default_registry(
 
         pkg = _resolve_path(package_dir, job=True)
         try:
-            pkg.relative_to(jobs_root)
+            pkg.relative_to(_active_case())
         except ValueError:
-            return {"ok": False, "error": f"Access denied: package_dir must reside inside {jobs_root}"}
+            return {"ok": False, "error": f"Access denied: package_dir must reside inside {_active_case()}"}
         if not pkg.is_dir():
             return {"ok": False, "error": f"Package directory not found: {pkg}"}
 
@@ -1135,9 +1152,9 @@ def build_default_registry(
 
         pkg = _resolve_path(package_dir, job=True)
         try:
-            pkg.relative_to(jobs_root)
+            pkg.relative_to(_active_case())
         except ValueError:
-            return {"ok": False, "error": f"Access denied: package_dir must reside inside {jobs_root}"}
+            return {"ok": False, "error": f"Access denied: package_dir must reside inside {_active_case()}"}
         if not pkg.is_dir():
             return {"ok": False, "error": f"Package directory not found: {pkg}"}
 
@@ -1200,7 +1217,7 @@ def build_default_registry(
 
     def _visual_compare_figures(generated_image: str, reference_image: str, output_dir: str) -> dict:
         out_p = _resolve_path(output_dir, job=True)
-        out_p.relative_to(jobs_root)
+        out_p.relative_to(_active_case())
         inputs = [_resolve_path(raw) for raw in (generated_image, reference_image)]
         for path in inputs:
             path.relative_to(root)
@@ -1228,7 +1245,7 @@ def build_default_registry(
         gen_p = _resolve_in_workspace(generated_image)
         ref_p = _resolve_in_workspace(reference_image)
         out_p = _resolve_path(output_dir, job=True)
-        out_p.relative_to(jobs_root)
+        out_p.relative_to(_active_case())
 
         return critique_figure_pair(
             provider=_get_vision_provider(),

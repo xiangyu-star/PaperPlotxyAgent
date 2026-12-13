@@ -37,6 +37,10 @@ def incidents(log):
                 counts["HTTP " + code[1]] += 1
             elif re.search(r"captcha|blocked_or_paywalled", line, re.I):
                 counts["页面限制"] += 1
+            elif '"missing_dependency"' in line:
+                counts["缺少依赖"] += 1
+            elif '"missing_input"' in line:
+                counts["缺少输入"] += 1
             elif "SSLError" in line:
                 counts["TLS"] += 1
             elif re.search("timeout|timed out", line, re.I):

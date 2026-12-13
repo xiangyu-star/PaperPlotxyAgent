@@ -466,6 +466,38 @@ class ReproductionTests(unittest.TestCase):
             self.assertFalse(json.loads(registry.execute("download_to_job", {
                 "url": "https://example.org/data", "rel_path": "jobs/wrong/data"}))["ok"])
 
+    def test_stage_file_and_execution_targets_are_case_local(self):
+        registry = build_default_registry(self.root)
+        registry.active_work = self.work
+        other = self.root / "jobs/other"
+        other.mkdir()
+        probe = other / "probe.py"
+        probe.write_text("print(1)")
+        here = self.work / "probe.py"
+        here.write_text("print(1)")
+        for tool, args in [
+                ("write_job_file", {"rel_path": str(probe), "content": "changed"}),
+                ("run_job_script", {"script_path": str(probe)}),
+                ("run_job_script", {"script_path": str(here), "workdir": str(other)})]:
+            self.assertFalse(json.loads(registry.execute(tool, args))["ok"])
+        self.assertEqual(probe.read_text(), "print(1)")
+
+    def test_script_errors_identify_missing_runtime_dependencies(self):
+        registry = build_default_registry(self.root)
+        script = self.work / "probe.R"
+        script.touch()
+        with patch("agent.react_tool_agent._find_rscript", return_value="Rscript"), \
+             patch("agent.react_tool_agent._find_pandoc_dir", return_value=None), \
+             patch("agent.react_tool_agent.subprocess.run") as run:
+            for lang, message, dep in [
+                    ("r", "Error in library(pkg) : there is no package called ‘test.pkg’", "test.pkg"),
+                    ("python", "ModuleNotFoundError: No module named 'test_pkg'", "test_pkg"),
+                    ("r", "cannot open file 'input.csv': No such file or directory", None)]:
+                run.return_value = Mock(returncode=1, stderr=message, stdout="")
+                result = json.loads(registry.execute("run_job_script", {"script_path": str(script), "language": lang}))
+                self.assertEqual(result["failure_kind"], "missing_dependency" if dep else "missing_input")
+                self.assertEqual(result.get("missing_dependency"), dep)
+
     def test_fulltext_is_preserved_in_current_case_only(self):
         xml = "<article><fig><label>Fig. 8</label></fig></article>"
         registry = build_default_registry(self.root)
