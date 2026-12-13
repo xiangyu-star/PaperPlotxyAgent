@@ -157,8 +157,8 @@ class PlannerViewTests(unittest.TestCase):
         success.json.return_value["output"] = [{"type": "message", "content": [
             {"type": "output_text", "text": "inspected"}]}]
         post.side_effect = [busy() for _ in range(4)] + [success, success]
-        with patch.dict(os.environ, OPENAI_VISION_FALLBACK_API_KEY="backup",
-                        OPENAI_VISION_FALLBACK_MODEL="gpt-5-mini"):
+        with patch("os.environ", dict(os.environ, OPENAI_VISION_FALLBACK_API_KEY="backup",
+                                     OPENAI_VISION_FALLBACK_MODEL="gpt-5-mini")):
             self.assertNotIn("OPENAI_VISION_FALLBACK_API_KEY", analysis_environment())
             args = ([("test", self.ref)], "read")
             self.assertEqual(primary.analyze_images_prompt(*args), "inspected")
@@ -180,8 +180,8 @@ class PlannerViewTests(unittest.TestCase):
         import os
         provider = self.agent.provider
         post.return_value = reply(429, "insufficient_quota")
-        with patch.dict(os.environ, OPENAI_VISION_FALLBACK_API_KEY="backup",
-                        OPENAI_VISION_FALLBACK_MODEL="gpt-5-mini"):
+        with patch("os.environ", dict(os.environ, OPENAI_VISION_FALLBACK_API_KEY="backup",
+                                     OPENAI_VISION_FALLBACK_MODEL="gpt-5-mini")):
             with self.assertRaises(QuotaExhausted):
                 provider.analyze_images_prompt([("test", self.ref)], "read")
         self.assertEqual(post.call_count, 1)
