@@ -2982,6 +2982,12 @@ class ReActToolAgent:
                                          "用 compare_label_layouts 一次比较各候选 PDF，按实际字宽和字号计算间距，"
                                          "同时检查碰撞和裁切，不删标签、不缩小主体。将有效调整写回绘图代码和默认配置，"
                                          "重绘后查看 pdf_preflight，再进行完整视觉复核。")
+                        if pivot == "layer_pivot":
+                            guidance += ("同一参考图下，连续三张不同画面仍有图层或配色问题。先确定是否是同一区域，"
+                                         "在该区域沿来源、输入表、图层映射和输出逐项核对，定位细节在哪一步消失。"
+                                         "检查分组键、变换、裁切和叠绘顺序。若来源是出版图层，复查阈值、色差与分辨率，"
+                                         "尤其检查是否把整段平均成同一颜色。必要时从同一来源重新量取，更新校准记录。"
+                                         "原始观测值保持不变。修正首次丢失信息的环节后再重绘。")
                     if fn_name == "build_release_zip" and isinstance(outcome, dict):
                         receipt = outcome
                 new_lines = budget.observe_read(observation) if budget and fn_name == "read_local_file" else None

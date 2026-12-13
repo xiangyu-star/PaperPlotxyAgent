@@ -69,6 +69,32 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual(events, ["first_revision", "revision_without_render"])
         self.assertTrue(any("默认预览仍未更新" in str(m.get("content")) for m in agent.messages))
 
+    def test_layer_recheck_uses_distinct_images_of_the_same_reference(self):
+        from agent.step_budget import PREVIEW_PNG, REFERENCE_PNG
+
+        budget = StepBudget()
+        budget.start_stage("stage2_reconstruction")
+
+        def observe(png, ref, pdf="one", blocked=True):
+            return budget.observe_layout({
+                "ok": True, "reviewed_files": {PREVIEW_PNG: png, REFERENCE_PNG: ref},
+                "reviewed_pdf_content": pdf, "text_collision_audit": {"available": True},
+                "blocking_defects": [{"category": "color_palette_and_opacity"}] if blocked else [],
+            })
+
+        self.assertFalse(observe("first", "a"))
+        self.assertFalse(observe("second", "a"))
+        self.assertFalse(observe("third", "b"))
+        self.assertFalse(observe("fourth", "b"))
+        self.assertFalse(observe("fourth", "b", pdf="two"))
+        self.assertEqual(observe("fifth", "b"), "layer_pivot")
+        self.assertFalse(observe("fifth", "b", pdf="three"))
+        self.assertFalse(observe("sixth", "b"))
+        self.assertFalse(observe("seventh", "b", blocked=False))
+        self.assertFalse(observe("eighth", "b"))
+        self.assertEqual([e["event"] for e in budget.events], ["layer_pivot"])
+        self.assertEqual(budget.used, 0)
+
     @staticmethod
     def write_pdf(path, *, label_x=30, title="Initial"):
         import pymupdf

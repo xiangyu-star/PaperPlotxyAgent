@@ -34,6 +34,7 @@ class StepBudget:
     _idle: int = 0
     _labels: list[tuple[int, int]] = field(default_factory=list)
     _type_scores: list[float] = field(default_factory=list)
+    _layer_revisions: set[str] = field(default_factory=set)
     _reviewed_candidate: tuple[str, str, str] | None = None
     _reviewed_candidates: set[tuple[str, str, str]] = field(default_factory=set)
     _last_review: tuple[str, float, int] | None = None
@@ -54,6 +55,7 @@ class StepBudget:
         self._idle = 0
         self._labels.clear()
         self._type_scores.clear()
+        self._layer_revisions.clear()
         self._reviewed_candidate = None
         self._reviewed_candidates.clear()
         self._last_review = None
@@ -161,6 +163,10 @@ class StepBudget:
         candidate = self.fresh_review(review)
         if self.stage != "stage2_reconstruction" or candidate is None:
             return ""
+        if not self._reviewed_candidate or self._reviewed_candidate[2] != candidate[2]:
+            self._labels.clear()
+            self._type_scores.clear()
+            self._layer_revisions.clear()
         self._reviewed_candidate = candidate
         self._reviewed_candidates.add(candidate)
         # A corrected track, scale or legend can still need one more pass after
@@ -178,6 +184,16 @@ class StepBudget:
                     overall >= old_score and len(defects) < old_count
                     or overall >= old_score + 4 and len(defects) <= old_count
                 )
+        # A style-only edit cannot restore structure lost during extraction.
+        # Ask for source-to-plot diagnostics once, without adding calls or steps.
+        layer_issue = any(isinstance(item, dict) and item.get("category") in {
+            "color_palette_and_opacity", "tracks_and_layers_hierarchy"
+        } for item in defects)
+        new_render = candidate[0] not in self._layer_revisions
+        if candidate[2] and layer_issue:
+            self._layer_revisions.add(candidate[0])
+        else:
+            self._layer_revisions.clear()
         audit = review.get("text_collision_audit") or {}
         if not audit.get("available"):
             self._labels.clear()
@@ -186,6 +202,9 @@ class StepBudget:
         current = (audit.get("collision_count", 0), audit.get("clipped_count", 0))
         previous = self._labels[-1] if self._labels else None
         self._labels.append(current)
+        if new_render and not sum(current) and len(self._layer_revisions) == 3:
+            self.events.append({"stage": self.stage, "step": self.used, "event": "layer_pivot"})
+            return "layer_pivot"
         score = (review.get("dimension_scores") or {}).get("labels_and_typography")
         repeated_type = any(isinstance(item, dict) and item.get("category") == "labels_and_typography"
                             for item in (review.get("blocking_defects") or []))
