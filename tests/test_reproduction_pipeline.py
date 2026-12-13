@@ -208,6 +208,21 @@ class ReproductionTests(unittest.TestCase):
         self.assertIn("stage2_reconstruction", result["stages"])
         self.assertNotIn("stage3_manuals", result["stages"])
 
+    def test_contract_rejects_scaffold_duplicates_and_missing_runtime_fields(self):
+        from agent.react_tool_agent import parameter_issue
+        self.package.mkdir()
+        path = self.package / "backend_contract.json"
+        params = [{"name": f"key_{n}", "group": f"group_{n % 5}"} for n in range(80)]
+        for bad in (params[:7], params + params[:1], params + params):
+            path.write_text(json.dumps({"parameters": bad}))
+            self.assertTrue(parameter_issue(self.package))
+        path.write_text(json.dumps({"parameters": params}))
+        self.assertFalse(parameter_issue(self.package))
+        snapshot = self.package / "example_output/preview.resolved_parameters.json"
+        snapshot.parent.mkdir()
+        snapshot.write_text(json.dumps({p["name"]: 0 for p in params[:-1]}))
+        self.assertIn("key_79", parameter_issue(self.package))
+
     def test_visual_binding(self):
         review = self.work / "visual_audit/round_1/critique_round_1.json"
         review.parent.mkdir(parents=True)

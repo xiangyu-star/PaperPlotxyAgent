@@ -979,7 +979,7 @@ def build_default_registry(
 
         case_dir = pkg.parent
         if (case_dir / "_work" / "stage_handoff.json").exists():
-            issue = visual_issue(pkg) or stage_issue("stage3_manuals", case_dir, {})
+            issue = parameter_issue(pkg) or visual_issue(pkg) or stage_issue("stage3_manuals", case_dir, {})
             if issue:
                 return {"ok": False, "error": issue}
         release_dir = (case_dir / "release").resolve()
@@ -1505,6 +1505,35 @@ STATUS_PATTERN = re.compile(r"(?im)^[ \t>*#`-]*STATUS[*` \t]*[:：][*` \t]*(?:SO
 BLOCKED_PATTERN = re.compile(r"(?im)^[ \t>*#`-]*(?:(?:STATUS|(?:阶段)?状态)[*` \t]*[:：][*` \t]*)?BLOCKED\b")
 
 
+def parameter_issue(package: Path) -> str:
+    """Block stale scaffolds before the manual writer consumes the contract."""
+    try:
+        contract = json.loads((package / "backend_contract.json").read_bytes())
+    except (ValueError, OSError):
+        return "Missing or invalid backend_contract.json."
+    params = contract.get("parameters") if isinstance(contract, dict) else None
+    if not isinstance(params, list) or not 80 <= len(params) <= 100:
+        return "Complete the backend contract with 80–100 wired parameters before writing the manuals."
+    names = {p["name"].strip() for p in params if isinstance(p, dict) and isinstance(p.get("name"), str)}
+    groups = {str(p.get("group") or "").strip() for p in params if isinstance(p, dict)} - {""}
+    if len(names) != len(params) or "" in names or len(groups) < 5:
+        return "Use unique parameter names in at least five meaningful groups."
+    snapshot = package / "example_output" / "preview.resolved_parameters.json"
+    if snapshot.is_file():
+        try:
+            values = json.loads(snapshot.read_bytes())
+        except (ValueError, OSError):
+            return "Regenerate the unreadable resolved parameter snapshot."
+        if isinstance(values, dict) and isinstance(values.get("parameters"), dict):
+            values = values["parameters"]
+        if not isinstance(values, dict):
+            return "Expected a name-to-value mapping in preview.resolved_parameters.json."
+        missing = sorted(names - values.keys())
+        if missing:
+            return "Contract parameters absent from the resolved configuration: " + ", ".join(missing)
+    return ""
+
+
 def stage_issue(stage: str, case: Path, result: dict) -> str:
     """Require observable outputs from the requested case, including a fresh release receipt."""
     package = case / "package"
@@ -1521,7 +1550,7 @@ def stage_issue(stage: str, case: Path, result: dict) -> str:
         if not any((package / ("main" + ext)).is_file()
                    and (package / ("plot" + ext)).is_file() for ext in (".py", ".R")):
             return "Create a matching main and plot pair."
-        return visual_issue(package)
+        return parameter_issue(package) or visual_issue(package)
     elif stage == "stage3_manuals":
         for locale in ("cn", "en"):
             pages = list(package.glob(f"*_{locale}.html"))
@@ -1801,7 +1830,7 @@ class ReActToolAgent:
                     f"1) 调用 scaffold_backend_case 在 jobs/{slug}/package 创建 `{delivery_profile}` 规范骨架"
                     + (f"（reference_package='{reference_package}'）" if reference_package else "")
                     + "；统一内部文件名：`figure_ref/original_figure.png`、`example_output/preview.<role>.<ext>`；\n"
-                    "2) **忠实沿用作者官方脚本的核心绘图原语、轨道层次、扇区/面板顺序与统计逻辑**，在此基础上设计并真实接入 **80–100 个有意义的 PlotXY 参数**（分 >=5 组），默认不画论文子图角标（`panel_tag=''`），轴线与边框保持纤细统一（0.5–0.8 pt）；\n"
+                    "2) **忠实沿用作者官方脚本的核心绘图原语、轨道层次、扇区/面板顺序与统计逻辑**，在此基础上设计并真实接入 **80–100 个有意义的 PlotXY 参数**，将实际参数逐项写到 backend_contract.json 的 parameters 数组（name、group、default、type），移除模板占位参数（分 >=5 组），默认不画论文子图角标（`panel_tag=''`），轴线与边框保持纤细统一（0.5–0.8 pt）；\n"
                     "3) 确保 plot 的 --config 支持外部空 JSON 对象 {} 使用默认值，两个入口均能在空 example_output 中独立复现。将测试覆盖值写入工作目录 _work/overrides.json，跑通默认入口与 `--config ../_work/overrides.json` 回放，并在 `_work/` 做代表性参数改动实测，最后恢复默认出图并核对关键数据表；\n"
                     "4) **强制执行多模态视觉自检闭环**：调用 `visual_critique_figures(generated_image='jobs/" + slug + "/package/example_output/preview.png', reference_image='jobs/" + slug + "/package/figure_ref/original_figure.png', output_dir='jobs/" + slug + "/_work/visual_audit', round_index=1, ...)`；"
                     "仔细阅读自动裁切的 `H1`–`H4` 差异热点与 `blocking_defects`，逐条修改 `plot.R`/`plot.py` 重画，再次调用 `visual_critique_figures(..., round_index=2)`（若仍为 `NEEDS_REFINEMENT` 继续 `round_index=3`），直至 `verdict=='PASS'` 或所有可修视觉缺陷全部清零！切勿编造数据迎合视觉。"
