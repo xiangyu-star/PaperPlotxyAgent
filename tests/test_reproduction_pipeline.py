@@ -613,6 +613,28 @@ class ReproductionTests(unittest.TestCase):
         self.assertEqual(messages[0]["content"], full)
         self.assertEqual(result[0]["tool_call_id"], "old")
 
+    def test_normalized_tool_copy_does_not_displace_current_review(self):
+        from agent.react_tool_agent import bounded_context
+        arguments = json.dumps({"content": "x" * 6000})
+        raw = [{"type": "function_call", "name": "write_job_file", "call_id": "a", "arguments": arguments}]
+        call = {"id": "a", "function": {"name": "write_job_file", "arguments": arguments}}
+        review = json.dumps({"ok": True, "verdict": "NEEDS_REFINEMENT", "blocking_defects": [],
+                             "metrics": {"equal_width_typography": {"unique_matches": 34, "median_ratio": .9155,
+                                         "ratio_range": [.86, 1.03], "examples": ["detailed" * 420]}}})
+        history = [{"role": "assistant", "tool_calls": [call], "_responses_output": raw},
+                   {"role": "tool", "tool_call_id": "a", "content": "done"},
+                   {"role": "assistant", "tool_calls": [{"id": "b"}]},
+                   {"role": "tool", "name": "visual_critique_figures", "content": review, "tool_call_id": "b"},
+                   {"role": "user", "content": "fix the new findings"}]
+        self.assertEqual(bounded_context(history, 12000), history)
+        compact = bounded_context(history, 7600)
+        self.assertEqual(compact[3]["tool_call_id"], "b")
+        self.assertIn("median 0.9155", compact[3]["content"])
+        self.assertIn("34 matches", compact[3]["content"])
+        self.assertNotIn("detailed", compact[3]["content"])
+        self.assertEqual(history[3]["content"], review)
+        self.assertEqual(compact[0]["_responses_output"], raw)
+
     def test_compaction_headroom_preserves_prefix_and_full_history(self):
         agent = ReActToolAgent(provider=Mock(), registry=Mock(), system_prompt="task")
         for i in range(5):

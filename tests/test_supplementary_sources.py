@@ -461,6 +461,106 @@ class SupplementarySourcesTests(unittest.TestCase):
         self.assertEqual(result["doi"], "10.55555/target")
         self.assertEqual([r["url"] for r in result["article_pdf_links"]], [links[0]["url"]])
         self.assertEqual([r["url"] for r in result["article_fulltext_links"]], [links[1]["url"]])
+        self.assertEqual(result["article_pdf_links"][0]["status"], "listed")
+        self.assertEqual(result["article_fulltext_links"][0]["availability_code"], "F")
+
+    def test_local_index_absence_cannot_override_publisher_or_imply_a_download(self):
+        doi = "10.55555/index-and-publisher"
+        restricted = f"https://www.cell.com/example-journal/pdf/{CELL_PII}.pdf"
+        row = {"doi": doi, "isOpenAccess": "N", "hasPDF": "N", "hasSuppl": "N",
+               "license": "cc by-nc-nd", "fullTextUrlList": {"fullTextUrl": [
+                   {"availabilityCode": "S", "documentStyle": "pdf", "url": restricted},
+                   {"availabilityCode": "S", "documentStyle": "html", "url": PUBLISHER_FILE},
+               ]}}
+        meta = Mock(status_code=200, **{"json.return_value": {"resultList": {"result": [row]}}})
+        with patch("tools.literature_resolver._http_get", return_value=meta) as get:
+            record = resolve_paper_metadata(doi)["best_match"]
+        get.assert_called_once()
+        self.assertIsNone(record["is_open_access"])
+        self.assertEqual(record["europepmc_access"], {
+            "is_open_access": False, "has_pdf": False, "has_supplement": False,
+            "license": "cc by-nc-nd", "availability_codes": ["S"]})
+        self.assertNotIn("article_pdf_links", record)
+        self.assertNotIn("supplementary_files", record)
+        self.assertNotIn("publisher_links", record)
+
+        api = f"https://api.elsevier.com/content/article/PII:{PII}"
+        landing = f"https://www.sciencedirect.com/science/article/pii/{PII}"
+        license_url = "https://creativecommons.org/licenses/by-nc-nd/4.0/"
+        xml = f"""<full-text-retrieval-response><coredata><doi>{doi}</doi>
+            <openaccessArticle>true</openaccessArticle><openaccessUserLicense>{license_url}</openaccessUserLicense>
+            <link rel="scidir" href="{landing}"/></coredata></full-text-retrieval-response>"""
+        with patch("tools.literature_resolver._http_get", return_value=meta) as lookup, \
+                patch("tools.literature_resolver.requests.get", side_effect=[
+                    response(api, xml, "text/xml"), response(landing, "Access denied", status=403)
+                ]) as get:
+            result = extract_paper_sources(doi=doi)
+        lookup.assert_called_once()
+        self.assertEqual([call.args[0] for call in get.call_args_list], [f"https://doi.org/{doi}", landing])
+        self.assertEqual(result["europepmc_access"], record["europepmc_access"])
+        self.assertEqual(result["publisher_access"], {"is_open_access": True, "license": license_url, "source_url": api})
+        self.assertTrue(result["is_open_access"])
+        self.assertEqual(result["access_status"], "metadata_only")
+        self.assertEqual(result["supplementary_index_checks"][0]["access_status"], "access_denied")
+        for field in ("saved_html", "saved_xml", "article_pdf_links", "article_fulltext_links"):
+            self.assertNotIn(field, result)
+
+    def test_local_pdf_is_independent_of_oa_and_missing_fields_stay_unknown(self):
+        for fields, overall, local_oa, has_pdf in [
+                ({"isOpenAccess": "Y", "hasPDF": "N"}, True, True, False),
+                ({"isOpenAccess": "N", "hasPDF": "Y"}, None, False, True),
+                ({}, None, None, None)]:
+            row = {"doi": "10.55555/index", **fields}
+            with self.subTest(fields=fields), patch("tools.literature_resolver._http_get",
+                    return_value=Mock(status_code=200, **{"json.return_value": {"resultList": {"result": [row]}}})):
+                result = resolve_paper_metadata(row["doi"])["best_match"]
+            self.assertIs(result["is_open_access"], overall)
+            self.assertIs(result["europepmc_access"]["is_open_access"], local_oa)
+            self.assertIs(result["europepmc_access"]["has_pdf"], has_pdf)
+            self.assertIsNone(result["europepmc_access"]["license"])
+            self.assertNotIn("article_pdf_links", result)
+
+    def test_crossref_license_terms_and_unknown_status_are_not_fulltext(self):
+        doi = "10.55555/terms"
+        rights = "https://creativecommons.org/licenses/by/4.0/"
+        mining = "https://publisher.test/text-mining"
+        for terms in ([], [{"URL": mining, "content-version": "tdm"},
+                           {"URL": rights, "content-version": "vor",
+                            "start": {"date-time": "2099-01-01T00:00:00Z"}}]):
+            record = {"message": {"DOI": doi, "title": ["Test"], "license": terms}}
+            with self.subTest(terms=terms), patch("tools.literature_resolver._http_get", side_effect=[
+                    Mock(status_code=404), Mock(status_code=200, **{"json.return_value": record})]) as get:
+                found = resolve_paper_metadata(doi)["best_match"]
+            self.assertEqual(get.call_count, 2)
+            self.assertIsNone(found["is_open_access"])
+            self.assertNotIn("article_pdf_links", found)
+            self.assertNotIn("publisher_access", found)
+            if terms:
+                self.assertEqual(found["crossref_licenses"], [
+                    {"url": mining, "content_version": "tdm", "start": None},
+                    {"url": rights, "content_version": "vor", "start": "2099-01-01T00:00:00Z"}])
+            else:
+                self.assertNotIn("crossref_licenses", found)
+
+    def test_oa_search_does_not_offer_an_explicitly_restricted_pdf_as_an_open_copy(self):
+        doi = "10.55555/locations"
+        private = "https://journal.test/subscription.pdf"
+        available = "https://archive.test/repository.pdf"
+        payloads = [
+            {"id": "W1", "title": "Article", "open_access": {"is_oa": False, "oa_url": private},
+             "locations": [{"is_oa": False, "pdf_url": private}, {"is_oa": True, "pdf_url": available}]},
+            {"resultList": {"result": []}}, {"hits": {"hits": []}},
+            {"message": {"DOI": doi, "relation": {"has-preprint": [{"id-type": "doi", "id": "10.55555/draft"}]},
+                         "license": [{"URL": "https://journal.test/tdm", "content-version": "tdm"}]}},
+        ]
+        replies = [Mock(status_code=200, **{"json.return_value": item}) for item in payloads]
+        with patch("tools.literature_resolver._http_get", side_effect=replies) as get:
+            result = search_preprint_and_oa(doi=doi)
+        self.assertEqual(get.call_count, 4)
+        self.assertNotIn(private, str(result["openalex"]))
+        self.assertEqual(result["openalex"]["locations"][1]["pdf_url"], available)
+        self.assertIsNone(result["crossref_summary"]["is_open_access"])
+        self.assertEqual(result["crossref_summary"]["crossref_licenses"][0]["content_version"], "tdm")
 
     def test_preprint_lookup_uses_exact_published_doi_even_when_title_changed(self):
         published = "10.55555/synthetic"

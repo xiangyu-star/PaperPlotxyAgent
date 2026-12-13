@@ -350,6 +350,13 @@ def suggest_text_move(label: dict, labels: list[dict], width: float, height: flo
     # Inflate the candidate rectangle slightly to keep ink from touching.
     corners = label["corners"]
     center = ((x0 + x1) / 2, (y0 + y1) / 2)
+    # The optical box trims side bearings, which can hide several points at
+    # the end of a long line. A move must also clear the measured page ink.
+    overhang = label.get("edge_depths_pt", {})
+    min_dx = overhang["left"] + margin if "left" in overhang else -radius
+    max_dx = -overhang["right"] - margin if "right" in overhang else radius
+    min_dy = overhang["top"] + margin if "top" in overhang else -radius
+    max_dy = -overhang["bottom"] - margin if "bottom" in overhang else radius
     expanded = []
     for x, y in corners:
         a, b = x - center[0], y - center[1]
@@ -360,6 +367,8 @@ def suggest_text_move(label: dict, labels: list[dict], width: float, height: flo
         for vx, vy in directions:
             for distance in (step / 4, -step / 4):
                 dx, dy = round(vx * distance, 2), round(vy * distance, 2)
+                if not (min_dx <= dx <= max_dx and min_dy <= dy <= max_dy):
+                    continue
                 moved = [(x + dx, y + dy) for x, y in expanded]
                 if not all(0 <= x <= width and 0 <= y <= height for x, y in moved):
                     continue
@@ -428,6 +437,19 @@ def _stroke_label_hints(labels, strokes):
     return hits
 
 
+def _page_text(page, fitz, *, raw):
+    """Keep a partial line intact, including characters wholly beyond the page."""
+    flags = fitz.TEXTFLAGS_TEXT & ~getattr(fitz, "TEXT_MEDIABOX_CLIP", 0)
+    if raw:
+        flags |= getattr(fitz, "TEXT_ACCURATE_BBOXES", 0)
+    data = page.get_text("rawdict" if raw else "dict", flags=flags, clip=fitz.INFINITE_RECT())
+    # Ignore standalone off-page labels (e.g. neighboring cropped panels).
+    for block in data["blocks"]:
+        if "lines" in block:
+            block["lines"] = [line for line in block["lines"] if page.rect.intersects(line["bbox"])]
+    return data
+
+
 def _edge_ink(page, raw, fitz) -> dict:
     """Test just the glyph outlines that can cross an edge within box tolerance.
 
@@ -461,12 +483,17 @@ def _edge_ink(page, raw, fitz) -> dict:
             continue
         x0, y0, x1, y1 = candidates[origin]
         width, height = min(64., x1-x0+2), min(64., y1-y0+2)
-        for edge, gap, x, y, dx, dy in (
-            ("left", x0, -1, y0-1, 1, height), ("right", w-x1, w, y0-1, 1, height),
-            ("top", y0, x0-1, -1, width, 1), ("bottom", h-y1, x0-1, h, width, 1)
-        ):
+        for edge, gap in (("left", x0), ("right", w-x1), ("top", y0), ("bottom", h-y1)):
             if gap > .1:
                 continue
+            # A one-point strip misses entire leading or trailing glyphs.
+            depth_pt = min(64, max(1, math.ceil(1 - gap)))
+            if edge in {"left", "right"}:
+                x, y = (-depth_pt if edge == "left" else w), y0-1
+                dx, dy = depth_pt, height
+            else:
+                x, y = x0-1, (-depth_pt if edge == "top" else h)
+                dx, dy = width, depth_pt
             strip = (f'<svg xmlns="http://www.w3.org/2000/svg" width="{dx}" height="{dy}" '
                      f'viewBox="{x} {y} {dx} {dy}"><path d="{outlines[key]}" '
                      f'transform="matrix({matrix})"/></svg>')
@@ -479,7 +506,7 @@ def _edge_ink(page, raw, fitz) -> dict:
                 depth = {"left": pix.width-box[0], "right": box[2],
                          "top": pix.height-box[1], "bottom": box[3]}[edge]
                 if depth >= 2:
-                    hits[origin] = {"edge": edge, "ink_beyond_pt": round(depth / scale, 3)}
+                    hits.setdefault(origin, {})[edge] = round(depth / scale, 3)
     return hits
 
 
@@ -506,8 +533,7 @@ def audit_pdf_text_collisions(
             return {"ok": False, "available": True, "error": "PDF has zero pages"}
         page = doc[0]
         pw, ph = float(page.rect.width), float(page.rect.height)
-        flags = fitz.TEXTFLAGS_TEXT | getattr(fitz, "TEXT_ACCURATE_BBOXES", 0)
-        raw = page.get_text("rawdict", flags=flags)
+        raw = _page_text(page, fitz, raw=True)
         try:
             edge_ink = _edge_ink(page, raw, fitz)
         except (RuntimeError, ValueError, AttributeError):
@@ -545,8 +571,16 @@ def audit_pdf_text_collisions(
     clipped: list[dict[str, Any]] = []
     for item in labels:
         x0, y0, x1, y1 = item["bbox"]
-        outside = next((edge_ink[k] for char in item["chars"]
-                        if (k := tuple(round(v, 2) for v in char["origin"])) in edge_ink), None)
+        depths = {}
+        for char in item["chars"]:
+            origin = tuple(round(v, 2) for v in char["origin"])
+            for edge, depth in edge_ink.get(origin, {}).items():
+                depths[edge] = max(depth, depths.get(edge, 0))
+        outside = {}
+        if depths:
+            item["edge_depths_pt"] = depths
+            edge = max(depths, key=depths.get)
+            outside = {"edge": edge, "ink_beyond_pt": depths[edge], "edge_depths_pt": depths}
         if (
             outside or x0 < -clip_tolerance_pt
             or y0 < -clip_tolerance_pt
@@ -558,7 +592,7 @@ def audit_pdf_text_collisions(
                 {
                     "text": item["text"],
                     "font_size": item["font_size"],
-                    **(outside or {}),
+                    **outside,
                     "bbox_norm": [round(x0 / pw, 4), round(y0 / ph, 4), round(x1 / pw, 4), round(y1 / ph, 4)],
                 }
             )
@@ -652,7 +686,7 @@ def compare_label_layouts(baseline: Path, candidates: list[Path]) -> dict:
             if doc.page_count != 1:
                 raise ValueError("Layout comparison requires one page per PDF.")
             page = doc[0]
-            spans = [span for block in page.get_text("dict", flags=pymupdf.TEXTFLAGS_TEXT)["blocks"]
+            spans = [span for block in _page_text(page, pymupdf, raw=False)["blocks"]
                      for line in block.get("lines", []) for span in line.get("spans", [])
                      if span["text"].strip()]
             chars = Counter(c for span in spans for c in span["text"] if not c.isspace())

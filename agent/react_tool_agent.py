@@ -2558,7 +2558,14 @@ def _review_excerpt(content: str) -> str:
     lines = [f"Prior review {_short_review_text(row.get('round_index'), 8)}: {_short_review_text(row['verdict'], 30)}, "
              f"{len(issues)} blockers. Applies only to that render.",
              _short_review_text(row.get("summary_zh"), 180)]
-    lines.extend(_review_fix_lines(issues, 1100))
+    metrics = row.get("metrics")
+    typography = metrics.get("equal_width_typography") if isinstance(metrics, dict) else None
+    if isinstance(typography, dict) and typography.get("unique_matches") and typography.get("median_ratio"):
+        ratio = _short_review_text(typography["median_ratio"], 12)
+        matches = _short_review_text(typography["unique_matches"], 8)
+        spread = _short_review_text(typography.get("ratio_range"), 30)
+        lines.append(f"Equal-width type (generated/reference): median {ratio}, range {spread}, {matches} matches.")
+    lines.extend(_review_fix_lines(issues, 1000 if len(lines) > 2 else 1100))
     if row.get("expected_data_differences"):
         lines.append("Preserve supported data differences.")
     return "\n".join(lines)[:1460]
@@ -2566,8 +2573,14 @@ def _review_excerpt(content: str) -> str:
 
 def bounded_context(messages: list[dict], limit: int = 200000) -> list[dict]:
     """Shorten older observations for the provider, preserving the tool-call protocol and local history."""
-    sizes = [len(json.dumps(m, ensure_ascii=False)) for m in messages]
-    excess = sum(sizes) - limit
+    # Responses keeps a normalized tool_calls copy for the local executor, but
+    # only the original output items go back over the wire.
+    def wire_size(message):
+        if message.get("role") == "assistant" and message.get("_responses_output"):
+            return len(json.dumps(message["_responses_output"], ensure_ascii=False))
+        return len(json.dumps(message, ensure_ascii=False))
+
+    excess = sum(wire_size(message) for message in messages) - limit
     if excess <= 0:
         return list(messages)
     # Leave headroom when compacting so the next observation does not
@@ -2588,7 +2601,7 @@ def bounded_context(messages: list[dict], limit: int = 200000) -> list[dict]:
             excerpt = _review_excerpt(body) if message.get("name") == "visual_critique_figures" else ""
             excerpt = excerpt or body[:750] + "\n[older result shortened; read again if needed]\n" + body[-450:]
             view[idx] = {**message, "content": excerpt}
-            excess -= len(body) - len(excerpt)
+            excess -= wire_size(message) - wire_size(view[idx])
     return view
 
 
@@ -3277,7 +3290,7 @@ class ReActToolAgent:
                     + (f"（reference_package='{reference_package}'）" if reference_package else "")
                     + "；统一内部文件名：`figure_ref/original_figure.png`、`example_output/preview.<role>.<ext>`；\n"
                     "2) 有作者脚本时沿用其核心绘图原语和统计逻辑。按已核实的原图还原图层、轨道、分面和顺序。设计并真实接入 **80–100 个有意义的 PlotXY 参数**，将实际参数逐项写到 backend_contract.json 的 parameters 数组（name、group、default、type、meaning、meaning_cn），移除模板占位参数（分 >=5 组），默认不画论文子图角标（`panel_tag=''`），普通轴线和边框默认 0.5–0.75 pt，按原图独立校准强调分隔线的可见粗细，核对相邻图层是否遮住边界的一半；\n"
-                    "3) 确保 plot 的 --config 支持外部空 JSON 对象 {} 使用默认值，两个入口均能在空 example_output 中独立复现。将测试覆盖值写入工作目录 _work/overrides.json，跑通默认入口与 `--config ../_work/overrides.json` 回放。用 probe_plot_parameters 一次抽查 2–4 项有代表性的视觉参数，优先检查容易混淆的同名前缀、图层颜色与字号。用 context 固定必要开关。若无变化，先核对数据覆盖与取整，再检查绑定。只报告实测项，最后核对默认出图及关键数据表；\n"
+                    "3) 确保 plot 的 --config 支持外部空 JSON 对象 {} 使用默认值，两个入口均能在空 example_output 中独立复现。将测试覆盖值写入工作目录 _work/overrides.json，跑通默认入口与 `--config ../_work/overrides.json` 回放。默认图通过视觉复核后用 probe_plot_parameters 一次抽查 2–4 项有代表性的视觉参数，优先检查容易混淆的同名前缀、图层颜色与字号。修图时只按需要诊断可疑绑定，避免逐轮重复整批试绘。用 context 固定必要开关。若无变化，先核对数据覆盖与取整，再检查绑定。只报告当前版本实测项，最后核对默认出图及关键数据表；\n"
                     "4) 先在完整原图上核对目标边界，保留旋转轴标题、图例、单位和全部子图。需要去掉角标时只排除角标，不能连同整列或整行裁掉。在工作目录保留完整原图，记录裁切坐标。使用 PDF 时先用 read_local_pdf 的 layout_page 查看目标页，优先按 4 倍分辨率原样渲染裁区并核对边界文字。**强制执行多模态视觉自检闭环**：调用 `visual_critique_figures(generated_image='jobs/" + slug + "/package/example_output/preview.png', reference_image='jobs/" + slug + "/package/figure_ref/original_figure.png', output_dir='jobs/" + slug + "/_work/visual_audit', round_index=1, ...)`；"
                     "根据差异热点与 blocking_defects 修改绘图代码。涉及轴长时先用 rule_endpoints_px 和原图刻度核实。若有 panel_letter_candidate，核对参考裁片与原页，只清理已确认的独立角标，并逐像素检查其余内容。每次修订默认图或参考图后都对当前文件调用 visual_critique_figures，轮次自动递增。visual_compare_figures 只生成对照图。按实际剩余步数推进，优先完成重绘及复核，再整理交接。保留有科学依据的数据差异。当前阶段只处理数据、绘图、参数和回放。双语手册与完整交付审计由后续阶段执行。验证后列出产物、视觉结论及数据边界并结束本阶段。"
                 ),

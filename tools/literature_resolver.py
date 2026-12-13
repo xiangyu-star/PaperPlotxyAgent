@@ -231,6 +231,15 @@ def _merge_article_resources(result, evidence):
     incoming = evidence.get("article_identifiers", {}).get("pii", [])
     if known and incoming and set(known).isdisjoint(incoming):
         return
+    current_doi = _doi_key(result.get("source_article_doi"))
+    incoming_doi = _doi_key(evidence.get("source_article_doi") or evidence.get("doi"))
+    if current_doi and incoming_doi and current_doi != incoming_doi:
+        return
+    # Keep each source's claim separate. Do not change the status of the request
+    # or promote a metadata record to a retrieved document when merging it.
+    for key in ("publisher_access", "europepmc_access", "crossref_licenses"):
+        if evidence.get(key):
+            result.setdefault(key, evidence[key])
     for key in ("publisher_links", "supplementary_indexes", "article_pdf_links", "article_fulltext_links"):
         merged = {item.get("url") or item["href"]: item for item in result.get(key, [])}
         for item in evidence.get(key, []):
@@ -364,8 +373,10 @@ def _structured_resources(payload, base, figure_id="") -> tuple[list, list, list
                 name = re.sub(r"[^a-z]", "", key.lower())
                 if name in {"pii", "dcidentifier", "alternativeid", "eid", "articleeid"}:
                     identifiers.extend(value if isinstance(value, list) else [value])
+                # fullTextUrlList carries per-link restrictions. Only the dedicated
+                # handler below may expose those URLs as possible article sources.
                 if name in {"citation", "reference", "references", "bibliography", "relatedarticles",
-                            "relatedarticle", "recommendations"} or key in _URL_FIELDS:
+                            "relatedarticle", "recommendations", "fulltexturllist", "license"} or key in _URL_FIELDS:
                     continue
                 collection = in_collection or name in _ATTACHMENT_COLLECTIONS
                 if isinstance(value, (dict, list)) or (collection and isinstance(value, str) and name in _ATTACHMENT_COLLECTIONS):
@@ -437,7 +448,51 @@ def _publisher_core(fields, base):
     license_url = fields.get("openaccessUserLicense", "")
     if isinstance(license_url, str) and license_url.startswith(("http://", "https://")) and _web_link(base, license_url):
         publisher["open_access_license"] = license_url
+    if "is_open_access" in publisher or "open_access_license" in publisher:
+        publisher["publisher_access"] = {"is_open_access": publisher.get("is_open_access"),
+                                         "license": publisher.get("open_access_license"), "source_url": base}
     return publisher
+
+
+def _index_access(payload, base):
+    """Describe an index record. Missing local holdings say nothing about other hosts."""
+    if not isinstance(payload, dict):
+        return {}
+    parts = urlsplit(base)
+    if parts.hostname == "europepmc.org" or (
+            parts.hostname == "www.ebi.ac.uk" and parts.path.startswith("/europepmc/")):
+        def flag(key):
+            return {"Y": True, "N": False}.get(str(payload.get(key, "")).strip().upper())
+
+        fulltext = payload.get("fullTextUrlList")
+        links = fulltext.get("fullTextUrl") if isinstance(fulltext, dict) else None
+        codes = sorted({row["availabilityCode"] for row in links if isinstance(row, dict)
+                        and isinstance(row.get("availabilityCode"), str)}) if isinstance(links, list) else []
+        license_text = payload.get("license")
+        local = {"is_open_access": flag("isOpenAccess"), "has_pdf": flag("hasPDF"),
+                 "has_supplement": flag("hasSuppl"),
+                 "license": license_text[:300] if isinstance(license_text, str) else None,
+                 "availability_codes": codes}
+        return {"europepmc_access": local, "is_open_access": True if local["is_open_access"] else None}
+    if parts.hostname != "api.crossref.org":
+        return {}
+    record = payload.get("message", payload)
+    if not isinstance(record, dict) or not _doi_key(record.get("DOI")):
+        return {}
+    # Crossref can mix text-mining terms, future licenses and version-specific
+    # declarations. None of these is itself an OA status or a PDF download.
+    licenses = []
+    rows = record.get("license")
+    for row in rows if isinstance(rows, list) else ():
+        if not isinstance(row, dict):
+            continue
+        url = row.get("URL")
+        if not isinstance(url, str) or not url.startswith(("https://", "http://")) or not _web_link(base, url):
+            continue
+        start = row.get("start")
+        licenses.append({"url": url, "content_version": row.get("content-version"),
+                         "start": start.get("date-time") if isinstance(start, dict) else None})
+    return {"is_open_access": None, **({"crossref_licenses": licenses[:12]} if licenses else {})}
 
 
 def _metadata_sources(payload, base, figure_id="") -> dict[str, Any]:
@@ -447,6 +502,7 @@ def _metadata_sources(payload, base, figure_id="") -> dict[str, Any]:
     resources = _attachment_inventory(entries, routes.get("supplementary_indexes", []), article_ids=article_ids)
     if not resources["attachment_count"] and "supplementary_indexes" not in resources:
         resources = {}
+    resources.update(_index_access(payload, base))
     if isinstance(payload, dict) and urlsplit(base).hostname == "api.elsevier.com":
         record = payload.get("full-text-retrieval-response") or payload.get("attachment-metadata-response")
         if isinstance(record, dict) and isinstance(record.get("coredata"), dict):
@@ -463,7 +519,8 @@ def _metadata_sources(payload, base, figure_id="") -> dict[str, Any]:
             url = _web_link(base, entry.get("url"))
             if url and _belongs_to_article(url, article_ids):
                 key = "article_pdf_links" if str(entry.get("documentStyle")).lower() == "pdf" else "article_fulltext_links"
-                resources.setdefault(key, []).append({"url": url, "source_url": base,
+                resources.setdefault(key, []).append({"url": url, "source_url": base, "status": "listed",
+                                                      "availability_code": entry["availabilityCode"],
                                                       "discovery_method": "europepmc_fulltext"})
     return {**routes, **resources}
 
@@ -836,7 +893,6 @@ def resolve_paper_metadata(query: str) -> dict[str, Any]:
                                 "doi": doi,
                                 "pmid": pmid,
                                 "pmcid": pmcid,
-                                "is_open_access": item.get("isOpenAccess") == "Y",
                                 "doi_url": f"https://doi.org/{doi}" if doi else "",
                                 "europepmc_url": (
                                     f"https://europepmc.org/article/PMC/{pmcid}"
@@ -891,7 +947,6 @@ def resolve_paper_metadata(query: str) -> dict[str, Any]:
                             "doi": doi,
                             "pmid": "",
                             "pmcid": "",
-                            "is_open_access": False,
                             "doi_url": f"https://doi.org/{doi}" if doi else "",
                             "europepmc_url": "",
                             "abstract_excerpt": "",
@@ -1072,6 +1127,8 @@ def extract_paper_sources(
                     _save_evidence(parsed, evidence_dir, resp.content, "xml")
                     if parsed.get("article_archive_indexes"):
                         _resolve_archive_pdf(parsed)
+                if meta:
+                    _merge_article_resources(parsed, meta)
                 return {
                     "access_status": "open_access_xml",
                     "source_url": xml_url,
@@ -1086,6 +1143,8 @@ def extract_paper_sources(
         if evidence_dir is not None and re.fullmatch(r"PMC\d+", resolved_pmcid):
             alternate = _archive_fulltext(resolved_pmcid, doi, xml_url, figure_id, evidence_dir)
             if alternate and (alternate.get("saved_xml") or alternate.get("article_pdf_links")):
+                if meta:
+                    _merge_article_resources(alternate, meta)
                 return {**alternate, "doi": doi, "xml_fallback_reason": xml_err}
 
     identifier = _pii(url.strip())
@@ -1514,21 +1573,22 @@ def search_preprint_and_oa(title: str = "", doi: str = "") -> dict[str, Any]:
 
         if work:
             locs = []
+            oa = work.get("open_access") or {}
             for loc in (work.get("locations") or [])[:8]:
                 locs.append(
                     {
                         "is_oa": loc.get("is_oa"),
                         "landing_page_url": loc.get("landing_page_url"),
-                        "pdf_url": loc.get("pdf_url"),
+                        "pdf_url": loc.get("pdf_url") if loc.get("is_oa") is not False else None,
                         "source_name": (loc.get("source") or {}).get("display_name"),
                     }
                 )
             out["openalex"] = {
                 "id": work.get("id", ""),
                 "title": work.get("title", ""),
-                "is_oa": (work.get("open_access") or {}).get("is_oa"),
-                "oa_status": (work.get("open_access") or {}).get("oa_status"),
-                "oa_url": (work.get("open_access") or {}).get("oa_url"),
+                "is_oa": oa.get("is_oa"),
+                "oa_status": oa.get("oa_status"),
+                "oa_url": oa.get("oa_url") if oa.get("is_oa") is not False else None,
                 "locations": locs,
             }
     except (KeyError, TypeError, ValueError, AttributeError):
