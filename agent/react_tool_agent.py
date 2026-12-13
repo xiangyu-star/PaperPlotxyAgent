@@ -93,7 +93,7 @@ DEFAULT_SYSTEM_PROMPT = (
     "use those local collision and clipping hints to refine labels before spending another vision round. "
     "After changing typography, compare the measured label_sizes_pt across renders. A device can round "
     "requested sizes. Check the PDF and PNG together before resubmitting. Never treat a clean preflight as approval.\n"
-    "   - Immediately after rendering your first `preview.png`/`preview.pdf`, call `visual_critique_figures(generated_image, reference_image, output_dir='jobs/<case>/_work/visual_audit', round_index=1, figure_context=...)`.\n"
+    "   - Immediately after rendering your first `preview.png`/`preview.pdf`, call `visual_critique_figures(generated_image, reference_image, output_dir='jobs/<case>/_work/visual_audit', round_index=1)`.\n"
     "   - `visual_critique_figures` automatically crops four broad and fine-detail discrepancy regions (`H1`–`H4`) AND runs a rotated-OBB PDF text-collision audit (`T1`–`T4` `text_collision_grid.png`). Any overlapping or clipped text label is a HARD blocking defect (`verdict='NEEDS_REFINEMENT'`, convergence blocked).\n"
     "   - Whenever `verdict == 'NEEDS_REFINEMENT'` (especially ANY text overlap/clipping or fixable structural/layout/orientation/track/color-family/star/line-weight defect), "
     "edit `plot.R`/`plot.py`, verify overrides, restore the default render, then run `visual_critique_figures` on that render. "
@@ -135,8 +135,8 @@ DEFAULT_SYSTEM_PROMPT = (
     "undersized at the upper point target, recheck physical width and height together, keeping the normalized "
     "plot area fixed. Recheck margins, strokes and label collisions. Maximum height 220 mm.\n"
     "     * Typography & Layout Fidelity at 1:1 native PDF scale (ANTI-DRIFT — STRICT): sans-serif **Arial** or **Helvetica**; "
-    "primary titles/headers/axes/ticks **5.5–7.0 pt**. ALWAYS preserve the published reference's exact plot-body-to-canvas fill ratio "
-    "(e.g., full ring diameter ~78% of canvas width, default `canvas.xlim = c(-1, 1)`), label attachment distance (anchored directly next to "
+    "primary titles/headers/axes/ticks typically **5.5–7.0 pt**. Measure the reference's plot-body-to-canvas fill ratio, "
+    "label attachment distance (anchored directly next to "
     "tracks/axes just like the author's code), close local placement of annotations (`*`/`NS`), and readable label font scale (**4.2–5.2 pt** "
     "even on ultra-dense >100-label rings, floor **>= 4.0 pt**) while maintaining **ZERO true-ink overlaps and ZERO clipping**. "
     "NEVER shrink the main plot/circle diameter, NEVER push labels far away from tracks, NEVER shrink labels down to tiny 3 pt text, "
@@ -159,6 +159,7 @@ class ToolRegistry:
         self.scaffold_citations: dict[Path, tuple[str, str]] = {}
         self.active_work: Path | None = None
         self.paper_query = ""
+        self.figure_id = ""
         self.figure_scope = ""
         self.allow_published_geometry = False
         self.measurement_preview = None
@@ -1604,25 +1605,35 @@ def build_default_registry(
         out_p = _resolve_path(output_dir, job=True)
         out_p.relative_to(_active_case())
 
+        published_geometry = None
         if registry.active_work is not None:
-            # Keep the operator's scope separate from the planner's interpretation.
+            # Planner hypotheses must not become operator constraints in an independent review.
+            published_geometry = False
+            figure_context = f"Paper: {registry.paper_query}\nTarget: {registry.figure_id}"
             if registry.figure_scope:
-                figure_context = (f"Operator's requested scope: {registry.figure_scope}\n"
-                                  f"Planner's context: {figure_context}")
+                figure_context += f"\nOperator's requested scope: {registry.figure_scope}"
             try:
                 receipt = json.loads((registry.active_work / "stage_handoff.json").read_bytes())
                 discovery = receipt["stages"]["stage1_discovery"]
                 status = STATUS_PATTERN.search(discovery["answer_excerpt"])
-                if status and discovery.get("status") == "completed":
-                    mode = " Input: PUBLISHED_GEOMETRY." if GEOMETRY_PATTERN.search(discovery["answer_excerpt"]) else ""
-                    figure_context = f"Recorded discovery status: {status[1].upper()}.{mode} {figure_context}"
+                if (status and discovery.get("status") == "completed"
+                        and receipt.get("paper_query", "") == registry.paper_query
+                        and receipt.get("figure_id", "") == registry.figure_id):
+                    category = status[1].upper()
+                    figure_context += f"\nRecorded discovery status: {category}."
+                    published_geometry = bool(
+                        registry.allow_published_geometry and receipt.get("allow_published_geometry")
+                        and category == "APPROXIMATE_PUBLIC_RECONSTRUCTION"
+                        and GEOMETRY_PATTERN.search(discovery["answer_excerpt"]))
+                    if published_geometry:
+                        figure_context += " Input: PUBLISHED_GEOMETRY."
             except (OSError, ValueError, TypeError, KeyError):
                 pass
         assets = (gen_p, gen_p.with_suffix(".pdf"), ref_p)
         key = None
         if registry.active_work is not None and all(path.is_file() for path in assets):
             page_versions = tuple((p, page, p.stat().st_mtime_ns) for p, page in inspected_pdf_pages if p.is_file())
-            key = (registry.active_work.resolve(), registry.figure_scope, out_p, page_versions,
+            key = (registry.active_work.resolve(), figure_context, published_geometry, out_p, page_versions,
                    tuple((path, hashlib.sha256(path.read_bytes()).digest()) for path in assets))
             if latest_visual.get("key") == key:
                 receipt = latest_visual["receipt"]
@@ -1647,6 +1658,7 @@ def build_default_registry(
                 source_dir=registry.active_work,
                 pdf_pages=tuple(inspected_pdf_pages),
                 figure_context=figure_context,
+                published_geometry=published_geometry,
             )
 
         except (QuotaExhausted, TokenBudgetReached):
@@ -2105,7 +2117,7 @@ def build_default_registry(
                 "reference_image": {"type": "string", "description": "Path to published reference panel image (e.g., 'jobs/<case>/package/figure_ref/original_figure.png')."},
                 "output_dir": {"type": "string", "description": "Directory under jobs/ to store round_N side-by-side, hotspot crops, heatmap, and critique JSON (e.g., 'jobs/<case>/_work/visual_audit')."},
                 "round_index": {"type": "integer", "description": "Visual critique iteration number (1, 2, 3...)."},
-                "figure_context": {"type": "string", "description": "Concise context: paper, panel, plot type, and whether status is COMPLETE or APPROXIMATE_PUBLIC_RECONSTRUCTION."},
+                "figure_context": {"type": "string", "description": "Optional for standalone comparisons. Staged reviews use the original task and verified source handoff automatically."},
             },
             "required": ["generated_image", "reference_image", "output_dir"],
         },
@@ -2748,6 +2760,38 @@ class ReActToolAgent:
         self._provider_view = bounded_context(pending, limit)
         return list(self._provider_view)
 
+    @staticmethod
+    def _prior_review_pairs(work: Path) -> set[tuple[str, str]]:
+        """Use old fingerprints only to exclude replays, never to restore a verdict."""
+        pairs = set()
+        folder = work / "visual_audit"
+        try:
+            if folder.resolve() != folder:
+                return set()
+            for index, directory in enumerate(folder.glob("round_*")):
+                match = re.fullmatch(r"round_([0-9]{1,9})", directory.name)
+                if not match:
+                    continue
+                receipt = directory / f"critique_round_{match[1]}.json"
+                # A failed provider call can leave a round with diagnostics
+                # but no fingerprints. Do not automatically retry an unknown pair.
+                if (index >= 128 or receipt.resolve() != receipt or not receipt.is_file()
+                        or receipt.stat().st_size > 2_000_000):
+                    return set()
+                review = json.loads(receipt.read_bytes())
+                if (not isinstance(review, dict) or review.get("ok") is not True
+                        or review.get("round_index") != int(match[1])):
+                    return set()
+                files = review.get("reviewed_files")
+                if (not isinstance(files, dict) or any(
+                        not isinstance(files.get(name), str) or not re.fullmatch("[a-f0-9]{64}", files[name])
+                        for name in (PREVIEW_PNG, PREVIEW_PDF, REFERENCE_PNG))):
+                    return set()
+                pairs.add((files[PREVIEW_PNG], files[REFERENCE_PNG]))
+        except (OSError, ValueError, RuntimeError):
+            return set()
+        return pairs
+
     def _review_pending_render(self, result: dict, goal: str) -> None:
         """Close the gap between a planner's final redraw and its handoff."""
         budget = self._budget
@@ -2981,6 +3025,9 @@ class ReActToolAgent:
                             if outcome.get("blocking_defects"):
                                 self.max_steps += budget.reserve_first_revision(outcome, self.max_steps - step)
                                 pending_revision = (step, fresh_review)
+                                if (outcome.get("metrics") or {}).get("equal_width_typography"):
+                                    guidance += ("查阅 metrics.equal_width_typography 中等宽后的同名标签比值。"
+                                                 "按文字层级核对实际字高，避免同时改画布和字号造成二次缩放。")
                                 guidance += ("先落实明确的修复，再单独核实有争议的项目。集中核对一到两轮后，"
                                              "直接改绘图代码并重画。预留重渲染及再次评审的时间。"
                                              "不要反复检索已经返回的评审，不能为贴合图形改动原始数据。")
@@ -3260,6 +3307,7 @@ class ReActToolAgent:
             self.registry._paper_evidence.clear()
             self.registry.active_work = work_dir
             self.registry.paper_query = paper_query
+            self.registry.figure_id = figure_id
             self.registry.figure_scope = figure_scope
             self.registry.allow_published_geometry = allow_published_geometry
             self.registry.reference_package = str(Path(reference_package).resolve()) if reference_package else ""
@@ -3315,6 +3363,11 @@ class ReActToolAgent:
                 previous = {}
                 self.reset()
                 self._budget.start_stage(stage_name)
+                if (stage_name == "stage2_reconstruction" and resume and earlier
+                        and saved.get("case_name") == slug and pending_issue == STALE_VISUAL_REVIEW
+                        and stages_summary.get("stage1_discovery", {}).get("revalidated")
+                        and earlier.get("status") in {"completed", "INCOMPLETE", "max_steps_reached", "stalled"}):
+                    self._budget.resumed_review_pairs = self._prior_review_pairs(work_dir)
                 history = []
                 stage_trace = []
                 identity = f"Paper: {paper_query} / {figure_id}. Case: jobs/{slug}/"
@@ -3470,6 +3523,7 @@ class ReActToolAgent:
                 self.registry._paper_evidence.clear()
                 self.registry.active_work = None
                 self.registry.paper_query = ""
+                self.registry.figure_id = ""
                 self.registry.figure_scope = ""
                 self.registry.measurement_preview = None
                 self.registry.allow_published_geometry = False

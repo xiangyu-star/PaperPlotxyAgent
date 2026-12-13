@@ -48,6 +48,7 @@ class StepBudget:
     _layer_revisions: set[str] = field(default_factory=set)
     _reviewed_candidate: tuple[str, str, str] | None = None
     _reviewed_candidates: set[tuple[str, str, str]] = field(default_factory=set)
+    resumed_review_pairs: set[tuple[str, str]] = field(default_factory=set, repr=False)
     _last_review: tuple[str, float, int] | None = None
     _improving_review: bool = False
     _borrowed: bool = False
@@ -70,6 +71,7 @@ class StepBudget:
         self._layer_revisions.clear()
         self._reviewed_candidate = None
         self._reviewed_candidates.clear()
+        self.resumed_review_pairs.clear()
         self._last_review = None
         self._improving_review = False
         self._borrowed = False
@@ -196,11 +198,15 @@ class StepBudget:
     def pending_revision(self, files: dict[str, str]) -> bool:
         """Review a real revision once at handoff, never a replay or a provider retry."""
         if (self.stage != "stage2_reconstruction" or not self.remaining or self.review_unavailable
-                or not self._reviewed_candidate or not all(self._reviewed_candidate)
+                or not (self._reviewed_candidate or self.resumed_review_pairs)
+                or (self._reviewed_candidate and not all(self._reviewed_candidate))
                 or any(row.get("event") == "handoff_review" for row in self.events)):
             return False
         candidate = tuple(files.get(name) for name in (PREVIEW_PNG, PREVIEW_PDF, REFERENCE_PNG))
-        return all(candidate) and candidate not in self._reviewed_candidates
+        # Older receipts have PDF byte hashes only. Across restarts require a
+        # changed PNG or reference, never a new PDF timestamp or a restored pair.
+        return (all(candidate) and candidate not in self._reviewed_candidates
+                and (candidate[0], candidate[2]) not in self.resumed_review_pairs)
 
     def reserve_first_revision(self, review: dict, turns_left: int) -> int:
         """Allocate one bounded repair window after the first actionable review."""

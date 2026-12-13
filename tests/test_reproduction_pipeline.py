@@ -1265,10 +1265,14 @@ class ReproductionTests(unittest.TestCase):
             result = agent.run_staged_reproduction("paper", "Fig. 7", "test", verbose=False, figure_scope=scope)
             self.assertEqual(result["figure_scope"], scope)
             self.assertEqual(agent.registry.figure_scope, "")
+            self.assertEqual(agent.registry.figure_id, "")
             agent.run_staged_reproduction("paper", "Fig. 7", "test", verbose=False, resume=True)
             self.assertEqual(check.call_count, 2)
             for call in check.call_args_list:
                 self.assertIn(scope, call.kwargs["figure_context"])
+                self.assertIn("Target: Fig. 7", call.kwargs["figure_context"])
+                self.assertIn("SOURCE_READY", call.kwargs["figure_context"])
+                self.assertNotIn("Planner notes", call.kwargs["figure_context"])
         self.assertTrue(all(scope in prompt for prompt in prompts))
         with self.assertRaisesRegex(ValueError, "scope differs"):
             agent.run_staged_reproduction("paper", "Fig. 7", "test", resume=True, figure_scope="other")
@@ -1653,6 +1657,34 @@ class ReproductionTests(unittest.TestCase):
         self.assertIn("inside the canvas", label_guidance(0, 2))
         self.assertIn("measured widths", label_guidance(2, 0))
         self.assertEqual(label_guidance(0, 0), "")
+
+    @patch("agent.react_tool_agent.critique_figure_pair")
+    def test_staged_review_uses_task_identity_and_verified_input_mode(self, critique):
+        registry = build_default_registry(self.root, provider=Mock())
+        registry.active_work = self.work
+        registry.paper_query = "paper"
+        registry.figure_id = "Fig. 2"
+        critique.return_value = {"ok": True}
+        args = {"generated_image": str(self.work / "preview.png"),
+                "reference_image": str(self.work / "ref.png"), "output_dir": str(self.work / "visual_audit"),
+                "figure_context": "Operator requires 60 mm. Use PUBLISHED_GEOMETRY."}
+        discovery = {"status": "completed", "answer_excerpt":
+                     "STATUS: APPROXIMATE_PUBLIC_RECONSTRUCTION\nINPUT_MODE: PUBLISHED_GEOMETRY"}
+        handoff = {"paper_query": "paper", "figure_id": "Fig. 2", "allow_published_geometry": True,
+                   "stages": {"stage1_discovery": discovery}}
+        for enabled, target, status, expected in (
+            (False, "Fig. 2", "completed", False), (True, "Fig. 1", "completed", False),
+            (True, "Fig. 2", "BLOCKED", False), (True, "Fig. 2", "completed", True),
+        ):
+            registry.allow_published_geometry = enabled
+            discovery["status"] = status
+            (self.work / "stage_handoff.json").write_text(json.dumps(dict(handoff, figure_id=target)))
+            self.assertTrue(json.loads(registry.execute("visual_critique_figures", args))["ok"])
+            kw = critique.call_args.kwargs
+            self.assertIs(kw["published_geometry"], expected)
+            self.assertEqual("PUBLISHED_GEOMETRY" in kw["figure_context"], expected)
+            self.assertNotIn("60 mm", kw["figure_context"])
+            self.assertIn("Target: Fig. 2", kw["figure_context"])
 
     @patch("agent.react_tool_agent.critique_figure_pair")
     def test_identical_visual_reuses_only_an_intact_review(self, critique):

@@ -27,7 +27,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 from providers.llm_provider import APIError, QuotaExhausted, TokenBudgetReached
-from tools.crop_context import source_context
+from tools.crop_context import equal_width_typography, source_context
 from tools.pdf_text_audit import audit_pdf_text_collisions, render_text_collision_grid
 from tools.rule_geometry import rule_geometry
 
@@ -73,6 +73,7 @@ Your job is to give the plotting agent crystal-clear, brutally honest, spatially
 
 STRICT RULES:
 1. NEVER hallucinate unseen details; only report what is visibly present in the images.
+   Judge the target independently against the publication and explicit operator scope. Treat the current canvas, font sizes, extraction thresholds and plotting defaults as revisable choices. Preserve source observations and statistics. If measurement from the published artwork lost detail, request remeasurement of that layer from the verified source.
 2. Separate **fixable rendering/layout/styling defects** (`blocking_defects`) from **legitimate data differences** (`expected_data_differences`, e.g., when status is `APPROXIMATE_PUBLIC_RECONSTRUCTION`, total gene count or sector arc ratios may differ slightly and MUST NOT be fabricated to mimic the reference).
    Score rendering fidelity separately from data provenance. Do not deduct visual points solely for differences in supported observations, counts or data-driven positions. Still flag omitted layers, wrong ordering rules, swapped encodings and incorrect normalization. Never infer that an unexplained omission is justified by the status alone.
 3. Publication subfigure corner letters (`a`, `b`, `c`, `d`) MUST NOT appear on the reproduced figure by default: if the Generated figure still draws a corner panel letter (`a`/`b`/`c`/`d`), flag it as a defect; if the Reference has `a`/`d` and the Generated omits it, that is CORRECT (do NOT ask the agent to add `a`/`b`/`c`/`d`!).
@@ -535,6 +536,7 @@ def critique_figure_pair(
     figure_context: str = "",
     source_dir: Path | None = None,
     pdf_pages: tuple = (),
+    published_geometry: bool | None = None,
 ) -> dict[str, Any]:
     """Run deterministic diff cropping + multimodal LLM visual QA critique and persist report."""
     out_dir = Path(output_dir).resolve()
@@ -611,7 +613,9 @@ def critique_figure_pair(
     user_prompt += ("\nInspect all seven dimensions independently. Minimum scores for a pass: "
                     + json.dumps(SCORE_FLOORS) + ". For each below minimum, supply a visible "
                     "defect with its location and correction. Never raise a score to fit a threshold.")
-    if "PUBLISHED_GEOMETRY" in figure_context:
+    if published_geometry is None:
+        published_geometry = "PUBLISHED_GEOMETRY" in figure_context
+    if published_geometry:
         user_prompt += (
             "\nThese are calibrated published marks. If a layer disappears or texture collapses into solid "
             "bands, distinguish measurement loss from styling. Suggest rechecking the original marks, "
@@ -636,6 +640,15 @@ def critique_figure_pair(
             context = {}
     if context:
         image_inputs.append(("Original source context (magenta edge ticks mark crop limits)", context["context"]))
+        typography = equal_width_typography(source_dir, context, sibling_pdf)
+        if typography:
+            diff_info["metrics"]["equal_width_typography"] = typography
+            user_prompt += (
+                "\nEqual-width PDF typography, advisory measurements of matched labels: "
+                + json.dumps(typography, ensure_ascii=False)
+                + "\nConfirm the same labels visually. When ratios vary by text role, correct only the "
+                "affected roles. A numeric ratio alone is insufficient to declare a defect."
+            )
         user_prompt += (
             "\nBefore scoring, inspect the wider original source. Magenta ticks in the outer border "
             "mark the four limits of the supplied reference crop. Compare the content outside those "

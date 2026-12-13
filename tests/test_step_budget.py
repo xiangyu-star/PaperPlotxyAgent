@@ -175,10 +175,12 @@ class BudgetTests(unittest.TestCase):
         budget = self.agent._budget
         budget.remember(current)
         result = {"status": "completed", "steps_used": 80, "final_answer": "Old verdict", "trace": []}
+        self.agent.registry.paper_query = "Verified paper"
+        self.agent.registry.figure_id = "Fig. 7"
 
         def critique(**kwargs):
             self.assertEqual(kwargs["round_index"], 5)
-            self.assertEqual(kwargs["figure_context"], "Current task")
+            self.assertEqual(kwargs["figure_context"], "Paper: Verified paper\nTarget: Fig. 7")
             receipt = {"ok": True, "reviewed_files": digests, "round_index": 5, "blocking_defects": [],
                        "verdict": "PASS", "convergence_status": "PASSED"}
             directory = kwargs["output_dir"] / "round_5"
@@ -196,6 +198,88 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual(budget.remaining, 56)
         self.assertTrue(result["trace"][-1]["automatic"])
         self.assertEqual(budget.events[-1]["round"], 5)
+
+    def _resume_redraw(self):
+        from agent.step_budget import PREVIEW_PNG
+
+        _, current = self._pending_render()
+        (self.work / "input.tsv").write_text("verified source")
+        saved = {"paper_query": "paper", "figure_id": "Fig. 7", "case_name": "demo",
+                 "delivery_profile": "compact", "stages": {
+                     "stage1_discovery": {"status": "completed", "answer_excerpt": "STATUS: SOURCE_READY"},
+                     "stage2_reconstruction": {"status": "INCOMPLETE", "answer_excerpt": "old review"}}}
+        (self.work / "stage_handoff.json").write_text(json.dumps(saved))
+        for i in range(1, 5):
+            receipt = self.work / f"visual_audit/round_{i}/critique_round_{i}.json"
+            receipt.write_text(json.dumps({"ok": True, "round_index": i,
+                                           "reviewed_files": {**current, PREVIEW_PNG: str(i) * 64},
+                                           "verdict": "PASS", "convergence_status": "PASSED"}))
+        self.agent.chat_turn = Mock(side_effect=lambda *a, **kw: {
+            "status": "completed", "steps_used": 1, "final_answer": "No new verdict."})
+        return current
+
+    def test_resume_reviews_unseen_render_once_without_reusing_an_old_pass(self):
+        current = self._resume_redraw()
+
+        def critique(**kwargs):
+            self.assertEqual(kwargs["round_index"], 5)
+            self.assertIn("Target: Fig. 7", kwargs["figure_context"])
+            review = {"ok": True, "round_index": 5, "reviewed_files": current,
+                      "verdict": "NEEDS_REFINEMENT", "convergence_status": "REFINING",
+                      "blocking_defects": [{"fix_instruction": "Fix the label."}]}
+            directory = kwargs["output_dir"] / "round_5"
+            directory.mkdir()
+            (directory / "critique_round_5.json").write_text(json.dumps(review))
+            return review
+
+        with patch("agent.react_tool_agent.critique_figure_pair", side_effect=critique) as check:
+            result = self.agent.run_staged_reproduction("paper", "Fig. 7", "demo", resume=True, verbose=False)
+        check.assert_called_once()
+        self.assertEqual(result["overall_status"], "INCOMPLETE")
+        self.assertNotIn("stage3_manuals", result["stages"])
+        self.assertEqual([e["outcome"] for e in result["budget"]["events"]
+                          if e["event"] == "handoff_review"], ["REFINING"])
+
+    def test_resume_never_repeats_an_unidentified_failed_visual_call(self):
+        self._resume_redraw()
+
+        def outage(**kwargs):
+            directory = kwargs["output_dir"] / "round_5"
+            directory.mkdir()
+            (directory / "local_diagnostics.json").write_text("{}")
+            return {"ok": False, "failure_kind": "provider_error"}
+
+        with patch("agent.react_tool_agent.critique_figure_pair", side_effect=outage) as check:
+            for _ in range(2):
+                result = self.agent.run_staged_reproduction("paper", "Fig. 7", "demo", resume=True, verbose=False)
+                self.assertEqual(result["overall_status"], "INCOMPLETE")
+        check.assert_called_once()
+
+    def test_resume_skips_old_pair_even_with_a_different_pdf_hash(self):
+        from agent.step_budget import PREVIEW_PDF
+
+        current = self._resume_redraw()
+        prior = self.work / "visual_audit/round_2/critique_round_2.json"
+        data = json.loads(prior.read_bytes())
+        data["reviewed_files"] = {**current, PREVIEW_PDF: "f" * 64}
+        prior.write_text(json.dumps(data))
+        with patch("agent.react_tool_agent.critique_figure_pair") as check:
+            self.agent.run_staged_reproduction("paper", "Fig. 7", "demo", resume=True, verbose=False)
+        check.assert_not_called()
+
+    def test_resume_requires_same_case_and_revalidated_sources_for_automatic_review(self):
+        self._resume_redraw()
+        path = self.work / "stage_handoff.json"
+        saved = json.loads(path.read_bytes())
+        with patch("agent.react_tool_agent.critique_figure_pair") as check:
+            with self.assertRaisesRegex(ValueError, "different paper"):
+                self.agent.run_staged_reproduction("paper", "Fig. 8", "demo", resume=True, verbose=False)
+            path.write_text(json.dumps({**saved, "case_name": "other"}))
+            self.agent.run_staged_reproduction("paper", "Fig. 7", "demo", resume=True, verbose=False)
+            path.write_text(json.dumps(saved))
+            (self.work / "input.tsv").unlink()
+            self.agent.run_staged_reproduction("paper", "Fig. 7", "demo", resume=True, verbose=False)
+        check.assert_not_called()
 
     def test_last_repair_script_keeps_the_planner_for_execution_and_review(self):
         from agent.step_budget import PREVIEW_PDF

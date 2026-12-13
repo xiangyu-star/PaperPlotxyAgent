@@ -2,6 +2,7 @@
 import math
 from pathlib import Path
 import re
+from statistics import median
 
 import numpy as np
 from PIL import Image, ImageChops, ImageDraw
@@ -13,6 +14,119 @@ def print_scale(panel_width: int, full_width: int) -> dict:
     return {"width_fraction": round(ratio, 5),
             "if_full_width_89_mm": round(89 * ratio, 2),
             "if_full_width_183_mm": round(183 * ratio, 2)}
+
+
+def _unique_pdf_labels(page, bounds, masked=None):
+    """Match whole, visible, single-size lines. Do not turn clipped words into labels."""
+    import pymupdf
+
+    rotation = page.rotation_matrix
+    labels = {}
+    for block in page.get_text("dict", flags=pymupdf.TEXTFLAGS_TEXT)["blocks"]:
+        for line in block.get("lines", []):
+            box = pymupdf.Rect(line["bbox"]) * rotation
+            if not bounds.contains(box) or box.is_empty or (masked and masked.intersects(box)):
+                continue
+            spans = line["spans"]
+            text = " ".join("".join(s["text"] for s in spans).split())
+            if (not text or len(text) > 120 or not any(c.isalnum() for c in text)
+                    or re.fullmatch(r"[A-Za-z]\.?|\([A-Za-z]\)", text)
+                    or any(s.get("alpha", 255) <= 0 or not s.get("char_flags", 24) & 24 for s in spans)):
+                continue
+            sizes = [s["size"] for s in spans if s["text"].strip()]
+            if not all(math.isfinite(v) and v > 0 for v in sizes) or max(sizes) - min(sizes) > .01:
+                labels[text] = None
+                continue
+            dx, dy = line["dir"]
+            direction = (dx * rotation.a + dy * rotation.c, dx * rotation.b + dy * rotation.d)
+            size = sizes[0]
+            if text in labels:
+                # Overprinting the same label for emphasis is common in journal PDFs.
+                prev = labels[text]
+                if (prev and abs(prev[0] - size) <= .01 and prev[1] == direction
+                        and all(abs(a - b) <= .1 for a, b in zip(prev[2], box))):
+                    continue
+                labels[text] = None
+            else:
+                labels[text] = size, direction, box
+    return {name: row for name, row in labels.items() if row}
+
+
+def equal_width_typography(work: Path, context: dict, generated_pdf: Path) -> dict:
+    """Advisory measurements for a pixel-located source_context and a single-page plot."""
+    import pymupdf
+
+    if not isinstance(context, dict) or not generated_pdf:
+        return {}
+    try:
+        work = Path(work).resolve()
+        relative = Path(context["source"])
+        if relative.anchor or ".." in relative.parts:
+            return {}
+        source, output = work / relative, Path(generated_pdf)
+        if (not source.resolve().is_relative_to(work)
+                or any(p.suffix.lower() != ".pdf" or p.is_symlink() or not p.is_file()
+                       for p in (source, output))):
+            return {}
+        number = context["page"]
+        crop = pymupdf.Rect(context["crop_pt"])
+        if (type(number) is not int or number < 1 or crop.is_empty or crop.is_infinite
+                or not all(math.isfinite(v) for v in crop)):
+            return {}
+        masked = None
+        if context.get("white_edge_change_xyxy"):
+            # Mask coordinates are local to the rendered panel, in pixels.
+            pixels = pymupdf.Rect(context["crop_xyxy"])
+            local = pymupdf.Rect(0, 0, pixels.width, pixels.height)
+            masked = pymupdf.Rect(context["white_edge_change_xyxy"]) * local.torect(crop)
+        with pymupdf.open(source) as paper, pymupdf.open(output) as plot:
+            if (not paper.is_pdf or not plot.is_pdf or paper.needs_pass or plot.needs_pass
+                    or number > len(paper) or len(plot) != 1):
+                return {}
+            page, preview = paper[number - 1], plot[0]
+            # Rendering rounds out to the next pixel at the right and bottom.
+            if not (page.rect + (0, 0, 1, 1)).contains(crop) or preview.rect.is_empty:
+                return {}
+            original = _unique_pdf_labels(page, crop, masked)
+            generated = _unique_pdf_labels(preview, preview.rect)
+            width = preview.rect.width
+    except (AssertionError, KeyError, OSError, RuntimeError, TypeError, ValueError, IndexError, OverflowError):
+        return {}
+
+    pairs = []
+    for text in original.keys() & generated.keys():
+        ref, (x, y), _ = original[text]
+        got, (u, v), _ = generated[text]
+        if x * u + y * v > .999:
+            pairs.append(((got / width) / (ref / crop.width), text, ref, got))
+    if not pairs:
+        return {}
+    pairs.sort()
+    ratio = median(row[0] for row in pairs)
+    # Keep headings and annotations visible even if one size dominates the labels.
+    indices = {0, len(pairs) // 2, len(pairs) - 1}
+    styles = {(round(pairs[i][2], 2), round(pairs[i][3], 2)) for i in indices}
+    for i, (_, _, ref, got) in enumerate(pairs):
+        style = round(ref, 2), round(got, 2)
+        if len(indices) < 6 and style not in styles:
+            indices.add(i)
+            styles.add(style)
+    examples = []
+    for i in sorted(indices):
+        value, label, ref, got = pairs[i]
+        examples.append({"label": label, "reference_pt": round(ref, 3), "generated_pt": round(got, 3),
+                         "ratio": round(value, 4), "if_same_canvas_font_pt": round(got / value, 3)})
+    return {
+        "source_page": number, "source_crop_pt": list(crop), "generated_width_pt": round(width, 3),
+        "unique_matches": len(pairs), "median_ratio": round(ratio, 4),
+        "ratio_range": [round(pairs[0][0], 4), round(pairs[-1][0], 4)], "examples": examples,
+        "if_same_fonts_canvas_width_mm": round(width * ratio * 25.4 / 72, 2),
+        "note": "Generated / reference PDF font size at equal displayed width (full generated page "
+                "vs verified reference crop). Above 1 means larger generated text. Only for a common "
+                "scale error, keep fonts fixed and multiply both canvas dimensions by the ratio, "
+                "or keep the canvas fixed and divide fonts by it. Check sparse or mixed matches "
+                "locally. Margins, glyph shape, weight, outlined and raster text require visual review.",
+    }
 
 
 def _match(parent: Image.Image, panel: Image.Image, rerender=None):
