@@ -84,6 +84,14 @@ def summarize(case):
     evidence = "待核实"
     if classification:
         evidence = "来源就绪" if classification[1].upper() == "SOURCE_READY" else "近似重建"
+    # This receipt lives beside inputs.json, outside the worker's mount.
+    # Keep human/independent checks distinct from a model's source claim.
+    review = read(case / "host_review.json")
+    review_label = "待核实"
+    if (review.get("commit") and review.get("commit") == inputs.get("commit")
+            and review.get("image_id") == inputs.get("image_id") and inputs.get("image_id")):
+        review_label = {"RETEST": "需复测", "CONSISTENT": "输入核对一致",
+                        "PARTIAL": "部分核实"}.get(review.get("outcome"), "待核实")
     rounds = [read(p) for p in work.glob("visual_audit/round_*/critique_round_*.json")]
     scores = [item.get("overall_score", "—") for item in sorted(rounds, key=lambda item: item.get("round_index", 0))]
     attempts = sum(max(0, len(stage.get("attempts", [])) - 1) for stage in stages.values())
@@ -96,19 +104,21 @@ def summarize(case):
     cached = usage.get("cached_input", 0) / max(1, usage.get("input", 0))
     events = incidents(case / "run.log")
     counts = "，".join(f"{k} × {v}" for k, v in events.most_common())
-    return [case.name, inputs.get("commit", "")[:7], status or "等待记录", evidence,
+    return [case.name, inputs.get("commit", "")[:7], status or "等待记录", evidence, review_label,
             f"{elapsed:.1f}", f"{budget.get('used', 0)}/{budget.get('limit', '—')}",
             attempts, " → ".join(map(str, scores)) or "—", f"{usage.get('total', 0):,}",
             f"{cached:.0%}" if usage.get("input") else "—", counts or "—"]
 
 
 def render(root):
-    headers = ("任务", "版本", "阶段", "智能体来源声明", "分钟", "步数", "阶段重试", "视觉评分", "总 tokens", "输入缓存", "日志中观察到的异常")
+    headers = ("任务", "版本", "阶段", "智能体来源声明", "独立数据复核", "分钟", "步数", "阶段重试", "视觉评分", "总 tokens", "输入缓存", "日志中观察到的异常")
     cases = sorted(p for p in root.iterdir() if re.fullmatch("case[0-9]+", p.name) and p.is_dir())
     rows = []
     for case in cases:
         cells = [escape(str(x)) for x in summarize(case)]
         cells[0] = f'<a href="{case.name}/inputs.json">{case.name}</a>'
+        if cells[4] != "待核实":
+            cells[4] = f'<a href="{case.name}/host_review.json">{cells[4]}</a>'
         rows.append("<tr>" + "".join(f"<td>{x}</td>" for x in cells) + "</tr>")
     return f"""<!doctype html><html lang="zh-CN"><meta charset="utf-8">
 <meta http-equiv="refresh" content="30"><title>盲测运行汇总</title>
@@ -118,7 +128,7 @@ table{{border-collapse:collapse;width:100%}}td:last-child{{max-width:24em}}</sty
 <h1>盲测运行汇总</h1><p>最近统计 {datetime.datetime.now():%Y-%m-%d %H:%M:%S}</p>
 <table><tr>{''.join('<th>'+v+'</th>' for v in headers)}</tr>{''.join(rows)}</table>
 <p>只统计已启动任务。耗时截至最近一次程序进度上报，重试按已写入阶段记录的次数计算。
-来源声明需另行核实。视觉评分来自自动评审，交付校验核对 ZIP 的 SHA-256。
+数据复核独立于交付校验。视觉评分来自自动评审，交付校验核对 ZIP 的 SHA-256。
 工具异常按日志摘要计数，包含已恢复的请求，不能直接视为任务失败。</p></html>"""
 
 

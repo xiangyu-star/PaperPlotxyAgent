@@ -32,7 +32,13 @@ class BlindTrialTests(unittest.TestCase):
             digest = hashlib.sha256(archive.read_bytes()).hexdigest()
             archive.with_suffix(".zip.sha256").write_text(digest + "  plot.zip")
             (case / "result.json").write_text(json.dumps({"status": "COMPLETED", "detail": digest}))
+            stamp = {"commit": "abc123", "image_id": "sha256:123"}
+            (case / "inputs.json").write_text(json.dumps(stamp))
+            (case / "host_review.json").write_text(json.dumps({**stamp, "outcome": "RETEST"}))
             page = render(root)
+            self.assertIn("需复测", page)
+            (case / "inputs.json").write_text(json.dumps({**stamp, "image_id": "sha256:new"}))
+            self.assertNotIn("需复测", render(root))
             self.assertNotIn("private-", page)
             for value in ("近似重建", "HTTP 403", "交付校验通过"):
                 self.assertIn(value, page)
