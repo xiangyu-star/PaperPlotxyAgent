@@ -53,13 +53,16 @@ def display_value(v):
         return v or '""'
     return json.dumps(v, ensure_ascii=False, separators=(",", ":"))
 
+def raw_field(text):
+    return text.replace("\r", r"\r").replace("\n", r"\n").replace("\t", r"\t")
+
 params = json.loads(Path("backend_contract.json").read_bytes())["parameters"]
 groups = {}
 for p in params:
     groups.setdefault(p["group"], []).append([p["name"], display_value(p["default"]), p["__MEANING__"]])
 for group, rows in groups.items():
     data = escape(json.dumps(rows, ensure_ascii=False))
-    raw = escape("\n".join("\t".join(row) for row in rows))
+    raw = escape("\n".join("\t".join(map(raw_field, row)) for row in rows))
     display(HTML(f'<h2>{escape(group)}</h2><pre data-parameter-rows="{data}"><code>{raw}</code></pre>'))
 """
 
@@ -69,11 +72,16 @@ display_value <- function(x) {
   if (is.character(x) && length(x) == 1) return(if (nzchar(x)) x else '""')
   as.character(jsonlite::toJSON(x, auto_unbox = TRUE, null = "null", digits = NA))
 }
+raw_row <- function(row) {
+  row <- gsub("\r", "\\r", row, fixed = TRUE)
+  row <- gsub("\n", "\\n", row, fixed = TRUE)
+  paste(gsub("\t", "\\t", row, fixed = TRUE), collapse = "\t")
+}
 group <- vapply(params, function(x) x$group, character(1))
 for (label in unique(group)) {
   rows <- lapply(params[group == label], function(x) c(x$name, display_value(x$default), x$__MEANING__))
   data <- jsonlite::toJSON(rows, auto_unbox = FALSE)
-  raw <- paste(vapply(rows, paste, character(1), collapse = "\t"), collapse = "\n")
+  raw <- paste(vapply(rows, raw_row, character(1)), collapse = "\n")
   cat("\n\n## ", label, "\n\n", '<pre data-parameter-rows="',
       htmltools::htmlEscape(data, attribute = TRUE), '"><code>',
       htmltools::htmlEscape(raw), "</code></pre>\n\n", sep = "")

@@ -787,6 +787,27 @@ class ReproductionTests(unittest.TestCase):
                 for i in (12, 13):
                     self.assertIn("| --- | --- |", chapters[i])
 
+    def test_parameter_table_retains_controls_only_in_structured_rows(self):
+        import runpy
+        import shutil
+        from bs4 import BeautifulSoup
+        template = runpy.run_path(str(SCRIPTS / "new_case.py"))
+        value = "A & B\nC\tD\rE"
+        spec = {"parameters": [{"group": "G", "name": "caption", "default": value, "meaning": "Title"}]}
+        (self.root / "backend_contract.json").write_text(json.dumps(spec), encoding="utf8")
+        py = template["PY_PARAMETERS"].replace("from IPython.display import HTML, display",
+                                             "HTML = str\ndisplay = print")
+        commands = [([sys.executable], "rows.py", py)]
+        rscript = shutil.which("Rscript")
+        if rscript:
+            commands.append(([rscript, "--vanilla"], "rows.R", "p <- identity\n" + template["R_PARAMETERS"]))
+        for command, name, script in commands:
+            (self.root / name).write_text(script.replace("__MEANING__", "meaning"), encoding="utf8")
+            output = subprocess.check_output([*command, name], cwd=self.root)
+            pre = BeautifulSoup(output, "html.parser").pre
+            self.assertEqual(json.loads(pre["data-parameter-rows"]), [["caption", value, "Title"]])
+            self.assertEqual(pre.code.get_text(), "caption\t" + r"A & B\nC\tD\rE" + "\tTitle")
+
     def test_unicode_checks_ignore_bundled_scripts(self):
         from tools.notebook_report_renderer import inspect_rendered_html_health, analysis_environment
         page = self.root / "test.html"
@@ -1020,6 +1041,35 @@ class ReproductionTests(unittest.TestCase):
         params[7].pop("meaning_cn")
         path.write_text(json.dumps({"parameters": params}))
         self.assertIn("meaning_cn", parameter_issue(self.package))
+
+    def test_compact_outputs_checked_before_writing_manuals(self):
+        from agent.react_tool_agent import compact_output_issue
+        target = self.package / "example_output"
+        target.mkdir(parents=True)
+        for name in ("preview.png", "preview.pdf"):
+            (target / name).touch()
+        spec = {"delivery_profile": "compact"}
+        self.assertIn("required_outputs", compact_output_issue(self.package, spec))
+        spec["required_outputs"] = ["preview.png", r"example_output\preview.pdf"]
+        self.assertFalse(compact_output_issue(self.package, spec))
+        spec["required_outputs"][0] = "../preview.png"
+        self.assertIn("../preview.png", compact_output_issue(self.package, spec))
+        spec["delivery_profile"] = "evidence"
+        self.assertFalse(compact_output_issue(self.package, spec))
+
+    def test_manual_handoff_flags_stale_family_and_multiline_defaults(self):
+        from agent.react_tool_agent import manual_contract_notes
+        self.package.mkdir()
+        contract = self.package / "backend_contract.json"
+        spec = {"package_identity": {"plot_family": "density"},
+                "parameters": [{"default": "First\nSecond"}]}
+        contract.write_text(json.dumps(spec))
+        notes = manual_contract_notes(self.package, ["prior_cn.ipynb", "prior_en.ipynb"])
+        self.assertIn("density_cn", notes)
+        self.assertIn("data-parameter-rows", notes)
+        spec["parameters"][0]["default"] = r"First\nSecond"
+        contract.write_text(json.dumps(spec))
+        self.assertFalse(manual_contract_notes(self.package, ["density_cn.Rmd", "density_en.html"]))
 
     def test_session_metadata_and_partials_are_not_source_material(self):
         from tools.pipeline_status import pipeline_session

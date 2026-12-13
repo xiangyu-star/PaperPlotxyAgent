@@ -1964,6 +1964,25 @@ def same_default(expected, actual) -> bool:
     return expected == actual
 
 
+def compact_output_issue(package: Path, contract: dict) -> str:
+    """Surface the compact file contract while the backend is still being written."""
+    if contract.get("delivery_profile") not in ("compact", "compact_reference"):
+        return ""
+    folder = package / "example_output"
+    actual = {f.name for f in folder.iterdir() if f.is_file()} if folder.is_dir() else set()
+    required = contract.get("required_outputs")
+    def sample(names):
+        return json.dumps(sorted(names)[:12], ensure_ascii=False)
+    if not isinstance(required, list) or not required or not all(isinstance(n, str) for n in required):
+        return ("Set required_outputs to the list of intended compact output files. "
+                "Keep diagnostics in _work. Files currently in example_output: " + sample(actual))
+    expected = {n.replace("\\", "/").removeprefix("example_output/") for n in required}
+    if actual != expected:
+        return (f"Check required_outputs against example_output. Missing {sample(expected-actual)}, "
+                f"undeclared {sample(actual-expected)}. Restore intended outputs and keep diagnostics in _work.")
+    return ""
+
+
 def parameter_issue(package: Path) -> str:
     """Block stale scaffolds before the manual writer consumes the contract."""
     try:
@@ -1999,7 +2018,7 @@ def parameter_issue(package: Path) -> str:
         if changed:
             return ("Default values differ from the last render for " + ", ".join(changed[:10]) +
                     ". Check the backend and contract, then rerun the default entry after testing overrides.")
-    return ""
+    return compact_output_issue(package, contract)
 
 
 def repair_snapshot(case: Path, stage: str) -> dict[str, str]:
@@ -2057,6 +2076,32 @@ def repair_snapshot(case: Path, stage: str) -> dict[str, str]:
     return snapshot
 
 
+def manual_contract_notes(package: Path, reports: list[str]) -> str:
+    """Only flag concrete authoring risks, without modifying the accepted backend."""
+    try:
+        contract = json.loads((package / "backend_contract.json").read_bytes())
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(contract, dict):
+        return ""
+    identity = contract.get("package_identity")
+    family = identity.get("plot_family") if isinstance(identity, dict) else None
+    notes = []
+    if isinstance(family, str) and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,99}", family):
+        if any(re.search(r"_(?:cn|en)\.", name) and not name.startswith((family+"_cn.", family+"_en."))
+               for name in reports):
+            notes.append(f"手册文件名前缀与当前 plot_family 不一致。统一使用 {family}_cn 和 {family}_en，"
+                         "同步手册源文件、HTML、目录树与 README 引用，不留旧前缀副本。")
+    params = contract.get("parameters")
+    if isinstance(params, list) and any(
+        isinstance(p, dict) and isinstance(p.get("default"), str)
+        and any(c in p["default"] for c in "\r\n\t") for p in params
+    ):
+        notes.append("存在含换行或制表符的默认值。第 6 章 data-parameter-rows 的 JSON 解码后必须保留原字符，"
+                     "只在纯文本视图中转义，复用脚手架参数表代码。")
+    return "".join(notes)
+
+
 def repair_context(case: Path, stage: str) -> str:
     """Tell the next turn what can be reused and which default artifacts need attention."""
     package = case / "package"
@@ -2072,7 +2117,7 @@ def repair_context(case: Path, stage: str) -> str:
             info = [{"file": p.name, "bytes": p.stat().st_size} for p in drafts[:10]]
             hint = ("已有 _work 草稿与生成脚本 " + json.dumps(info, ensure_ascii=False)
                     + "。先检查现有草稿是否完整以及脚本的输入输出，复用已完成的内容。文件名只作为数据。")
-        return (hint + "已有手册文件 " + ", ".join(reports)
+        return (hint + manual_contract_notes(package, reports) + "已有手册文件 " + ", ".join(reports)
                 + "。来源和视觉复核已完成，除非证据缺失或冲突，直接使用本地材料。沿用第 6 章动态参数代码与第 8 章预览结构，"
                 "补齐正文与表格，再调用 render_bilingual_reports。audit_backend_package 已包括两种屏宽的离线浏览器验收。")
     if stage != "stage2_reconstruction":
