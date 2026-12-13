@@ -875,6 +875,19 @@ class ReproductionTests(unittest.TestCase):
             (self.work / "table.csv").write_text("group,value\\nexample,1")
             self.assertFalse(stage_issue("stage1_discovery", self.case, ready))
 
+    def test_color_centers_flag_reversed_layout_without_scoring_it(self):
+        import numpy as np
+        from tools.visual_critic import color_layout
+        data = np.full((40, 40, 3), 220, dtype=np.uint8)
+        self.assertEqual(color_layout(data), {})
+        data[:20, :20] = [220, 10, 10]
+        data[20:, 20:] = [50, 170, 190]
+        centers = color_layout(data)
+        self.assertEqual(centers["red"], [25, 25])
+        self.assertEqual(centers["cyan"], [75, 75])
+        self.assertEqual(color_layout(data[:, ::-1])["red"], [75, 25])
+        self.assertEqual(color_layout((data.astype(float) + 255)/2), centers)
+
     def test_visual_binding(self):
         review = self.work / "visual_audit/round_1/critique_round_1.json"
         review.parent.mkdir(parents=True)

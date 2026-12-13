@@ -139,6 +139,32 @@ def _box_iou(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> floa
     return inter / float(area_a + area_b - inter)
 
 
+def color_layout(rgb: np.ndarray) -> dict:
+    """Chroma-weighted centers as canvas percentages, not a pixel-matching gate.
+
+    Split each pixel's chroma between its dominant primary and nearest
+    secondary. Neutral scaffolding and compression noise carry no weight.
+    """
+    data = np.asarray(rgb, dtype=np.float32)
+    height, width = data.shape[:2]
+    hi, lo = data.max(axis=2), data.min(axis=2)
+    middle = data.sum(axis=2) - hi - lo
+    active = hi - lo >= 24
+    centers = {}
+    for idx, (primary, secondary) in enumerate((("red", "cyan"), ("green", "magenta"), ("blue", "yellow"))):
+        channel = data[:, :, idx]
+        for name, weight in [(primary, channel - middle), (secondary, middle - channel)]:
+            weight = np.where(active, np.maximum(weight, 0), 0)
+            x_mass, y_mass = weight.sum(axis=0), weight.sum(axis=1)
+            mass = float(x_mass.sum())
+            if mass < 0.0005 * height * width * 255:
+                continue
+            x = 100 * np.dot(x_mass, np.arange(width) + 0.5) / (width * mass)
+            y = 100 * np.dot(y_mass, np.arange(height) + 0.5) / (height * mass)
+            centers[name] = [round(float(x), 1), round(float(y), 1)]
+    return centers
+
+
 def build_visual_diff_artifacts(
     generated_image: str | Path,
     reference_image: str | Path,
@@ -311,6 +337,9 @@ def build_visual_diff_artifacts(
     return {
         "metrics": {
             "canvas_size": [cw, ch],
+            "color_centers_pct_xy_from_top_left": {
+                "generated": color_layout(gen_arr), "reference": color_layout(ref_arr),
+            },
             "generated_size": [gen_raw.width, gen_raw.height],
             "reference_size": [ref_raw.width, ref_raw.height],
             "aspect_ratio_generated": round(gen_raw.width / max(gen_raw.height, 1), 4),
@@ -412,6 +441,8 @@ def critique_figure_pair(
     user_prompt = (
         f"Visual QA Round: {round_index}\n"
         f"Figure Context: {figure_context or 'Scientific figure reproduction'}\n"
+        "Use color centers to inspect reversed order, orientation or palette mapping. "
+        "Centers can also shift with different data. Do not force coordinates or alter data to match them.\n"
         f"Quantitative Alignment Metrics: {json.dumps(diff_info['metrics'], ensure_ascii=False)}\n"
         f"Deterministic PDF Text Collision & Clipping Audit: {json.dumps(text_audit_summary, ensure_ascii=False)}\n"
         f"Auto-Detected Top-4 Color/Spatial Discrepancy Hotspots:\n{hotspots_desc}\n\n"
