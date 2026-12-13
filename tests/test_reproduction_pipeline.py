@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 import zipfile
 
 from PIL import Image
@@ -78,6 +78,19 @@ class ReproductionTests(unittest.TestCase):
         self.assertFalse(supplement["figure_term_matches"])
         main = scan_repository(self.work, "Figure 8B")
         self.assertEqual(main["figure_term_matches"][0]["cell_number"], 1)
+
+    def test_rate_limit_respects_cooldown_and_stops_on_quota(self):
+        from providers.openai_provider import _post_with_rate_limit, APIError
+        busy = Mock(status_code=429, headers={"Retry-After": "12"}, text="rate limited")
+        success = Mock(status_code=200)
+        quota = Mock(status_code=429, text="insufficient_quota")
+        with patch("providers.openai_provider.requests.post", side_effect=[busy, success, quota]), \
+                patch("providers.openai_provider.time.sleep") as sleep:
+            self.assertIs(_post_with_rate_limit("endpoint"), success)
+            self.assertGreaterEqual(sleep.call_args.args[0], 12)
+            with self.assertRaises(APIError):
+                _post_with_rate_limit("endpoint")
+            self.assertEqual(sleep.call_count, 1)
 
     def test_bounded_context_keeps_tool_pairs(self):
         from agent.react_tool_agent import bounded_context

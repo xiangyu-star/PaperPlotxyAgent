@@ -1,6 +1,8 @@
 import json
 import os
 import re
+import random
+import time
 from pathlib import Path
 
 import requests
@@ -8,6 +10,29 @@ from dotenv import load_dotenv
 
 from .kimi_vision import FIGURE_ANALYSIS_SYSTEM_PROMPT
 from .llm_provider import LLMProvider, ConfigurationError, APIError
+
+
+def _post_with_rate_limit(endpoint: str, **kwargs) -> requests.Response:
+    """Respect server cooldowns across text, tool and vision requests without retrying billing errors."""
+    for attempt in range(4):
+        response = requests.post(endpoint, **kwargs)
+        if response.status_code != 429:
+            return response
+        if re.search(r"insufficient_quota|billing_hard_limit|quota exhausted", response.text, re.I):
+            raise APIError("Provider quota exhausted. Check billing before retrying.")
+        if attempt == 3:
+            return response
+        delay = 10.0 * 2 ** attempt
+        header = response.headers.get("Retry-After", "").strip()
+        hint = re.search(r"try again in\s+([\d.]+)\s*(ms|s|m)\b", response.text, re.I)
+        if re.fullmatch(r"\d+(?:\.\d+)?", header):
+            delay = float(header)
+        elif hint:
+            delay = float(hint[1]) * {"ms": 0.001, "s": 1.0, "m": 60.0}[hint[2].lower()]
+        if delay > 180:
+            raise APIError("Provider requested an extended cooldown. Resume from the saved stage later.")
+        time.sleep(max(1, delay) + random.uniform(0.1, 1.5))
+    raise AssertionError("Unexpected retry state")
 
 
 class OpenAIProvider(LLMProvider):
@@ -159,8 +184,8 @@ class OpenAIProvider(LLMProvider):
         data: dict | None = None
         for attempt in range(1, 4):
             try:
-                resp = requests.post(endpoint, **req_kwargs)
-                if resp.status_code in (429, 500, 502, 503, 504) and attempt < 3:
+                resp = _post_with_rate_limit(endpoint, **req_kwargs)
+                if resp.status_code in (500, 502, 503, 504) and attempt < 3:
                     time.sleep(2 * attempt)
                     continue
                 resp.raise_for_status()
@@ -395,8 +420,8 @@ class OpenAIProvider(LLMProvider):
             data: dict | None = None
             for attempt in range(1, 4):
                 try:
-                    resp = requests.post(endpoint, json=payload, **req_base)
-                    if resp.status_code in (429, 500, 502, 503, 504) and attempt < 3:
+                    resp = _post_with_rate_limit(endpoint, json=payload, **req_base)
+                    if resp.status_code in (500, 502, 503, 504) and attempt < 3:
                         time.sleep(2 * attempt)
                         continue
                     resp.raise_for_status()
@@ -502,7 +527,7 @@ class OpenAIProvider(LLMProvider):
             req_kwargs["proxies"] = {"http": "", "https": ""}
 
         try:
-            resp = requests.post(endpoint, **req_kwargs)
+            resp = _post_with_rate_limit(endpoint, **req_kwargs)
             resp.raise_for_status()
             data = resp.json()
             choices = data.get("choices", [])
@@ -555,7 +580,7 @@ class OpenAIProvider(LLMProvider):
             req_kwargs["proxies"] = {"http": "", "https": ""}
 
         try:
-            resp = requests.post(endpoint, **req_kwargs)
+            resp = _post_with_rate_limit(endpoint, **req_kwargs)
             resp.raise_for_status()
             data = resp.json()
             choices = data.get("choices", [])
