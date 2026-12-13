@@ -106,7 +106,8 @@ def summarize(case):
     result = read(case / "result.json")
     progress = read(work / "progress.json")
     handoff = read(work / "stage_handoff.json")
-    budget = progress.get("budget") or handoff.get("budget", {})
+    budget = ((handoff.get("budget") if result.get("status") else None)
+              or progress.get("budget") or handoff.get("budget", {}))
     usage = budget.get("reported_tokens", {})
     stages = handoff.get("stages", {})
     source = stages.get(STAGES[0], {}).get("answer_excerpt", "")
@@ -137,9 +138,15 @@ def summarize(case):
     elapsed = max(0, (progress.get("updated", 0) - progress.get("started", 0)) / 60) if progress.get("started") else 0
     cached = usage.get("cached_input", 0) / max(1, usage.get("input", 0))
     events = incidents(case / "run.log")
+    if usage.get("rate_limits"):
+        events["接口限流"] += usage["rate_limits"]
     for event in budget.get("events", []):
         if event.get("event") == "planner_retry":
             events["请求重试"] += 1
+    if result.get("status") == "ERROR":
+        latest = next(reversed(stages.values()), {})
+        if latest.get("issue") in {"HTTP 429", "extended_cooldown"}:
+            status = "接口限流中断"
     if not status or not result.get("status"):
         if progress.get("tool") == "download_to_job":
             try:
@@ -150,6 +157,8 @@ def summarize(case):
                 pass
     status = {"ERROR": "执行异常", "MAX_STEPS_REACHED": "步数用尽"}.get(status, status)
     counts = "，".join(f"{k} × {v}" for k, v in events.most_common())
+    if usage.get("cooldown_seconds"):
+        counts += f"（等待 {usage['cooldown_seconds']} 秒）"
     return [case.name, inputs.get("commit", "")[:7], status or "等待记录", evidence, review_label,
             f"{elapsed:.1f}", f"{budget.get('used', 0)}/{budget.get('limit', '—')}",
             attempts, visual, host_visual, typography, " → ".join(map(str, scores)) or "—", f"{usage.get('total', 0):,}",

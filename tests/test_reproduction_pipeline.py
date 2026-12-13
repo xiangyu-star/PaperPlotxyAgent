@@ -359,6 +359,27 @@ class ReproductionTests(unittest.TestCase):
                 _post_with_rate_limit("endpoint")
             self.assertEqual(sleep.call_count, 1)
 
+    def test_cooldown_dates_and_bounded_pressure(self):
+        from providers.openai_provider import _post_with_rate_limit, APIError
+        responses = [Mock(status_code=429, text="slow", headers=headers) for headers in (
+            {"Retry-After": "Thu, 01 Jan 1970 00:01:40 GMT"}, {"retry-after-ms": "2000"},
+            {"Retry-After": "invalid"}, {}, {"Retry-After": "601"})]
+        usage = {}
+        with patch("providers.openai_provider.time.time", return_value=10), \
+                patch("providers.openai_provider.time.sleep") as sleep, \
+                patch("providers.openai_provider.requests.post", side_effect=responses) as send:
+            result = _post_with_rate_limit("endpoint", usage=usage)
+            self.assertEqual(result.status_code, 429)
+            self.assertEqual(send.call_count, 4)
+            self.assertEqual(usage["rate_limits"], 4)
+            self.assertNotIn("usage", send.call_args.kwargs)
+            self.assertEqual(sleep.call_count, 3)
+            for item, seconds in zip(sleep.call_args_list, [90, 2, 120]):
+                self.assertTrue(seconds <= item.args[0] < seconds + 2)
+            with self.assertRaises(APIError):
+                _post_with_rate_limit("endpoint")
+            self.assertEqual(sleep.call_count, 3)
+
     def test_bounded_context_keeps_tool_pairs(self):
         from agent.react_tool_agent import bounded_context
         history = [{"role": "system", "content": "instruction"},

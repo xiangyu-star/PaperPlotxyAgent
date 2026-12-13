@@ -3,6 +3,7 @@ import os
 import re
 import random
 import time
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 import requests
@@ -46,28 +47,49 @@ def request_failure(exc: Exception) -> tuple[str, bool]:
     return type(exc).__name__, False
 
 
-def _post_with_rate_limit(endpoint: str, **kwargs) -> requests.Response:
-    """Respect server cooldowns across text, tool and vision requests without retrying billing errors."""
+def _cooldown(response: requests.Response, attempt: int) -> float:
+    header = response.headers.get("Retry-After", "").strip()
+    if re.fullmatch(r"\d+(?:\.\d+)?", header):
+        return float(header)
+    if header:
+        try:
+            after = parsedate_to_datetime(header)
+            if after.tzinfo is not None:
+                return max(1.0, after.timestamp() - time.time())
+        except (TypeError, ValueError, OverflowError, OSError):
+            pass
+    millis = response.headers.get("retry-after-ms", "").strip()
+    if re.fullmatch(r"\d+(?:\.\d+)?", millis):
+        return float(millis) / 1000
+    hint = re.search(r"try again in\s+(\d+(?:\.\d+)?)\s*(ms|s|m)\b", response.text, re.I)
+    if hint:
+        return float(hint[1]) * {"ms": 0.001, "s": 1.0, "m": 60.0}[hint[2].lower()]
+    # Allow a longer quiet period on sustained pressure, without adding calls.
+    return (10, 30, 120)[attempt]
+
+
+def _post_with_rate_limit(endpoint: str, *, usage=None, **kwargs) -> requests.Response:
+    """Wait at the request boundary. Do not replay tools or retry billing failures."""
+    waited = 0.0
     for attempt in range(4):
         response = requests.post(endpoint, **kwargs)
         if response.status_code in (400, 402, 403, 429) and re.search(
-                r"insufficient_quota|billing_hard_limit|quota exhausted|insufficient balance|insufficient credits",
-                response.text, re.I):
+                r"insufficient_quota|billing_hard_limit|quota exhausted|insufficient balance|"
+                r"insufficient credits|余额不足|额度已用尽", response.text, re.I):
             raise QuotaExhausted("Provider quota exhausted. Check billing before retrying.")
         if response.status_code != 429:
             return response
+        if usage is not None:
+            usage["rate_limits"] = usage.get("rate_limits", 0) + 1
         if attempt == 3:
             return response
-        delay = 10.0 * 2 ** attempt
-        header = response.headers.get("Retry-After", "").strip()
-        hint = re.search(r"try again in\s+([\d.]+)\s*(ms|s|m)\b", response.text, re.I)
-        if re.fullmatch(r"\d+(?:\.\d+)?", header):
-            delay = float(header)
-        elif hint:
-            delay = float(hint[1]) * {"ms": 0.001, "s": 1.0, "m": 60.0}[hint[2].lower()]
-        if delay > 180:
+        delay = max(1, _cooldown(response, attempt)) + random.uniform(0.1, 1.5)
+        if waited + delay > 600:
             raise APIError("Provider requested an extended cooldown. Resume from the saved stage later.")
-        time.sleep(max(1, delay) + random.uniform(0.1, 1.5))
+        waited += delay
+        if usage is not None:
+            usage["cooldown_seconds"] = round(usage.get("cooldown_seconds", 0) + delay, 1)
+        time.sleep(delay)
     raise AssertionError("Unexpected retry state")
 
 
@@ -249,7 +271,7 @@ class OpenAIProvider(LLMProvider):
         for attempt in range(1, 4):
             try:
                 self._before_request()
-                resp = _post_with_rate_limit(endpoint, **req_kwargs)
+                resp = _post_with_rate_limit(endpoint, usage=self.usage, **req_kwargs)
                 if resp.status_code in (500, 502, 503, 504) and attempt < 3:
                     time.sleep(2 * attempt)
                     continue
@@ -487,7 +509,7 @@ class OpenAIProvider(LLMProvider):
             for attempt in range(1, 4):
                 try:
                     self._before_request()
-                    resp = _post_with_rate_limit(endpoint, json=payload, **req_base)
+                    resp = _post_with_rate_limit(endpoint, usage=self.usage, json=payload, **req_base)
                     if resp.status_code in (500, 502, 503, 504) and attempt < 3:
                         time.sleep(2 * attempt)
                         continue
@@ -596,7 +618,7 @@ class OpenAIProvider(LLMProvider):
 
         try:
             self._before_request()
-            resp = _post_with_rate_limit(endpoint, **req_kwargs)
+            resp = _post_with_rate_limit(endpoint, usage=self.usage, **req_kwargs)
             resp.raise_for_status()
             data = resp.json()
             self._record_usage(data)
@@ -651,7 +673,7 @@ class OpenAIProvider(LLMProvider):
 
         try:
             self._before_request()
-            resp = _post_with_rate_limit(endpoint, **req_kwargs)
+            resp = _post_with_rate_limit(endpoint, usage=self.usage, **req_kwargs)
             resp.raise_for_status()
             data = resp.json()
             self._record_usage(data)
