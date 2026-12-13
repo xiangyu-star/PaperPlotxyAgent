@@ -14,6 +14,7 @@ from PIL import Image
 from agent.react_tool_agent import (
     ReActToolAgent, build_default_registry, replay_archive, stage_issue, visual_issue,
 )
+from agent.step_budget import StepBudget
 from tools.literature_resolver import _parse_epmc_xml
 from tools.repo_scanner import scan_repository
 
@@ -634,6 +635,30 @@ class ReproductionTests(unittest.TestCase):
         self.assertNotIn("detailed", compact[3]["content"])
         self.assertEqual(history[3]["content"], review)
         self.assertEqual(compact[0]["_responses_output"], raw)
+
+    def test_duplicate_parameter_probe_is_not_rendered_twice(self):
+        registry = Mock()
+        registry.openai_tools.return_value = []
+        registry.execute.return_value = json.dumps({"ok": True, "status": {
+            "row_label_size": "image_changed"}})
+        provider = Mock()
+        provider.chat_with_tools.side_effect = [
+            {"role": "assistant", "tool_calls": [{
+                "id": "p1", "function": {"name": "probe_plot_parameters",
+                "arguments": '{"changes":{"row_label_size":6},"context":{}}'}}]},
+            {"role": "assistant", "tool_calls": [{
+                "id": "p2", "function": {"name": "probe_plot_parameters",
+                "arguments": '{"changes":{"row_label_size":6},"context":{}}'}}]},
+            {"role": "assistant", "content": "done"},
+        ]
+        agent = ReActToolAgent(provider=provider, registry=registry, project_root=self.root)
+        agent._case = self.case
+        agent._budget = StepBudget(stage="stage2_reconstruction")
+        result = agent.chat_turn("check", verbose=False)
+        self.assertEqual(result["status"], "completed")
+        registry.execute.assert_called_once()
+        duplicate = json.loads(agent.messages[-2]["content"])
+        self.assertEqual(duplicate["failure_kind"], "duplicate_probe")
 
     def test_compaction_headroom_preserves_prefix_and_full_history(self):
         agent = ReActToolAgent(provider=Mock(), registry=Mock(), system_prompt="task")

@@ -2712,6 +2712,7 @@ class ReActToolAgent:
         self._source_panel = {}
         self._recovery = SourceRecovery()
         self._allow_geometry = False
+        self._probe_fingerprints: set[str] = set()
 
     def _request_plan(self, **kwargs):
         """Recover interrupted planning without replaying any executed tools."""
@@ -2777,6 +2778,7 @@ class ReActToolAgent:
         self.messages = [{"role": "system", "content": self.system_prompt}]
         self.trace = []
         self._provider_view = []
+        self._probe_fingerprints.clear()
 
     def _model_messages(self, limit: int = 200000) -> list[dict]:
         # Start from the last compacted view so the reserved headroom is
@@ -3006,8 +3008,26 @@ class ReActToolAgent:
 
                 if self.progress_callback:
                     self.progress_callback(step=step, tool=fn_name)
-                observation = (json.dumps({"ok": False, "error": invalid_call}) if invalid_call
-                               else self.registry.execute(fn_name, parsed_args))
+                duplicate_probe = False
+                if not invalid_call and fn_name == "probe_plot_parameters":
+                    fingerprint = hashlib.sha256(
+                        json.dumps(parsed_args, ensure_ascii=False, sort_keys=True,
+                                   separators=(",", ":")).encode("utf-8")
+                    ).hexdigest()
+                    duplicate_probe = fingerprint in self._probe_fingerprints
+                    if not duplicate_probe:
+                        self._probe_fingerprints.add(fingerprint)
+                if invalid_call:
+                    observation = json.dumps({"ok": False, "error": invalid_call})
+                elif duplicate_probe:
+                    observation = json.dumps({
+                        "ok": False,
+                        "failure_kind": "duplicate_probe",
+                        "error": "This exact parameter probe already ran in the current reconstruction stage. "
+                                 "Use the existing receipt and change the plot or test a different binding.",
+                    })
+                else:
+                    observation = self.registry.execute(fn_name, parsed_args)
                 if budget and budget.stage == "stage1_discovery" and not invalid_call:
                     self._recovery.observe(fn_name, parsed_args, observation)
                 if verbose:
