@@ -265,6 +265,7 @@ def cmd_react_pipeline(args):
             delivery_profile=args.profile,
             reference_package=args.reference_package,
             source_panel=args.source_panel,
+            allow_published_geometry=args.allow_published_geometry,
             resume=args.resume,
             max_pipeline_steps=args.max_pipeline_steps,
             max_reported_tokens=args.max_reported_tokens,
@@ -356,6 +357,8 @@ def main():
     p_rpipe.add_argument("--resume", action="store_true", help="Revalidate checkpoints for the same paper, figure and profile")
     p_rpipe.add_argument("--reference-package", default="", help="Optional reference package path for manual/CSS alignment")
     p_rpipe.add_argument("--source-panel", default="", help="Optional user-provided target PNG/JPEG. Sends a preview to the configured model during discovery.")
+    p_rpipe.add_argument("--allow-published-geometry", action="store_true",
+                         help="Allow a documented approximate redraw from measurable published marks if data are unavailable.")
 
     args = parser.parse_args()
 

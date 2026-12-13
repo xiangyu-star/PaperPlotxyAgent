@@ -1,6 +1,7 @@
 """Find an exact raster crop within a task's original figure for visual QA."""
 from pathlib import Path
 
+import numpy as np
 from PIL import Image, ImageChops, ImageDraw
 
 
@@ -102,11 +103,95 @@ def source_context(work: Path, reference: Path, dest: Path, pdf_pages=()) -> dic
             if not box:
                 continue
             return {**_margin_image(parent, box, dest), "source": path.relative_to(work).as_posix(),
-                    "scale_estimates": print_scale(panel.width, parent.width)}
+                    "scale_estimates": print_scale(panel.width, parent.width),
+                    "outside_ink": _outside_raster_ink(parent, box)}
         except (OSError, ValueError, Image.DecompressionBombError):
             continue
     return {}
 
+
+def _outside_raster_ink(parent, box):
+    """Locate text-like dark ink along the middle of a verified raster margin."""
+    left, top, right, bottom = box
+    dx = max(8, min(80, round((right - left) * .10)))
+    dy = max(8, min(80, round((bottom - top) * .10)))
+    pad_x = round((right - left) * .15)
+    pad_y = round((bottom - top) * .15)
+    strips = {
+        "left": (max(0, left - dx), top + pad_y, left, bottom - pad_y),
+        "right": (right, top + pad_y, min(parent.width, right + dx), bottom - pad_y),
+        "top": (left + pad_x, max(0, top - dy), right - pad_x, top),
+        "bottom": (left + pad_x, bottom, right - pad_x, min(parent.height, bottom + dy)),
+    }
+    found = []
+    for edge, (x0, y0, x1, y1) in strips.items():
+        if x1 - x0 < 3 or y1 - y0 < 3:
+            continue
+        rgb = np.asarray(parent.crop((x0, y0, x1, y1)))
+        bright = rgb.max(axis=2)
+        ink = (bright < 205) & (bright - rgb.min(axis=2) < 38)
+        vertical = edge in ("left", "right")
+        if not vertical:
+            ink = ink.T
+        columns = np.flatnonzero(ink.any(axis=0))
+        runs = np.split(columns, np.flatnonzero(np.diff(columns) > 1) + 1)
+        for run in runs:
+            if len(run) < 3:
+                continue
+            cross_start, cross_end = int(run[0]), int(run[-1]) + 1
+            if (edge in {"left", "top"} and cross_start == 0
+                    or edge in {"right", "bottom"} and cross_end == ink.shape[1]):
+                continue
+            band = ink[:, cross_start:cross_end]
+            active = band.any(axis=1)
+            occupied = np.flatnonzero(active)
+            start, end = int(occupied[0]), int(occupied[-1]) + 1
+            if (start < 2 or end > len(active) - 2 or end - start < max(14, 2.5 * len(run))
+                    or np.count_nonzero(np.diff(active[start:end])) < 4
+                    or not .05 <= band[start:end].mean() <= .60):
+                continue
+            if vertical:
+                bounds = [x0 + cross_start, y0 + start, x0 + cross_end, y0 + end]
+            else:
+                bounds = [x0 + start, y0 + cross_start, x0 + end, y0 + cross_end]
+            found.append({"edge": edge, "bbox_px": bounds})
+    return found[:8]
+
+
+def _outside_pdf_text(page, clip):
+    """Find nearby, edge-aligned text without deciding which panel owns it."""
+    from pymupdf import Rect, TEXTFLAGS_DICT, TEXT_PRESERVE_IMAGES
+
+    found = []
+    for block in page.get_text("dict", flags=TEXTFLAGS_DICT & ~TEXT_PRESERVE_IMAGES)["blocks"]:
+        for line in block.get("lines", []):
+            phrase = " ".join("".join(span["text"] for span in line["spans"]).split())
+            if sum(char.isalpha() for char in phrase) < 2:
+                continue
+            word = Rect(line["bbox"]) * page.rotation_matrix
+            if word.width <= 0 or word.height <= 0 or word.intersects(clip):
+                continue
+            if word.height >= 1.4 * word.width:
+                start, end = clip.y0, clip.y1
+                along_start, along_end = word.y0, word.y1
+                candidates = (("left", clip.x0 - word.x1), ("right", word.x0 - clip.x1))
+                max_gap = min(2.5 * word.width, .12 * clip.width)
+            elif word.width >= 1.4 * word.height:
+                start, end = clip.x0, clip.x1
+                along_start, along_end = word.x0, word.x1
+                candidates = (("top", clip.y0 - word.y1), ("bottom", word.y0 - clip.y1))
+                max_gap = min(2.5 * word.height, .12 * clip.height)
+            else:
+                continue
+            center = (along_start + along_end) / 2
+            pad = (end - start) * .20
+            if not (start <= along_start and along_end <= end and start + pad <= center <= end - pad):
+                continue
+            for edge, gap in candidates:
+                if 0 <= gap <= max_gap:
+                    found.append({"edge": edge, "text": phrase[:100],
+                                  "bbox_pt": [round(v, 2) for v in word], "gap_pt": round(gap, 2)})
+    return sorted(found, key=lambda item: item["gap_pt"])[:8]
 
 def _margin_image(parent, box, dest):
     l, t, r, b = box
@@ -263,7 +348,7 @@ def _from_pdf(work, panel, dest, pdf_pages, scale_hint):
                             "crop_pt": [round(x, 2) for x in rect],
                             "scale_estimates": {"placed_width_mm": round(rect.width*mm, 2),
                                                 "placed_height_mm": round(rect.height*mm, 2)},
-                            "boundary_words": clipped[:12]}
+                            "boundary_words": clipped[:12], "outside_text": _outside_pdf_text(page, rect)}
         except (OSError, RuntimeError, ValueError):
             continue
     return {}

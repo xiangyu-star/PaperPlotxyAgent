@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 
 from tools.crop_context import source_context, print_scale
 from tools.visual_critic import SCORE_FLOORS, critique_figure_pair
@@ -149,6 +149,65 @@ class CropChecks(unittest.TestCase):
             changed.putpixel(xy, color)
             changed.save(self.reference)
             self.assertFalse(source_context(self.work, self.reference, dest, [(path, 1)]))
+
+    def test_rotated_pdf_axis_title_just_outside_crop_is_advisory(self):
+        import pymupdf
+
+        source = self.work / "paired_panels.pdf"
+        with pymupdf.open() as doc:
+            page = doc.new_page(width=260, height=230)
+            page.draw_rect((80, 55, 200, 180), fill=(.3, .4, .6))
+            page.draw_line((90, 70), (190, 165), color=(1, 1, 1), width=2)
+            page.insert_text((53, 159), "Percentage of cells", fontsize=11, rotate=90)
+            page.insert_text((19, 165), "Adjacent panel axis", fontsize=11, rotate=90)
+            page.insert_text((63, 24), "b", fontsize=13)
+            page.insert_text((188, 23), "Next panel", fontsize=11)
+            doc.save(source)
+        with pymupdf.open(source) as doc:
+            doc[0].get_pixmap(matrix=pymupdf.Matrix(3, 3),
+                              clip=pymupdf.Rect(62, 30, 216, 198)).save(self.reference)
+
+        result = source_context(self.work, self.reference, self.root / "margin.png", [(source, 1)])
+        self.assertEqual(result["boundary_words"], [])
+        self.assertEqual([(line["edge"], line["text"]) for line in result["outside_text"]],
+                         [("left", "Percentage of cells")])
+        provider = Mock()
+        for round_index, extent in enumerate(("complete", "incomplete"), 1):
+            provider.analyze_images_prompt.return_value = json.dumps({
+                "verdict": "PASS", "overall_score": 97, "reference_extent": extent,
+                "dimension_scores": dict(SCORE_FLOORS), "blocking_defects": [],
+            })
+            review = critique_figure_pair(
+                provider=provider, generated_image=self.reference, reference_image=self.reference,
+                output_dir=self.work / "visual_audit", round_index=round_index,
+                source_dir=self.work, pdf_pages=[(source, 1)],
+            )
+            self.assertEqual(review["reference_extent"], extent)
+            self.assertEqual(review["verdict"], "PASS" if extent == "complete" else "NEEDS_REFINEMENT")
+            prompt = provider.analyze_images_prompt.call_args.kwargs["user_prompt"]
+            self.assertIn("Percentage of cells", prompt)
+            self.assertIn("which panel the feature belongs to", prompt)
+            self.assertNotIn("Adjacent panel axis", prompt)
+
+    def test_raster_highlights_centered_margin_ink_without_neighbor_stroke_or_corner_tag(self):
+        sheet = Image.new("RGB", (420, 320), "white")
+        draw = ImageDraw.Draw(sheet)
+        draw.rectangle((125, 48, 327, 240), fill="#6c8dbd", outline="black")
+        draw.line((142, 70, 302, 223), fill="white", width=4)
+        draw.line((348, 0, 348, 319), fill="black", width=3)
+        font = ImageFont.load_default(size=15)
+        draw.text((65, 12), "b", fill="black", font=font)
+        label = Image.new("RGB", (120, 20), "white")
+        ImageDraw.Draw(label).text((2, 2), "Percentage of cells", fill="black", font=font)
+        sheet.paste(label.transpose(Image.Transpose.ROTATE_90), (55, 82))
+        sheet.save(self.work / "full.png")
+        sheet.crop((78, 24, 340, 283)).save(self.reference)
+        result = source_context(self.work, self.reference, self.root / "margin.png")
+        self.assertEqual(len(result["outside_ink"]), 1)
+        hit = result["outside_ink"][0]
+        self.assertEqual(hit["edge"], "left")
+        self.assertTrue(55 <= hit["bbox_px"][0] < hit["bbox_px"][2] <= 75)
+        self.assertTrue(82 <= hit["bbox_px"][1] < hit["bbox_px"][3] <= 202)
 
     def test_high_score_cannot_pass_with_missing_title(self):
         mock = Mock()

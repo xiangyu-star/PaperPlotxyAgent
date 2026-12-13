@@ -130,7 +130,7 @@ def command(runtime, jobs, image_id, task):
             "--workdir", "/app", image_id, "python", "-Bu", "-c", ENTRY, *task]
 
 
-def trial(paper, figure, style, target, preflight=False):
+def trial(paper, figure, style, target, preflight=False, *, allow_published_geometry=False):
     target = target.resolve()
     target.mkdir(parents=True, exist_ok=False)
     jobs = target / "jobs"
@@ -141,6 +141,8 @@ def trial(paper, figure, style, target, preflight=False):
     image_id = subprocess.check_output(["docker", "image", "inspect", IMAGE, "--format", "{{.Id}}"]).decode().strip()
     task = ["--preflight"] if preflight else ["react-pipeline", paper, figure, "--case-name", "trial",
                                               "--reference-package", "/app/"+STYLE]
+    if allow_published_geometry and not preflight:
+        task.append("--allow-published-geometry")
     credentials = {} if preflight else {k: os.environ[k] for k in (
         "OPENAI_API_KEY", "OPENAI_MODEL", "OPENAI_BASE_URL", "OPENAI_REASONING_EFFORT",
         "OPENAI_STRICT_MODEL") if k in os.environ}
@@ -186,10 +188,12 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path)
     parser.add_argument("--paper")
     parser.add_argument("--figure")
+    parser.add_argument("--allow-published-geometry", action="store_true")
     args = parser.parse_args()
     if args.build:
         build()
     elif args.output and args.style and (args.preflight or (args.paper and args.figure)):
-        print(trial(args.paper, args.figure, args.style, args.output, args.preflight))
+        print(trial(args.paper, args.figure, args.style, args.output, args.preflight,
+                    allow_published_geometry=args.allow_published_geometry))
     else:
         parser.error("Specify --build or --style and --output plus either --preflight or --paper and --figure")

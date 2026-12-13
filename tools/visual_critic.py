@@ -639,6 +639,19 @@ def critique_figure_pair(
             "point-size target, examine physical canvas width before changing point size. "
             "Evaluate equal-size letter height relative to the plot body."
         )
+        outside_text = context.get("outside_text", [])
+        outside_ink = context.get("outside_ink", [])
+        if outside_text or outside_ink:
+            user_prompt += (
+                f"\nInspect these features lying just outside the verified crop: "
+                f"PDF text in original page points {outside_text}; raster ink in original pixels {outside_ink}. "
+                "Use the edge and original bounds to locate the features in source_context. "
+                "These are possible omitted axis titles, units, or neighboring panel content. "
+                "Follow the axis or leader line to identify which panel the feature belongs to. "
+                "If it belongs to the target panel, specify the edge, missing feature, and how far to extend "
+                "the crop before updating the plot and repeating review. An adjacent observation alone does "
+                "not establish a missing element. Leave out neighboring features and deliberately omitted panel letters."
+            )
         if context.get("white_edge_change_xyxy"):
             user_prompt += (
                 f"\nThe reference differs from the original PDF at pixel bounds {context['white_edge_change_xyxy']} "
@@ -665,6 +678,8 @@ def critique_figure_pair(
         local = {
             "metrics": diff_info["metrics"], "text_collision_audit": text_audit_summary,
             "source_boundary_words": context.get("boundary_words", []),
+            "source_outside_text": context.get("outside_text", []),
+            "source_outside_ink": context.get("outside_ink", []),
             "hotspots": [{k: h[k] for k in ("id", "location", "bbox_norm")} for h in diff_info["hotspots"]],
             "label_guidance": label_hint,
         }

@@ -50,12 +50,14 @@ from tools.notebook_report_renderer import (
 )
 from tools.repo_checkout import checkout, checkout_info
 from tools.repo_scanner import figure_key, find_figure, scan_repository
-from tools.planner_view import prepare_source_panel, preview_message, source_panel_message
+from tools.planner_view import measurement_message, prepare_source_panel, preview_message, source_panel_message
+from tools.published_panel import measure_panel
 from tools.parameter_bindings import r_lookup_hints
 from tools.reference_outline import outline_issues, parameter_table_issues, reference_outline
 from tools.visual_critic import critique_figure_pair, orientation_check
 from tools.pdf_text_audit import audit_pdf_text_collisions, compare_label_layouts
 from agent.step_budget import PREVIEW_PDF, PREVIEW_PNG, StepBudget
+from agent.source_recovery import SourceRecovery
 from providers.llm_provider import APIError, QuotaExhausted, TokenBudgetReached
 
 
@@ -74,7 +76,9 @@ DEFAULT_SYSTEM_PROMPT = (
     "were NOT published, AUTOMATICALLY explore public upstream GEO/Zenodo/supplementary tables, independently reconstruct the "
     "missing contrasts transparently, proceed end-to-end without pausing for human approval, declare `status='APPROXIMATE_PUBLIC_RECONSTRUCTION'`, "
     "and label EVERY input's exact provenance class (`AUTHOR_DERIVED` vs `PUBLIC_RECONSTRUCTION`). Never claim `COMPLETE` or `AUTHOR_EXACT`.\n"
-    "     (c) Priority 3: Report `BLOCKED` when required data cannot be recovered after checking available public sources. Distinguish network/access failures from missing evidence.\n"
+    "     (c) If the task explicitly permits PUBLISHED_GEOMETRY, evaluate measured published marks as a separate approximate drawing input after checking better data. "
+    "This permits only supported display quantities, never simulated subjects, inferred raw observations or invented tests. Otherwise use data-backed inputs only. "
+    "Distinguish retrieval/access failures, panel mismatch, and missing scientific evidence.\n"
     "4. Faithful Author Plotting Primitives (STRICT):\n"
     "   - Whenever an official author plotting script exists, read the ENTIRE script first (`read_local_file` supports up to 500 lines per call).\n"
     "   - Faithfully preserve the author's core plotting engine, primitives, coordinate geometry, track/layer stack, sector ordering, "
@@ -149,6 +153,8 @@ class ToolRegistry:
         self.reference_package = ""
         self.scaffold_citations: dict[Path, tuple[str, str]] = {}
         self.active_work: Path | None = None
+        self.allow_published_geometry = False
+        self.measurement_preview = None
         self.r_library: Path | None = None
         self._paper_evidence: dict[tuple, dict] = {}
         self._schemas: dict[str, dict] = {}
@@ -743,6 +749,18 @@ def build_default_registry(
             return tuple(page.get_text("text") or "" for page in document)
 
     inspected_pdf_pages = []
+
+    def _measure_published_panel(file_path: str, page: int = 1, clip=None, colour: str = "", tolerance: int = 12):
+        if not registry.allow_published_geometry or not registry.active_work:
+            return {"ok": False, "error": "Published geometry was not enabled for this job."}
+        path = _resolve_path(file_path)
+        result, buffer = measure_panel(registry.active_work, path, page=page, clip=clip,
+                                       colour=colour, tolerance=tolerance)
+        registry.measurement_preview = (buffer, result)
+        if path.suffix.lower() == ".pdf":
+            inspected_pdf_pages.append((path, page))
+            del inspected_pdf_pages[:-3]
+        return result
 
     def _read_local_pdf(
         file_path: str,
@@ -1763,6 +1781,27 @@ def build_default_registry(
 
 
     registry.register(
+        name="measure_published_panel",
+        description=("Inspect a downloaded PDF page or PNG/JPEG in this job's _work. Shows a thumbnail on the next "
+                     "planner turn and saves measured PDF drawing bounds and optional vertical colour runs as TSV "
+                     "relative to _work. Inspect the full page first. Use marks to build semantic plotting inputs "
+                     "after checking axis anchors, labels and units. Do not use as raw observations."),
+        parameters={
+            "type": "object",
+            "properties": {
+                "file_path": {"type": "string"},
+                "page": {"type": "integer", "minimum": 1, "description": "One-based PDF page."},
+                "clip": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4,
+                         "description": "Left, top, right, bottom in unrotated points or original image pixels."},
+                "colour": {"type": "string", "description": "Optional #RRGGBB to measure vertical spans."},
+                "tolerance": {"type": "integer", "minimum": 0, "maximum": 64, "description": "RGB tolerance per channel."},
+            },
+            "required": ["file_path"],
+        },
+        handler=_measure_published_panel,
+    )
+
+    registry.register(
         name="read_local_pdf",
         description="Read pages or search keywords inside a locally downloaded paper PDF (under jobs/ or 08_papers/) to extract figure captions, STAR Methods, and Key Resources. Use layout_page for exact label bounding boxes and font sizes on one page.",
         parameters={
@@ -2064,6 +2103,7 @@ def replay_archive(archive: Path, execute: Callable) -> str:
 
 STATUS_PATTERN = re.compile(r"(?im)^[ \t>*#`-]*STATUS[*` \t]*[:：][*` \t]*(SOURCE_READY|APPROXIMATE_PUBLIC_RECONSTRUCTION)\b")
 BLOCKED_PATTERN = re.compile(r"(?im)^[ \t>*#`-]*(?:(?:STATUS|(?:阶段)?状态)[*` \t]*[:：][*` \t]*)?BLOCKED\b")
+GEOMETRY_PATTERN = re.compile(r"(?im)^[ \t>*#`-]*INPUT_MODE[*` \t]*[:：][*` \t]*PUBLISHED_GEOMETRY\b")
 
 
 def same_default(expected, actual) -> bool:
@@ -2319,9 +2359,18 @@ def stage_issue(stage: str, case: Path, result: dict) -> str:
     """Require observable outputs from the requested case, including a fresh release receipt."""
     package = case / "package"
     if stage == "stage1_discovery":
-        if not STATUS_PATTERN.search(result.get("final_answer") or ""):
+        answer = result.get("final_answer") or ""
+        status = STATUS_PATTERN.search(answer)
+        if not status:
             return "Record the verified source status and list inputs or explicit blockers."
         work = case / "_work"
+        if GEOMETRY_PATTERN.search(answer):
+            if not result.get("allow_published_geometry"):
+                return "This job requires measured or reconstructed scientific data. Published geometry is disabled."
+            if status[1].upper() != "APPROXIMATE_PUBLIC_RECONSTRUCTION":
+                return "Report published marks as APPROXIMATE_PUBLIC_RECONSTRUCTION and state their precision."
+            if not any((work / "panel_measurements").glob("*/measurement.json")):
+                return "Inspect the published region with measure_published_panel and record the calibration."
         metadata = {"pipeline.lock", "stage_handoff.json", "progress.json",
                     "provided_panel.png", "provided_panel.jpg"}
         if not any(p.name not in metadata and p.suffix.lower() not in {".log", ".part", ".tmp", ".pyc"}
@@ -2542,18 +2591,25 @@ class ReActToolAgent:
         self._case = None
         self._shown_pairs = set()
         self._source_panel = {}
+        self._recovery = SourceRecovery()
+        self._allow_geometry = False
 
     def _request_plan(self, **kwargs):
         """Retry a failed inference before invoking tools, at most once per stage."""
         budget = self._budget
-        if (budget and self._case and (budget.stage == "stage2_reconstruction" or
+        measurement = self.registry.measurement_preview if isinstance(self.registry, ToolRegistry) else None
+        if (budget and self._case and (budget.stage == "stage2_reconstruction" or measurement or
                 (budget.stage == "stage1_discovery" and self._source_panel and not any(
                     event.get("event") == "source_panel_attempt" for event in budget.events)))
                 and kwargs.get("tools") and kwargs.get("tool_choice") != "none"
                 and isinstance(self.provider, OpenAIProvider)
                 and not getattr(self.provider, "usage", {}).get("preview_fallbacks")):
             responses = self.provider._should_use_responses_api(has_tools=True)
-            if budget.stage == "stage1_discovery":
+            if measurement:
+                preview = measurement_message(*measurement, responses=responses)
+                self.registry.measurement_preview = None
+                event = "published_panel_preview"
+            elif budget.stage == "stage1_discovery":
                 preview = source_panel_message(Path(self._case) / "_work", self._source_panel, responses=responses)
                 event = "source_panel_attempt"
             else:
@@ -2640,6 +2696,9 @@ class ReActToolAgent:
     def _planner_tools(self) -> list[dict]:
         """Expose whole-package checks only when the manuals can actually exist."""
         tools = self.registry.openai_tools()
+        if not (self._budget and self._budget.stage in {"stage1_discovery", "stage2_reconstruction"}
+                and isinstance(self.registry, ToolRegistry) and self.registry.allow_published_geometry):
+            tools = [tool for tool in tools if tool["function"]["name"] != "measure_published_panel"]
         if not self._budget:
             return tools
         deferred = {
@@ -2672,6 +2731,8 @@ class ReActToolAgent:
             if self.progress_callback:
                 self.progress_callback(step=step, tool=None, budget=self._budget_summary() if budget else None)
             remaining = self.max_steps - step + 1
+            if budget and budget.stage == "stage1_discovery" and step == 13:
+                guidance += self._recovery.hint(self._case / "_work", self._allow_geometry)
             if self._active_figure and remaining == 4:
                 guidance += ("本轮窗口还剩 4 步。优先验证已写的脚本和本阶段结果。"
                              "保留已核准的图，明确未完成的工作。")
@@ -2729,6 +2790,8 @@ class ReActToolAgent:
                     self.progress_callback(step=step, tool=fn_name)
                 observation = (json.dumps({"ok": False, "error": invalid_call}) if invalid_call
                                else self.registry.execute(fn_name, parsed_args))
+                if budget and budget.stage == "stage1_discovery" and not invalid_call:
+                    self._recovery.observe(fn_name, parsed_args, observation)
                 if verbose:
                     preview = observation.replace("\n", " ")[:220]
                     print(f"[Step {step} | OBSERVATION] {preview}...", flush=True)
@@ -2909,8 +2972,9 @@ class ReActToolAgent:
         max_pipeline_steps: int = 160,
         max_reported_tokens: int = 0,
         source_panel: str = "",
+        allow_published_geometry: bool = False,
     ) -> dict:
-        """Run a 4-stage auto-handoff pipeline with isolated context per stage and fast-stop on BLOCKED."""
+        """Run four isolated stages, with one targeted recovery for unused source evidence."""
         slug = _safe_slug(case_name)
         work_dir = (self.project_root / "jobs" / slug / "_work").resolve()
         work_dir.mkdir(parents=True, exist_ok=True)
@@ -2921,6 +2985,8 @@ class ReActToolAgent:
         saved_panel = {}
         if resume and handoff_path.is_file():
             saved = json.loads(handoff_path.read_bytes())
+            if saved.get("allow_published_geometry", False) != allow_published_geometry:
+                raise ValueError("Resume with the same published geometry setting, or start a fresh case.")
             if (saved.get("paper_query"), saved.get("figure_id"), saved.get("delivery_profile")) != (
                     paper_query, figure_id, delivery_profile):
                 raise ValueError("Checkpoint belongs to a different paper, figure or profile.")
@@ -2946,7 +3012,10 @@ class ReActToolAgent:
                     "4) **自主决定数据路径（严禁停下来让用户选方案）**：\n"
                     "   - 若官方 Source Data / 附表齐全，直接整理并输出 `STATUS: SOURCE_READY`；\n"
                     "   - 若作者官方绘图脚本存在，但部分私有中间结果未公开、而上游 GEO/公开附表可用，请直接下载公开数据完成透明独立重建，在第一行写出 `STATUS: APPROXIMATE_PUBLIC_RECONSTRUCTION` 并列出每组数据的对象级溯源（`AUTHOR_DERIVED` vs `PUBLIC_RECONSTRUCTION`）；\n"
-                    "   - 若缺少决定科学结论的关键输入且已核实无法独立重建时，才在第一行写出 `STATUS: BLOCKED`。"
+                    "   - 从 article_pdf_links、supplementary_candidates、supplementary_indexes 中挑选相关的 PDF、作者预印本和附件。"
+                    "未取得全文时查找公开出版物和作者归档。一个附件返回 404 不能推出整篇文章都没有数据。"
+                    "   - 没有可核实的重建路径时首行 `STATUS: BLOCKED`。次行按实际原因写 `BLOCKER: ACCESS`、"
+                    "`BLOCKER: MISSING_EVIDENCE` 或 `BLOCKER: PANEL_MISMATCH`。图号冲突不得自行替换题目。"
                 ),
             ),
             (
@@ -2992,6 +3061,8 @@ class ReActToolAgent:
         self._budget = StepBudget(max_pipeline_steps)
         self._case = case
         self._source_panel = panel
+        self._allow_geometry = allow_published_geometry
+        self._recovery = SourceRecovery()
         self._active_figure = figure_id
         overall_status = "INCOMPLETE"
         prior_handoff = ""
@@ -2999,6 +3070,7 @@ class ReActToolAgent:
         if isinstance(self.registry, ToolRegistry):
             self.registry._paper_evidence.clear()
             self.registry.active_work = work_dir
+            self.registry.allow_published_geometry = allow_published_geometry
             self.registry.reference_package = str(Path(reference_package).resolve()) if reference_package else ""
             if not reference_package and isinstance(saved_outline, dict):
                 self.registry.manual_reference = saved_outline
@@ -3009,11 +3081,27 @@ class ReActToolAgent:
                 library = tempfile.TemporaryDirectory(prefix="paperplot-rlib-", ignore_cleanup_errors=True)
                 self.registry.r_library = Path(library.name)
             for stage_name, step_budget, prompt in stage_specs:
+                if isinstance(self.registry, ToolRegistry):
+                    self.registry.measurement_preview = None
+                if allow_published_geometry and stage_name == "stage1_discovery":
+                    prompt += (
+                        "\n本任务允许 PUBLISHED_GEOMETRY 图形层复现。优先作者对象或公开数据重算。若关键中间量无法获取，"
+                        "仍有可信的出版图或作者预印本时，核实图号、版本、图注和所有分面。先用 measure_published_panel "
+                        "查看图页、坐标和可测图层，结合 read_local_pdf 的标签和表格校准。可从矢量位置、节点边、曲线、"
+                        "密度轮廓或栅格刻度重建可解释的绘图输入，无需反推样本。保留脚本、来源、页码、裁区、刻度锚点、精度和无法恢复的量。"
+                        "可行时首行 `STATUS: APPROXIMATE_PUBLIC_RECONSTRUCTION`，次行 `INPUT_MODE: PUBLISHED_GEOMETRY`。"
+                        "仅有缩略图且无法校准、面板冲突或关键图层无法读数时说明具体缺口。"
+                    )
+                if allow_published_geometry and GEOMETRY_PATTERN.search(prior_handoff):
+                    prompt += ("\n本任务采用 PUBLISHED_GEOMETRY。用可编辑的数据表独立重绘，保留分面、刻度和单位。"
+                               "契约记录 input_mode、来源版本、页码或原图位置、校准及误差。手册用自然语言说明读数是出版图层近似。"
+                               "不得用原图、像素矩阵或整页绘图指令冒充复现，禁止虚构样本、显著性或统计重算。")
                 earlier = previous.get(stage_name, {})
                 pending_issue = ""
                 if earlier and stage_name != "stage4_audit_release":
                     answer = earlier.get("answer_excerpt", "")
-                    pending_issue = stage_issue(stage_name, case, {"final_answer": answer, "manual_reference": outline})
+                    pending_issue = stage_issue(stage_name, case, {"final_answer": answer, "manual_reference": outline,
+                                                                  "allow_published_geometry": allow_published_geometry})
                     if earlier.get("status") in {"completed", "INCOMPLETE"} and not pending_issue:
                         stages_summary[stage_name] = {**earlier, "status": "completed", "issue": "", "revalidated": True}
                         prior_handoff += f"\n[{stage_name}]\n{answer}"
@@ -3096,8 +3184,15 @@ class ReActToolAgent:
                     issue = ""
                     if BLOCKED_PATTERN.search(answer):
                         status = "BLOCKED"
+                        if stage_name == "stage1_discovery" and not attempt and self._budget.repair_window(10):
+                            issue = self._recovery.hint(work_dir, allow_published_geometry, answer)
+                            if issue:
+                                status = "RECOVERABLE"
+                                self._budget.events.append({"stage": stage_name, "step": self._budget.used,
+                                                            "event": "source_recovery"})
                     elif status in ("completed", "max_steps_reached", "stalled"):
                         issue = stage_issue(stage_name, case, {**result, "trace": stage_trace,
+                                                              "allow_published_geometry": allow_published_geometry,
                                                               "manual_reference": outline})
                         if not issue:
                             status = "completed"
@@ -3111,6 +3206,10 @@ class ReActToolAgent:
                         break
                     if status in {"BLOCKED", "stalled"} or not self._budget.remaining:
                         break
+                    if status == "RECOVERABLE":
+                        task = (f"{goal}\n{issue}\n只做一次针对性补查。取得实证后按原要求交接，"
+                                "若无新证据则保留 BLOCKED 并说明具体原因。")
+                        continue
                     if attempt == 2:
                         break
                     if attempt == 1:
@@ -3137,6 +3236,7 @@ class ReActToolAgent:
                     "paper_query": paper_query,
                     "figure_id": figure_id,
                     "delivery_profile": delivery_profile,
+                    "allow_published_geometry": allow_published_geometry,
                     "manual_reference": outline,
                     **({"source_panel": panel} if panel else {}),
                     "handoff_file": str(handoff_path),
@@ -3151,6 +3251,8 @@ class ReActToolAgent:
             if isinstance(self.registry, ToolRegistry):
                 self.registry._paper_evidence.clear()
                 self.registry.active_work = None
+                self.registry.measurement_preview = None
+                self.registry.allow_published_geometry = False
                 self.registry.r_library = None
                 self.registry.reference_package = ""
                 self.registry.scaffold_citations.clear()
@@ -3158,6 +3260,8 @@ class ReActToolAgent:
                 library.cleanup()
             self._active_figure = ""
             self._source_panel = {}
+            self._allow_geometry = False
+            self._recovery = SourceRecovery()
             self._budget = self._case = None
             self.max_steps = original_budget
         return report

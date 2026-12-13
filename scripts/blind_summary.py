@@ -257,6 +257,8 @@ def summarize(case):
     evidence = "待核实"
     if classification:
         evidence = "来源就绪" if classification[1].upper() == "SOURCE_READY" else "近似重建"
+        if re.search(r"(?im)^[ \t>*#`-]*INPUT_MODE[*` \t]*[:：][*` \t]*PUBLISHED_GEOMETRY\b", source):
+            evidence = "出版图层近似"
     # This receipt lives beside inputs.json, outside the worker's mount.
     # Keep human/independent checks distinct from a model's source claim.
     review = read(case / "host_review.json")
