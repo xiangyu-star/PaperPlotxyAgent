@@ -950,9 +950,10 @@ def build_default_registry(
                 if outline:
                     return {"ok": True, "type": "style_reference", "manual_reference": outline}
         path = _resolve_path(file_path, job=True)
-        path.relative_to(_active_case())
-        if registry.active_work is not None:
-            path.relative_to(registry.active_work.resolve())
+        if not path.is_relative_to(_active_case()) or (
+                registry.active_work is not None and not path.is_relative_to(registry.active_work.resolve())):
+            return {"ok": False, "error": "Choose a source workbook under this job's _work directory. "
+                                         "For the manual template use get_skill_guidance(stage='manuals')."}
         return workbook_preview(path, member, sheet, start_row, start_column)
 
     def _preview_stamp():
@@ -1486,7 +1487,7 @@ def build_default_registry(
 
     registry.register(
         name="get_skill_guidance",
-        description="Read the latest paper-figure-reproduction-backend Skill rules for a workflow stage.",
+        description="Read the paper-figure-reproduction-backend Skill for this stage. For the approved style ZIP use stage=manuals, offset=0 to obtain manual_reference, the bilingual chapter outline.",
         parameters={
             "type": "object",
             "properties": {
@@ -1711,8 +1712,8 @@ def build_default_registry(
 
     registry.register(
         name="inspect_workbook",
-        description="Inspect an XLS/XLSX workbook or ZIP member without unpacking it. Detects the format from content. "
-                    "Returns worksheet names, reported dimensions and bounded cell samples. Use to locate source sheets.",
+        description="Read source data from an Excel workbook (.xls/.xlsx) or a ZIP containing Excel files in this job's _work. "
+                    "Returns sheet names, dimensions and sample cells. For the style ZIP, HTML or Rmd layout use get_skill_guidance(stage='manuals').",
         parameters={
             "type": "object", "properties": {
                 "file_path": {"type": "string", "description": "Local workbook or archive in the current job work directory."},

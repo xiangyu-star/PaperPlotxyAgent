@@ -1399,6 +1399,8 @@ class ReproductionTests(unittest.TestCase):
         self.assertEqual(result["manual_reference"], expected)
         denied = json.loads(registry.execute("inspect_workbook", {"file_path": "other/style.zip"}))
         self.assertNotIn("manual_reference", denied)
+        self.assertIn("get_skill_guidance", denied["error"])
+        self.assertFalse(denied["ok"])
         style.write_bytes(b"invalid")
         self.assertEqual(reference_outline(str(style)), {})
 
