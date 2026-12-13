@@ -650,31 +650,55 @@ def build_default_registry(
             return {"error": f"File not found: {p}"}
         start = max(1, int(start_line))
         end = min(start + 499, max(start, int(end_line)))
-        lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
         column = max(1, int(start_column))
-        if start <= len(lines) and column > len(lines[start - 1]) + 1:
-            return {"error": "Start column exceeds line length."}
         remaining = 20000
         parts = []
         cursor = None
-        for i in range(start, min(end, len(lines)) + 1):
-            pos = column - 1 if i == start else 0
-            prefix = ("\n" if parts else "") + f"{i}: "
-            if remaining <= len(prefix):
-                cursor = {"start_line": i, "start_column": pos + 1}
-                break
-            piece = lines[i-1][pos:pos + remaining - len(prefix)]
-            parts.append(prefix + piece)
-            remaining -= len(parts[-1])
-            if pos + len(piece) < len(lines[i-1]):
-                cursor = {"start_line": i, "start_column": pos + len(piece) + 1}
-                break
-        if cursor is None and end < min(len(lines), int(end_line)):
+        # Limit RAM even for a TSV with millions of records or a single-line XML.
+        # Text mode translates CRLF before measuring columns.
+        with p.open("r", encoding="utf-8", errors="replace") as stream:
+            i, offset, last = 1, 0, 0
+            while i <= end and cursor is None:
+                piece = stream.readline(65536)
+                if not piece and not offset:
+                    break
+                final = piece.endswith("\n") or len(piece) < 65536
+                chunk = piece.removesuffix("\n")
+                if i >= start:
+                    pos = column - 1 if i == start else 0
+                    if final and pos > offset + len(chunk):
+                        return {"error": "Start column exceeds line length."}
+                    delta = max(0, pos - offset)
+                    if delta < len(chunk) or (final and offset <= pos):
+                        prefix = (("\n" if parts else "") + f"{i}: ") if offset <= pos else ""
+                        available = remaining - len(prefix)
+                        if available <= 0:
+                            cursor = {"start_line": i, "start_column": max(offset, pos) + 1}
+                        else:
+                            selected = chunk[delta:delta+available]
+                            last = i
+                            parts.append(prefix + selected)
+                            remaining -= len(parts[-1])
+                            if delta + len(selected) < len(chunk):
+                                cursor = {"start_line": i, "start_column": offset+delta+len(selected)+1}
+                offset += len(chunk)
+                if final and not piece.endswith("\n"):
+                    break
+                if piece.endswith("\n"):
+                    i, offset = i+1, 0
+            total = i - 1
+            trailing = offset > 0
+            # Count remaining records in blocks. Never materialize the full file.
+            while block := stream.read(131072):
+                total += block.count("\n")
+                trailing = not block.endswith("\n")
+            total += int(trailing)
+        if cursor is None and end < min(total, int(end_line)):
             cursor = {"start_line": end + 1, "start_column": 1}
         return {
             "file_path": str(p),
-            "total_lines": len(lines),
-            "shown_lines": f"{start}-{start+len(parts)-1}" if parts else "",
+            "total_lines": total,
+            "shown_lines": f"{start}-{last}" if parts else "",
             "content": "".join(parts),
             "next_read": {**cursor, "end_line": int(end_line)} if cursor else None,
         }

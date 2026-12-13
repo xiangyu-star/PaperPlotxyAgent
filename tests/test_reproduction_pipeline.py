@@ -438,6 +438,21 @@ class ReproductionTests(unittest.TestCase):
         self.assertEqual(result["shown_lines"], "1-1")
         self.assertEqual(result["total_lines"], 2)
 
+    def test_large_text_preview_streams_across_unicode_and_crlf_boundaries(self):
+        registry = build_default_registry(self.root)
+        source = self.work / "long.tsv"
+        with source.open("wb") as out:
+            out.write(("header\r\n" + "甲"*65536 + "乙"*30000 + "\r\n").encode())
+            out.write(b"data\trow\n" * 200000)
+        with patch.object(Path, "read_text", side_effect=AssertionError("whole-file read")):
+            args = {"file_path": str(source), "start_line": 2, "end_line": 2, "start_column": 65536}
+            first = json.loads(registry.execute("read_local_file", args))
+            last = json.loads(registry.execute("read_local_file", {"file_path": str(source), **first["next_read"]}))
+        self.assertEqual(first["total_lines"], 200002)
+        self.assertEqual(first["shown_lines"], "2-2")
+        self.assertEqual(first["content"][3:]+last["content"][3:], "甲"+"乙"*30000)
+        self.assertIsNone(last["next_read"])
+
     def test_source_files_are_routed_by_figure_family(self):
         names = ["Source Data Fig. 80", "Source Data Extended Data Fig. 8",
                  "Supplementary Table 1 discussing Fig. 8", "Source data for Figure 8",
