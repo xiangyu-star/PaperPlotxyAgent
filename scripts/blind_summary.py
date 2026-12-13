@@ -119,10 +119,12 @@ def summarize(case):
     # Keep human/independent checks distinct from a model's source claim.
     review = read(case / "host_review.json")
     review_label = "待核实"
+    host_visual = "未复核"
     if (review.get("commit") and review.get("commit") == inputs.get("commit")
             and review.get("image_id") == inputs.get("image_id") and inputs.get("image_id")):
         review_label = {"RETEST": "需复测", "CONSISTENT": "输入核对一致",
                         "PARTIAL": "部分核实"}.get(review.get("outcome"), "待核实")
+        host_visual = {"RETEST": "需复测", "CONFIRMED": "已确认"}.get(review.get("visual"), "未复核")
     rounds = [read(p) for p in reviews(work)]
     visual, typography = visual_status(job, rounds[-1] if rounds else {})
     scores = [item.get("overall_score", "—") for item in sorted(rounds, key=lambda item: item.get("round_index", 0))]
@@ -150,12 +152,12 @@ def summarize(case):
     counts = "，".join(f"{k} × {v}" for k, v in events.most_common())
     return [case.name, inputs.get("commit", "")[:7], status or "等待记录", evidence, review_label,
             f"{elapsed:.1f}", f"{budget.get('used', 0)}/{budget.get('limit', '—')}",
-            attempts, visual, typography, " → ".join(map(str, scores)) or "—", f"{usage.get('total', 0):,}",
+            attempts, visual, host_visual, typography, " → ".join(map(str, scores)) or "—", f"{usage.get('total', 0):,}",
             f"{cached:.0%}" if usage.get("input") else "—", counts or "—"]
 
 
 def render(root):
-    headers = ("任务", "版本", "阶段", "智能体来源声明", "独立数据复核", "分钟", "步数", "阶段重试", "图形评审", "重叠 / 裁切", "视觉评分", "总 tokens", "输入缓存", "日志中观察到的异常")
+    headers = ("任务", "版本", "阶段", "智能体来源声明", "独立数据复核", "分钟", "步数", "阶段重试", "自动评审", "独立看图", "重叠 / 裁切", "视觉评分", "总 tokens", "输入缓存", "日志中观察到的异常")
     cases = sorted(p for p in root.iterdir() if re.fullmatch("case[0-9]+", p.name) and p.is_dir())
     rows = []
     for case in cases:
@@ -163,6 +165,8 @@ def render(root):
         cells[0] = f'<a href="{case.name}/inputs.json">{case.name}</a>'
         if cells[4] != "待核实":
             cells[4] = f'<a href="{case.name}/host_review.json">{cells[4]}</a>'
+        if cells[9] != "未复核":
+            cells[9] = f'<a href="{case.name}/host_review.json">{cells[9]}</a>'
         paths = reviews(case / "jobs/trial/_work")
         if paths:
             pair = paths[-1].parent / "equal_size_side_by_side.png"
@@ -177,7 +181,7 @@ table{{border-collapse:collapse;width:100%}}td:last-child{{max-width:24em}}</sty
 <h1>盲测运行汇总</h1><p>最近统计 {datetime.datetime.now():%Y-%m-%d %H:%M:%S}</p>
 <table><tr>{''.join('<th>'+v+'</th>' for v in headers)}</tr>{''.join(rows)}</table>
 <p>只统计已启动任务。耗时截至最近一次程序进度上报，重试按已写入阶段记录的次数计算。
-点击图形评审查看最近一次同尺寸对照。重叠与裁切取自该轮 PDF 检测。视觉通过需核对当前文件指纹。数据来源与交付校验单独记录，近似重建本身不构成视觉失败。交付校验核对 ZIP 的 SHA-256。
+点击自动评审查看最近一次同尺寸对照。重叠与裁切取自该轮 PDF 检测。自动通过需核对当前文件指纹。独立看图单列，若标为需复测，不能认定视觉验收通过。数据来源与交付校验单独记录，近似重建本身不构成视觉失败。交付校验核对 ZIP 的 SHA-256。
 工具异常按日志摘要计数，包含已恢复的请求，不能直接视为任务失败。</p></html>"""
 
 

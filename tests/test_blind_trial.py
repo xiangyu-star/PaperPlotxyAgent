@@ -34,11 +34,13 @@ class BlindTrialTests(unittest.TestCase):
             (case / "result.json").write_text(json.dumps({"status": "COMPLETED", "detail": digest}))
             stamp = {"commit": "abc123", "image_id": "sha256:123"}
             (case / "inputs.json").write_text(json.dumps(stamp))
-            (case / "host_review.json").write_text(json.dumps({**stamp, "outcome": "RETEST"}))
+            (case / "host_review.json").write_text(json.dumps({**stamp, "outcome": "RETEST", "visual": "CONFIRMED"}))
             page = render(root)
             self.assertIn("需复测", page)
+            self.assertIn("已确认", page)
             (case / "inputs.json").write_text(json.dumps({**stamp, "image_id": "sha256:new"}))
             self.assertNotIn("需复测", render(root))
+            self.assertNotIn("已确认", render(root))
             self.assertNotIn("private-", page)
             for value in ("近似重建", "HTTP 403", "交付校验通过"):
                 self.assertIn(value, page)
