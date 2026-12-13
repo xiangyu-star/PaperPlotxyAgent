@@ -325,21 +325,49 @@ def fetch_url(url: str, max_chars: int = 8000) -> dict[str, Any]:
         return {"ok": False, "error": f"Invalid URL: {url}"}
 
     try:
-        resp = _http_get(target, headers={"Accept": "*/*"}, timeout=25)
-    except Exception as e:
+        with requests.get(target, headers={"User-Agent": USER_AGENT, "Accept": "*/*"},
+                          timeout=(10, 25), stream=True) as resp:
+            ctype = (resp.headers.get("Content-Type") or "").lower()
+            media = ctype.partition(";")[0].strip()
+            length = resp.headers.get("Content-Length")
+            length = int(length) if length and length.isdigit() else None
+            if resp.status_code != 200:
+                excerpt = next(resp.iter_content(512), b"")
+                return {"ok": False, "access_status": "blocked_or_paywalled",
+                        "source_url": resp.url, "http_status": resp.status_code,
+                        "error_excerpt": excerpt.decode("utf-8", errors="replace")[:300]}
+
+            def binary_file():
+                return {"ok": False, "access_status": "binary_file", "source_url": resp.url,
+                        "content_type": ctype, "content_length": length,
+                        "note": "This is a file, not a text page. Check its size and use download_to_job only if needed."}
+
+            if (media.startswith(("image/", "video/", "audio/"))
+                    or media in {"application/pdf", "application/zip", "application/gzip",
+                                 "application/x-gzip", "application/x-tar", "application/x-7z-compressed"}
+                    or (not media.startswith("text/") and re.search(
+                        r"\.(?:zip|7z|gz|tgz|tar|bz2|xz|pdf|h5ad|hdf5|rds|xlsx)(?:[?#]|$)", resp.url, re.I))):
+                return binary_file()
+            # Cap decoded bytes as well as the final excerpt. Large text pages
+            # may contain source links well past the displayed prefix.
+            cap = 2 * 1024 * 1024
+            data = bytearray()
+            capped = False
+            for chunk in resp.iter_content(16384):
+                if not data and (chunk.startswith((b"PK\x03\x04", b"\x1f\x8b", b"%PDF-", b"\x89PNG"))
+                                 or b"\0" in chunk[:512] and not chunk.startswith((b"\xff\xfe", b"\xfe\xff"))):
+                    return binary_file()
+                data.extend(chunk[:cap + 1 - len(data)])
+                if len(data) > cap:
+                    capped = True
+                    break
+            encoding = resp.encoding or "utf-8-sig"
+            if encoding.lower() == "iso-8859-1" and "charset" not in ctype:
+                encoding = "utf-8-sig"
+            raw_text = data[:cap].decode(encoding, errors="replace")
+    except (requests.RequestException, LookupError, ValueError, OSError) as e:
         return {"ok": False, "access_status": "fetch_failed", "source_url": target, "error": str(e)}
 
-    if resp.status_code != 200:
-        return {
-            "ok": False,
-            "access_status": "blocked_or_paywalled",
-            "source_url": resp.url,
-            "http_status": resp.status_code,
-            "error_excerpt": resp.text[:300],
-        }
-
-    ctype = (resp.headers.get("Content-Type") or "").lower()
-    raw_text = resp.text
     limit = min(max(int(max_chars), 500), 12000)
 
     if "json" in ctype or raw_text.lstrip().startswith(("{", "[")):
@@ -352,7 +380,7 @@ def fetch_url(url: str, max_chars: int = 8000) -> dict[str, Any]:
             "code_and_data_urls": extracted["code_and_data_urls"],
             "accessions": extracted["accessions"],
             "content": raw_text[:limit],
-            "truncated": len(raw_text) > limit,
+            "truncated": capped or len(raw_text) > limit,
         }
 
     if "text/plain" in ctype or target.lower().endswith((".md", ".txt", ".r", ".py", ".tsv", ".csv")):
@@ -365,7 +393,7 @@ def fetch_url(url: str, max_chars: int = 8000) -> dict[str, Any]:
             "code_and_data_urls": extracted["code_and_data_urls"],
             "accessions": extracted["accessions"],
             "content": raw_text[:limit],
-            "truncated": len(raw_text) > limit,
+            "truncated": capped or len(raw_text) > limit,
         }
 
     soup = BeautifulSoup(raw_text, "html.parser")
@@ -392,7 +420,7 @@ def fetch_url(url: str, max_chars: int = 8000) -> dict[str, Any]:
         "code_and_data_urls": extracted["code_and_data_urls"],
         "accessions": extracted["accessions"],
         "content": plain[:limit],
-        "truncated": len(plain) > limit,
+        "truncated": capped or len(plain) > limit,
     }
 
 

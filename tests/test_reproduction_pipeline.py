@@ -168,6 +168,33 @@ class ReproductionTests(unittest.TestCase):
         self.assertFalse(call("write_job_file", rel_path="../outside.py", content=text)["ok"])
         self.assertFalse(call("run_job_script", script_path="test/_work/probe.py", workdir="../")["ok"])
 
+    def test_page_reader_rejects_archives_and_bounds_unknown_sizes(self):
+        from tools.literature_resolver import fetch_url
+        with patch("tools.literature_resolver.requests.get") as get:
+            response = get.return_value.__enter__.return_value
+            response.status_code = 200
+            response.url = "https://example.org/data.tar.gz?format=raw"
+            response.headers = {"Content-Type": "application/octet-stream", "Content-Length": "9000000000"}
+            result = fetch_url(response.url)
+            self.assertEqual(result["access_status"], "binary_file")
+            self.assertEqual(result["content_length"], 9000000000)
+            self.assertTrue(get.call_args.kwargs["stream"])
+            response.iter_content.assert_not_called()
+            response.url = "https://example.org/content"
+            response.headers = {}
+            response.iter_content.return_value = iter([b"PK\x03\x04archive"])
+            self.assertEqual(fetch_url(response.url)["access_status"], "binary_file")
+            response.encoding = "utf-8"
+            response.headers = {"Content-Type": "text/plain"}
+            def text_stream():
+                for _ in range(129):
+                    yield b"word " * 3277
+                self.fail("Reader did not stop at the preview limit")
+            response.iter_content.return_value = text_stream()
+            result = fetch_url(response.url, 500)
+            self.assertTrue(result["truncated"])
+            self.assertEqual(len(result["content"]), 500)
+
     def test_interrupted_download_is_atomic_and_resumable(self):
         from contextlib import nullcontext
         registry = build_default_registry(self.root)
