@@ -470,7 +470,14 @@ def fetch_url(url: str, max_chars: int = 8000, *, figure_id: str = "", evidence_
             length = int(length) if length and length.isdigit() else None
             if resp.status_code != 200:
                 excerpt = next(resp.iter_content(512), b"")
-                return {"ok": False, "access_status": "blocked_or_paywalled",
+                # A missing URL, service outage or throttled index cannot
+                # establish anything about the article's access conditions.
+                status = {
+                    401: "authentication_required", 402: "payment_required",
+                    403: "access_denied", 404: "not_found", 410: "gone",
+                    408: "request_timeout", 429: "rate_limited",
+                }.get(resp.status_code, "server_error" if resp.status_code >= 500 else "http_error")
+                return {"ok": False, "access_status": status,
                         "source_url": resp.url, "http_status": resp.status_code,
                         "error_excerpt": excerpt.decode("utf-8", errors="replace")[:300]}
 

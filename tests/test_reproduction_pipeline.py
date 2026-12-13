@@ -738,6 +738,21 @@ class ReproductionTests(unittest.TestCase):
                 self.assertEqual(result["failure_kind"], "missing_dependency" if dep else "missing_input")
                 self.assertEqual(result.get("missing_dependency"), dep)
 
+    def test_url_status_does_not_infer_paywalls_from_failed_links(self):
+        from tools.literature_resolver import fetch_url
+        url = "https://example.org/articles/"
+        for code, status in [(401, "authentication_required"), (403, "access_denied"),
+                             (404, "not_found"), (410, "gone"), (429, "rate_limited"),
+                             (503, "server_error"), (400, "http_error")]:
+            response = Mock(status_code=code, url=url, headers={})
+            response.iter_content.return_value = iter([b"Unavailable"])
+            with patch("tools.literature_resolver.requests.get") as get:
+                get.return_value.__enter__.return_value = response
+                result = fetch_url(url)
+            self.assertFalse(result["ok"])
+            self.assertEqual(result["access_status"], status)
+            self.assertEqual(result["http_status"], code)
+
     def test_open_access_indexes_distinguish_failed_searches_from_zero_hits(self):
         import requests
         from tools.literature_resolver import search_preprint_and_oa
