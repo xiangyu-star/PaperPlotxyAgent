@@ -680,6 +680,49 @@ class ReproductionTests(unittest.TestCase):
             response.iter_content.return_value = [html, b" " * (2 * 1024 * 1024)]
             self.assertNotIn("saved_html", extract("Fig 99"))
 
+    def test_standalone_image_caption_is_bound_to_its_figure(self):
+        registry = build_default_registry(self.root)
+        registry.active_work = self.work
+        html = """
+        <h1>Extended Data Fig. 4: Main title</h1>
+        <figure><img alt="Extended Data Fig. 4: Main title" src="//img.test/14.png"
+            aria-describedby="details"><div id="details"><p><b>a</b>, One.
+            <strong>b–d</strong>, Others. <b>Control</b></p></div></figure>
+        <figure><img alt="Figure S4" src="extra.png"><figcaption>Other.
+            <b>A</b> sample <b>E</b> detail.</figcaption></figure>
+        <figure><figcaption>Fig. 4. <b>a</b> Incomplete legend.</figcaption></figure>
+        """
+        with patch("tools.literature_resolver.requests.get") as get:
+            response = get.return_value.__enter__.return_value
+            response.status_code, response.encoding = 200, "utf-8"
+            response.url = "https://journal.test/paper/figures/14"
+            response.headers = {"Content-Type": "text/html"}
+            response.iter_content.return_value = [("x" * 1100 + html).encode()]
+            def browse(label):
+                data = json.loads(registry.execute("fetch_url", {
+                    "url": response.url, "figure_id": label, "max_chars": 500}))
+                self.assertNotIn("supplementary_files", data)
+                self.assertNotIn("Others", data["content"])
+                return data["matched_figures"][0]
+            fig = browse("Extended Data Fig. 4e")
+            self.assertEqual(fig["graphic"], "https://img.test/14.png")
+            self.assertEqual(fig["caption_panels"], list("abcd"))
+            self.assertIn("unconfirmed", fig["panel_check"])
+            self.assertNotIn("panel_check", browse("EDFig4c"))
+            self.assertEqual(browse("Figure S4e")["caption_panels"], ["a", "e"])
+            self.assertNotIn("panel_check", browse("Figure 4e"))
+
+    def test_jats_panel_evidence_is_advisory_and_family_specific(self):
+        xml = """<article><body><fig><label>Fig. 8</label><caption><p>
+        <bold>(A)</bold> Left <bold>B</bold> Right.</p></caption></fig>
+        <fig><label>Fig. 8D</label><caption>Separate panel</caption></fig>
+        <fig><label>Fig. S8</label><caption><bold>C</bold> Extra</caption></fig></body></article>"""
+        (fig,) = _parse_epmc_xml(xml, "Figure 8C")["matched_figures"]
+        self.assertEqual(fig["caption_panels"], ["a", "b"])
+        self.assertIn("panel_check", fig)
+        self.assertNotIn("panel_check", _parse_epmc_xml(xml, "Figure 8B")["matched_figures"][0])
+        self.assertNotIn("panel_check", _parse_epmc_xml(xml, "Figure S8C")["matched_figures"][0])
+
     def test_clones_stay_in_active_job_and_check_origin(self):
         registry = build_default_registry(self.root)
         registry.active_work = self.work

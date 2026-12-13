@@ -214,6 +214,28 @@ def _xml_text(elem: ET.Element) -> str:
     return " ".join("".join(elem.itertext()).split())
 
 
+def _panel_evidence(markers, target) -> dict:
+    """Caption labels are hints only. Abbreviated captions can omit real panels."""
+    if not target or not target[2]:
+        return {}
+    letters = set()
+    for marker in markers:
+        label = marker.strip().lower().strip("()[] .,;:")
+        if not re.fullmatch(r"[a-z](?:\s*[-–—,]\s*[a-z])*", label):
+            continue
+        for part in label.split(","):
+            part = part.strip()
+            if part[0] <= part[-1]:
+                letters.update(chr(i) for i in range(ord(part[0]), ord(part[-1]) + 1))
+    if len(letters) < 2:
+        return {}
+    info = {"caption_panels": sorted(letters), "requested_panel": target[2]}
+    if target[2] not in letters:
+        info["panel_check"] = ("Requested letter unconfirmed in caption. Inspect the original figure "
+                               "and source labels before proceeding. Do not substitute a different panel.")
+    return info
+
+
 def _parse_epmc_xml(xml_text: str, figure_id: str = "") -> dict[str, Any]:
     root = ET.fromstring(xml_text)
     # JATS can use a default namespace. Preserve namespaced xlink attributes.
@@ -231,8 +253,9 @@ def _parse_epmc_xml(xml_text: str, figure_id: str = "") -> dict[str, Any]:
 
     target_type = figure_type(figure_id or "")
 
-    figures: list[dict[str, str]] = []
-    matched_figures: list[dict[str, str]] = []
+    target = figure_key(figure_id)
+    figures: list[dict[str, Any]] = []
+    matched_figures: list[dict[str, Any]] = []
     # A separate Extended Data section may restart numbering at Fig. 1.
     sections = {}
     for section in root.iter("sec"):
@@ -255,6 +278,13 @@ def _parse_epmc_xml(xml_text: str, figure_id: str = "") -> dict[str, Any]:
         if target_num:
             number = re.search(r"\d+", label)
             if number and int(number.group()) == int(target_num) and family == target_type:
+                key = figure_key(label)
+                if (key and key[2] and target and target[2] and key[2] != target[2]
+                        and re.search(r"\d[a-z][.:]?$", label, re.I)):
+                    continue
+                if cap_el is not None:
+                    entry.update(_panel_evidence((_xml_text(tag) for tag in cap_el.iter()
+                                                  if tag.tag in {"bold", "strong", "b"}), target))
                 matched_figures.append(entry)
 
     # JATS stores figure source tables separately from <fig>. Report the
@@ -414,10 +444,11 @@ def _html_sources(soup, base, figure_id):
         is_figure = node.name == "figure"
         if not is_figure and node.find_parent("figure"):
             continue
-        title = node.select_one("h2,h3,h4,h5,h6,figcaption") if is_figure else node
-        if not title:
-            continue
-        label = title.get_text(" ", strip=True)
+        title = node.select_one("h1,h2,h3,h4,h5,h6,figcaption") if is_figure else node
+        img = node.find("img", src=True)
+        label = title.get_text(" ", strip=True) if title else ""
+        if is_figure and not heading.match(label) and img:
+            label = img.get("alt", "").strip()
         match = heading.match(label)
         if not match:
             continue
@@ -425,13 +456,22 @@ def _html_sources(soup, base, figure_id):
         if not key:
             continue
         link = node.select_one("a[data-supp-info-image], a[href*='/figures/'], a[href^='figure/']")
-        if not link:
+        if not link and title:
             link = title.find("a", href=True)
         caption = node.find("figcaption") if is_figure else node.find_next_sibling(["p", "div"])
+        if is_figure and not caption and img:
+            for ref in img.get("aria-describedby", "").split():
+                caption = node.find(id=ref)
+                if caption:
+                    break
+        if is_figure and not caption:
+            caption = node.select_one(".c-article-figure-description, .figure-caption")
         text = caption.get_text(" ", strip=True) if caption else ""
-        img = node.find("img", src=True)
         graphic = (link.get("data-supp-info-image") if link else "") or (img.get("src") if img else "")
-        entry = {"label": match[0], "caption": (label if text == label else label + " " + text)[:3500],
+        panels = {}
+        if caption and target and key[:2] == target[:2]:
+            panels = _panel_evidence((tag.get_text(strip=True) for tag in caption.select("b,strong")), target)
+        entry = {"label": match[0], **panels, "caption": (label if text == label else label + " " + text)[:3500],
                  "graphic": _web_link(base, graphic), "page_url": _web_link(base, link.get("href") if link else "")}
         if key not in figures or (entry["graphic"] and not figures[key]["graphic"]):
             figures[key] = entry

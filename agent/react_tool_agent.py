@@ -418,8 +418,16 @@ def build_default_registry(
     def _search_preprint_and_oa(title: str = "", doi: str = "") -> dict:
         return search_preprint_and_oa(title=title, doi=doi)
 
-    def _fetch_url(url: str, max_chars: int = 8000) -> dict:
-        return fetch_url(url=url, max_chars=max_chars)
+    def _fetch_url(url: str, max_chars: int = 8000, figure_id: str = "") -> dict:
+        result = fetch_url(url=url, max_chars=max_chars, figure_id=figure_id)
+        if figure_id and result.get("access_status") == "html_ok":
+            # For browsing, surface target evidence before the text cutoff. The
+            # full inventory remains available through extract_paper_sources.
+            for key in ("all_figure_labels", "supplementary_files", "attachment_count", "figure_count"):
+                result.pop(key, None)
+            for figure in result.get("matched_figures", []):
+                figure["caption"] = figure["caption"][:600]
+        return result
 
     def _search_github_repos(query: str, per_page: int = 5) -> dict:
         return search_github_repos(query=query, per_page=per_page)
@@ -1605,6 +1613,7 @@ def build_default_registry(
             "properties": {
                 "url": {"type": "string", "description": "HTTPS URL to fetch."},
                 "max_chars": {"type": "integer", "description": "Max characters to return (default 8000, max 12000)."},
+                "figure_id": {"type": "string", "description": "Optional figure label. Defaults to the active task."},
             },
             "required": ["url"],
         },
@@ -2615,7 +2624,7 @@ class ReActToolAgent:
                 if self._active_figure and isinstance(parsed_args, dict):
                     if fn_name == "scan_local_repo" and not parsed_args.get("figure_hint"):
                         parsed_args["figure_hint"] = self._active_figure
-                    if fn_name == "extract_paper_sources" and not parsed_args.get("figure_id"):
+                    if fn_name in {"extract_paper_sources", "fetch_url"} and not parsed_args.get("figure_id"):
                         parsed_args["figure_id"] = self._active_figure
 
                 if verbose:
