@@ -2294,8 +2294,8 @@ class ReActToolAgent:
                 (
                     f"【Stage 3 GSEA 对齐 14 章双语手册编写与离线 OmicsForge HTML 渲染】针对 jobs/{slug}/package：\n"
                     "1) 先读 get_skill_guidance(stage='manuals')，如有 next_offset 继续读取。按后端语言编写严格对齐 PlotXY GSEA 14 章蓝图的双语手册：Python 包编写 `*_cn.ipynb`/`*_en.ipynb`（禁留 `.Rmd`），R 包编写 `*_cn.Rmd`/`*_en.Rmd`。页首只放图名与日期。第 13 章用调用约定表与契约摘要，第 14 章用实际检查结果表。预览和来源不添加外链；\n"
-                    "2) 必须满足全部排版门禁：Section 1 内含 `.hero-note` + 4 卡片 `.summary-grid`（禁止 Section 1 上方堆表）、14 章精确中英文 H1 标题与分层 H2 子节、第 3 章标准 Unicode `├──`/`└──` 目录树、第 6 章沿用脚手架动态参数表，契约逐项提供 meaning_cn 和 meaning，完整列出全部 80–100 参数、第 8 章内用 `.figure-preview-inline` 无外框单列展示复现图与原图裁片（.figure-comparison 内两个 figure + figcaption，首图可由 PyMuPDF 读取当前 preview.pdf 首页并用 get_svg_image(text_as_path=True) 嵌入，或使用原始 preview.png。第二张嵌入 original_figure.png）、如实标注最终状态与对象级溯源；\n"
-                    "3) 调用 render_bilingual_reports 执行并渲染带最新 OmicsForge 阅读主题的离线 `*_cn.html` 与 `*_en.html`。"
+                    "2) 必须满足全部排版门禁：Section 1 内含 `.hero-note` + 4 卡片 `.summary-grid`（禁止 Section 1 上方堆表）、14 章精确中英文 H1 标题与分层 H2 子节、第 4 章按输入总览和字段示例、第 6 章按参数组、第 7 章按参数、路径和调用示例、第 9 章按结果表和统计摘要设置有正文的 ## 二级标题，沿用示例包分节位置，标题内容按真实文件调整。第 3 章标准 Unicode `├──`/`└──` 目录树、第 6 章沿用脚手架动态参数表，契约逐项提供 meaning_cn 和 meaning，完整列出全部 80–100 参数、第 8 章内用 `.figure-preview-inline` 无外框单列展示复现图与原图裁片（.figure-comparison 内两个 figure + figcaption，首图可由 PyMuPDF 读取当前 preview.pdf 首页并用 get_svg_image(text_as_path=True) 嵌入，或使用原始 preview.png。第二张嵌入 original_figure.png）、如实标注最终状态与对象级溯源；\n"
+                    "3) 第 3、4、5、8、9、11、13 章各保留可运行代码和对应实际输出，第 14 章展示运行自查结果。调用 render_bilingual_reports 执行并渲染带最新 OmicsForge 阅读主题的离线 `*_cn.html` 与 `*_en.html`。"
                 ),
             ),
             (

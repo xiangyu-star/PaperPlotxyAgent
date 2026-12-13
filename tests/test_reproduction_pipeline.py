@@ -418,6 +418,32 @@ class ReproductionTests(unittest.TestCase):
             self.assertNotIn("old-title", doc)
             self.assertNotIn("# comment", doc)
 
+    def test_section_checks_are_derived_from_reference_not_heading_text(self):
+        import importlib.util
+        from bs4 import BeautifulSoup
+        spec = importlib.util.spec_from_file_location("audit_script", SCRIPTS / "audit_gsea_report.py")
+        audit = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(audit)
+        def sections(title, body):
+            return (f'<div class="section level1"><h1>Summary</h1></div><div class="section level1">'
+                    f'<div class="section level2"><h2>{title}</h2>{body}</div></div>')
+        ref = self.work / "example.zip"
+        with zipfile.ZipFile(ref, "w") as z:
+            z.writestr("demo/report_style.css", "")
+            for lang in ("cn", "en"):
+                z.writestr(f"demo/example_{lang}.html", sections("Old input", "<p>Source</p>"))
+        expected = audit.reference_subsections(ref)
+        self.assertEqual(expected, {"cn":[2], "en":[2]})
+        doc = BeautifulSoup(sections("New input", "<p>Result</p>"), "html.parser")
+        chapters = doc.select(".level1")
+        audit.check_subsections(chapters, expected["cn"], "cn")
+        doc.p.decompose()
+        with self.assertRaisesRegex(ValueError, "empty"):
+            audit.check_subsections(chapters, expected["cn"], "cn")
+        doc.select_one(".level2").decompose()
+        with self.assertRaisesRegex(ValueError, "Missing"):
+            audit.check_subsections(chapters, expected["cn"], "cn")
+
     def test_notebook_rich_parameter_groups_are_numbered_and_linked(self):
         from bs4 import BeautifulSoup
         from tools.notebook_report_renderer import render_ipynb_to_omicsforge_html

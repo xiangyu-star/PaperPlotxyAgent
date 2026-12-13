@@ -41,11 +41,48 @@ def baseline(reference=None):
         return archive.read(styles[0]).decode("utf-8-sig").replace("\r\n", "\n"), titles
 
 
+def reference_subsections(reference):
+    """Match which chapters are nested, without importing subject-specific headings."""
+    if not reference:
+        return {}
+    result = {}
+    with ZipFile(reference) as archive:
+        style, = [n for n in archive.namelist() if Path(n).name == "report_style.css" and "__MACOSX" not in n]
+        for locale in ("cn", "en"):
+            report, = [n for n in archive.namelist()
+                       if Path(n).parent == Path(style).parent and n.endswith("_" + locale + ".html")]
+            doc = BeautifulSoup(archive.read(report), "html.parser")
+            result[locale] = [i for i, chapter in enumerate(doc.select(".section.level1"), 1)
+                              if chapter.select_one(".section.level2 > h2")]
+    return result
+
+
+def check_subsections(sections, expected, locale):
+    missing = []
+    empty = []
+    for number in expected:
+        nested = sections[number-1].select(".section.level2")
+        if not nested:
+            missing.append(number)
+        for subsection in nested:
+            heading = subsection.find("h2", recursive=False)
+            if not heading or not heading.get_text(strip=True) or not any(
+                child is not heading and (getattr(child, "name", None) in {"img", "figure"}
+                                           or child.get_text(strip=True))
+                for child in subsection.find_all(recursive=False)
+            ):
+                empty.append(number)
+                break
+    require(not missing and not empty, f"{locale}: add descriptive ## subsections like the reference. "
+            f"Missing in chapters {missing}, empty in chapters {empty}. Use actual files and results.")
+
+
 def audit(package, reference=None, browser_path=None):
     contract = json.loads((package / "backend_contract.json").read_bytes())
     expected = {row["name"]: row for row in contract["parameters"]}
     require(len(expected) == len(contract["parameters"]), "Duplicate contract parameter")
     required_css, chapters_by_locale = baseline(reference)
+    nested_by_locale = reference_subsections(reference)
     require((package / "report_style.css").read_text("utf-8-sig") == required_css,
             "External CSS differs from the chosen reference")
     with sync_playwright() as playwright:
@@ -62,6 +99,7 @@ def audit(package, reference=None, browser_path=None):
             require(actual == titles, f"{locale}: chapter hierarchy. Expected {titles}, found {actual}")
             sections = doc.select(".section.level1")
             require(len(sections) == 14, "Expected the 14-chapter GSEA profile")
+            check_subsections(sections, nested_by_locale.get(locale, []), locale)
             for selector in (".hero-note", ".summary-grid",):
                 require(sections[0].select_one(selector), f"Missing {selector}")
             require(len(sections[0].select(".summary-card")) == 4, "Overview cards")
