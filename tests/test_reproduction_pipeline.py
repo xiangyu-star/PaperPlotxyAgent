@@ -1110,6 +1110,47 @@ class ReproductionTests(unittest.TestCase):
         self.assertIn("Complete the backend contract", agent.chat_turn.call_args.args[0])
         self.assertNotIn("stage3_manuals", result["stages"])
 
+    def test_resume_and_text_handoff_cannot_skip_the_chosen_manual_outline(self):
+        outline = {"chapter_titles": {"cn": ["chapter"]}, "chapters_with_subsections": {"cn": [4, 6]}}
+        (self.work / "stage_handoff.json").write_text(json.dumps({
+            "paper_query": "paper", "figure_id": "Fig 4", "delivery_profile": "compact",
+            "manual_reference": outline,
+            "stages": {s: {"status": "completed"} for s in (
+                "stage1_discovery", "stage2_reconstruction", "stage3_manuals")}}))
+        agent = ReActToolAgent(project_root=self.root, provider=Mock())
+        agent.chat_turn = Mock(return_value=dict(status="completed", steps_used=1, final_answer="ready"))
+        checked = []
+        def gate(stage, case, result):
+            if stage == "stage3_manuals":
+                checked.append(result.get("manual_reference"))
+                return "unexpected chapter"
+            return ""
+        with patch("agent.react_tool_agent.stage_issue", side_effect=gate):
+            result = agent.run_staged_reproduction("paper", "Fig 4", "test", resume=True, verbose=False)
+        self.assertGreaterEqual(len(checked), 2)
+        self.assertTrue(all(x == outline for x in checked))
+        self.assertEqual(result["manual_reference"], outline)
+        self.assertNotIn("stage4_audit_release", result["stages"])
+        self.assertEqual(agent.registry.manual_reference, {})
+
+    def test_release_rechecks_outline_after_an_edit_to_the_rendered_manual(self):
+        from skills_runtime.backend_skill_bridge import BackendSkillBridge
+        self.package.mkdir()
+        (self.work / "stage_handoff.json").write_text("{}")
+        registry = build_default_registry(self.root)
+        registry.manual_reference = {"chapters_with_subsections": {"en": [4]}}
+        passed = dict(passed=True, returncode=0, stdout="ok", stderr="")
+        with patch.object(BackendSkillBridge, "run_audit_package", return_value=passed), \
+                patch.object(BackendSkillBridge, "run_report_audit", return_value=passed), \
+                patch("agent.react_tool_agent.visual_issue", return_value=""), \
+                patch("agent.react_tool_agent.parameter_issue", return_value=""), \
+                patch("agent.react_tool_agent.stage_issue", return_value="wrong sections") as gate:
+            reply = json.loads(registry.execute("build_release_zip", {"package_dir": str(self.package)}))
+        self.assertFalse(reply["ok"])
+        self.assertEqual(reply["error"], "wrong sections")
+        self.assertEqual(gate.call_args.args[2]["manual_reference"], registry.manual_reference)
+        self.assertFalse((self.case / "release").exists())
+
     def test_contract_rejects_scaffold_duplicates_and_missing_runtime_fields(self):
         from agent.react_tool_agent import parameter_issue
         self.package.mkdir()

@@ -149,6 +149,16 @@ class ToolRegistry:
         self._schemas: dict[str, dict] = {}
         self._handlers: dict[str, Callable[..., Any]] = {}
 
+    @property
+    def reference_package(self) -> str:
+        return self._reference_package
+
+    @reference_package.setter
+    def reference_package(self, path: str) -> None:
+        # Freeze only the operator's chapter structure for the life of this job.
+        self._reference_package = path
+        self.manual_reference = reference_outline(path) if path else {}
+
     def register(
         self,
         name: str,
@@ -363,7 +373,7 @@ def build_default_registry(
         offset = max(0, int(offset))
         text = bridge.build_stage_prompt(stage=stage, include_skill_md=True)
         end = offset + 48000
-        outline = reference_outline(registry.reference_package) if stage == "manuals" and not offset else {}
+        outline = registry.manual_reference if stage == "manuals" and not offset else {}
         return {
             **({"manual_reference": outline} if outline else {}),
             "skill_name": bridge.SKILL_NAME,
@@ -956,7 +966,7 @@ def build_default_registry(
         if registry.reference_package:
             style = Path(registry.reference_package).resolve()
             if file_path == style.name or _resolve_path(file_path) == style:
-                outline = reference_outline(registry.reference_package)
+                outline = registry.manual_reference
                 if outline:
                     return {"ok": True, "type": "style_reference", "manual_reference": outline}
         path = _resolve_path(file_path, job=True)
@@ -1369,7 +1379,8 @@ def build_default_registry(
 
         case_dir = pkg.parent
         if (case_dir / "_work" / "stage_handoff.json").exists():
-            issue = parameter_issue(pkg) or visual_issue(pkg) or stage_issue("stage3_manuals", case_dir, {})
+            issue = parameter_issue(pkg) or visual_issue(pkg) or stage_issue(
+                "stage3_manuals", case_dir, {"manual_reference": registry.manual_reference})
             if issue:
                 return {"ok": False, "error": issue}
         release_dir = (case_dir / "release").resolve()
@@ -2678,7 +2689,7 @@ class ReActToolAgent:
                         and isinstance(outcome, dict) and outcome.get("ok") is True
                         and isinstance(outcome.get("package_dir"), str)
                         and Path(outcome["package_dir"]).resolve() == (self._case / "package").resolve()):
-                    outline = reference_outline(self.registry.reference_package)
+                    outline = self.registry.manual_reference
                     problem = stage_issue(budget.stage, self._case, {"manual_reference": outline})
                     if not problem:
                         self.trace.extend(turn_trace)
@@ -2772,12 +2783,14 @@ class ReActToolAgent:
         handoff_path = work_dir / "stage_handoff.json"
         stages_summary: dict[str, dict] = {}
         previous = {}
+        saved_outline = {}
         if resume and handoff_path.is_file():
             saved = json.loads(handoff_path.read_bytes())
             if (saved.get("paper_query"), saved.get("figure_id"), saved.get("delivery_profile")) != (
                     paper_query, figure_id, delivery_profile):
                 raise ValueError("Checkpoint belongs to a different paper, figure or profile.")
             previous = saved.get("stages", {})
+            saved_outline = saved.get("manual_reference") or {}
 
         stage_specs = [
             (
@@ -2841,10 +2854,14 @@ class ReActToolAgent:
         self._active_figure = figure_id
         overall_status = "INCOMPLETE"
         prior_handoff = ""
+        outline = {}
         if isinstance(self.registry, ToolRegistry):
             self.registry._paper_evidence.clear()
             self.registry.active_work = work_dir
             self.registry.reference_package = str(Path(reference_package).resolve()) if reference_package else ""
+            if not reference_package and isinstance(saved_outline, dict):
+                self.registry.manual_reference = saved_outline
+            outline = self.registry.manual_reference
         library = None
         try:
             if isinstance(self.registry, ToolRegistry):
@@ -2855,7 +2872,7 @@ class ReActToolAgent:
                 pending_issue = ""
                 if earlier and stage_name != "stage4_audit_release":
                     answer = earlier.get("answer_excerpt", "")
-                    pending_issue = stage_issue(stage_name, case, {"final_answer": answer})
+                    pending_issue = stage_issue(stage_name, case, {"final_answer": answer, "manual_reference": outline})
                     if earlier.get("status") in {"completed", "INCOMPLETE"} and not pending_issue:
                         stages_summary[stage_name] = {**earlier, "status": "completed", "issue": "", "revalidated": True}
                         prior_handoff += f"\n[{stage_name}]\n{answer}"
@@ -2878,6 +2895,10 @@ class ReActToolAgent:
                 stage_trace = []
                 goal = f"Paper: {paper_query} / {figure_id}. Case: jobs/{slug}/"
                 task = f"{goal}\n{prior_handoff}\n{prompt}"
+                if stage_name == "stage3_manuals" and outline:
+                    task += ("\n以参考包为准。只有以下章节使用带编号的二级标题，其余小标题写成行内加粗文本。"
+                             + json.dumps(outline.get("chapters_with_subsections", {}), ensure_ascii=False)
+                             + "。Markdown 表格与前后段落用空行分隔，确认第 13、14 章生成含数据行的 HTML 表格。")
                 if (case / "package").is_dir():
                     task += "\n" + repair_context(case, stage_name)
                 if stage_name == "stage4_audit_release":
@@ -2931,7 +2952,8 @@ class ReActToolAgent:
                     if BLOCKED_PATTERN.search(answer):
                         status = "BLOCKED"
                     elif status in ("completed", "max_steps_reached", "stalled"):
-                        issue = stage_issue(stage_name, case, {**result, "trace": stage_trace})
+                        issue = stage_issue(stage_name, case, {**result, "trace": stage_trace,
+                                                              "manual_reference": outline})
                         if not issue:
                             status = "completed"
                         elif status == "completed":
@@ -2970,6 +2992,7 @@ class ReActToolAgent:
                     "paper_query": paper_query,
                     "figure_id": figure_id,
                     "delivery_profile": delivery_profile,
+                    "manual_reference": outline,
                     "handoff_file": str(handoff_path),
                     "stages": stages_summary,
                 }
