@@ -143,3 +143,21 @@ class CropChecks(unittest.TestCase):
         self.assertNotIn("private body", str(local))
         self.assertNotIn("verdict", local)
         self.assertFalse(list(audit.rglob("critique_*.json")))
+
+    def test_round_number_and_repeated_previews_are_not_convergence(self):
+        provider = Mock()
+        provider.analyze_images_prompt.return_value = json.dumps({
+            "verdict": "NEEDS_REFINEMENT", "overall_score": 92,
+            "dimension_scores": dict(SCORE_FLOORS), "blocking_defects": []})
+        generated = self.root / "preview.png"
+        statuses = []
+        for i, color in enumerate(["red", "red", "green", "blue"], 30):
+            Image.new("RGB", (150, 240), color).save(generated)
+            result = critique_figure_pair(provider=provider, generated_image=generated,
+                reference_image=self.reference, output_dir=self.work / "visual_audit", round_index=i)
+            statuses.append(result["convergence_status"])
+        self.assertEqual(statuses, ["REFINING"] * 3 + ["CONVERGED_READY_FOR_RELEASE"])
+        Image.new("RGB", (150, 240), "yellow").save(self.reference)
+        result = critique_figure_pair(provider=provider, generated_image=generated,
+            reference_image=self.reference, output_dir=self.work / "visual_audit", round_index=34)
+        self.assertEqual(result["convergence_status"], "REFINING")

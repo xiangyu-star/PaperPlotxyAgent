@@ -1420,6 +1420,12 @@ def build_default_registry(
                             "next_action": "Identical PNG, PDF and reference. No new review was run. "
                                            "Resolve the reported defects in the source before re-rendering."}
         latest_visual.clear()
+        # A restarted planning window can request round 1 again. Keep every
+        # existing attempt, including local-only diagnostics from a failed call.
+        if registry.active_work is not None:
+            existing = [int(m[1]) for path in out_p.glob("round_*")
+                        if (m := re.fullmatch(r"round_([0-9]{1,9})", path.name))]
+            round_index = max(int(round_index), 1 + max(existing, default=0))
         try:
             review = critique_figure_pair(
                 provider=_get_vision_provider(),

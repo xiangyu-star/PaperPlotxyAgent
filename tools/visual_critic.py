@@ -457,6 +457,29 @@ def label_guidance(overlaps: int, clipped: int) -> str:
     return " ".join(hints)
 
 
+def _prior_candidates(folder: Path, generated: Path, reference: Path) -> int:
+    """Only a different, scored render against the same panel counts as a prior round."""
+    current = hashlib.sha256(generated.read_bytes()).hexdigest()
+    target = hashlib.sha256(reference.read_bytes()).hexdigest()
+    candidates = set()
+    for path in folder.glob("round_*/critique_round_*.json"):
+        try:
+            if not path.resolve().is_relative_to(folder.resolve()) or path.stat().st_size > 2_000_000:
+                continue
+            receipt = json.loads(path.read_bytes())
+            if not isinstance(receipt, dict) or not receipt.get("ok") or score_issues(receipt)[0]:
+                continue
+            files = receipt.get("reviewed_files")
+            if not isinstance(files, dict) or files.get(f"figure_ref/{reference.name}") != target:
+                continue
+            digest = files.get(f"example_output/{generated.name}")
+            if isinstance(digest, str) and digest != current and re.fullmatch("[0-9a-f]{64}", digest):
+                candidates.add(digest)
+        except (OSError, RuntimeError, ValueError):
+            continue
+    return len(candidates)
+
+
 def critique_figure_pair(
     provider: Any,
     generated_image: str | Path,
@@ -657,7 +680,7 @@ def critique_figure_pair(
         critique["verdict"] = "NEEDS_REFINEMENT"
     if eligible and critique.get("verdict") == "PASS":
         convergence_status = "PASSED"
-    elif eligible and int(round_index) >= 3:
+    elif eligible and _prior_candidates(out_dir, Path(generated_image), Path(reference_image)) >= 2:
         convergence_status = "CONVERGED_READY_FOR_RELEASE"
     else:
         convergence_status = "REFINING"

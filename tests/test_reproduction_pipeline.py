@@ -1132,6 +1132,11 @@ class ReproductionTests(unittest.TestCase):
             file.write_bytes(b"two")
             self.assertEqual(call(i)["round_index"], i)
         self.assertEqual(critique.call_count, 5)
+        (audit / "round_7").mkdir()
+        (audit / "round_7/local_diagnostics.json").write_text("{}")
+        ref.write_bytes(b"revised")
+        self.assertEqual(call(1)["round_index"], 8)
+        self.assertTrue((audit / "round_7/local_diagnostics.json").is_file())
 
     def test_job_local_r_library_is_inherited_and_locks_are_diagnostic_only(self):
         import os
