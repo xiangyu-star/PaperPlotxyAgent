@@ -14,6 +14,17 @@ def box(x, y, w=5, h=5, vertical=False):
 
 
 class LabelMoves(unittest.TestCase):
+    def test_exported_font_sizes_are_measured_from_pdf_labels(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "text.pdf"
+            with pymupdf.open() as doc:
+                page = doc.new_page(width=150, height=150)
+                for row, size in enumerate([6, 4.2, 6]):
+                    page.insert_text((20, 20 + row * 30), "label", fontsize=size)
+                doc.save(path)
+            result = audit_pdf_text_collisions(path)
+            self.assertEqual(result["label_sizes_pt"], [{"pt": 4.2, "count": 1}, {"pt": 6.0, "count": 2}])
+
     def test_straight_leader_intrusions_are_advisory(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "labels.pdf"

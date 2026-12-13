@@ -17,6 +17,7 @@ GSEA, multi-panel tracks, etc.) without figure-specific hardcoding:
 from __future__ import annotations
 
 import math
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -498,6 +499,7 @@ def audit_pdf_text_collisions(
                 )
 
     collisions.sort(key=lambda c: c["penetration_pt"], reverse=True)
+    sizes = Counter(item["font_size"] for item in labels)
     return {
         "ok": True,
         "available": True,
@@ -505,6 +507,7 @@ def audit_pdf_text_collisions(
         "page_size_pt": [round(pw, 2), round(ph, 2)],
         "page_size_mm": [round(pw * 25.4 / 72.0, 2), round(ph * 25.4 / 72.0, 2)],
         "total_labels": len(labels),
+        "label_sizes_pt": [{"pt": value, "count": count} for value, count in sorted(sizes.items())],
         "collision_count": len(collisions),
         "clipped_count": len(clipped),
         "clipped_labels": clipped[:15],

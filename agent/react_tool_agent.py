@@ -83,7 +83,8 @@ DEFAULT_SYSTEM_PROMPT = (
     "   - NEVER deliver a figure without visually inspecting it AND verifying ZERO text overlaps/clipping!\n"
     "   - run_job_script returns pdf_preflight when preview.pdf changes. After the first visual review, "
     "use those local collision and clipping hints to refine labels before spending another vision round. "
-    "Never treat a clean preflight as approval.\n"
+    "After changing typography, compare the measured label_sizes_pt across renders. A device can round "
+    "requested sizes. Check the PDF and PNG together before resubmitting. Never treat a clean preflight as approval.\n"
     "   - Immediately after rendering your first `preview.png`/`preview.pdf`, call `visual_critique_figures(generated_image, reference_image, output_dir='jobs/<case>/_work/visual_audit', round_index=1, figure_context=...)`.\n"
     "   - `visual_critique_figures` automatically crops four broad and fine-detail discrepancy regions (`H1`–`H4`) AND runs a rotated-OBB PDF text-collision audit (`T1`–`T4` `text_collision_grid.png`). Any overlapping or clipped text label is a HARD blocking defect (`verdict='NEEDS_REFINEMENT'`, convergence blocked).\n"
     "   - Whenever `verdict == 'NEEDS_REFINEMENT'` (especially ANY text overlap/clipping or fixable structural/layout/orientation/track/color-family/star/line-weight defect), "
@@ -1011,6 +1012,7 @@ def build_default_registry(
                 "available": True,
                 "collision_count": result["collision_count"],
                 "clipped_count": result["clipped_count"],
+                "label_sizes_pt": result.get("label_sizes_pt", [])[:12],
                 "pairs": [[x["label_a"], x["label_b"]] for x in result.get("top_collisions", [])[:5]],
                 "clipped": [x["text"] for x in result.get("clipped_labels", [])[:5]],
                 "candidate_moves_right_down_pt": result.get("candidate_moves", [])[:5],
