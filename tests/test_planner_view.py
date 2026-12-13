@@ -1,11 +1,14 @@
 import base64
+from hashlib import sha256
 from io import BytesIO
+import json
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch, Mock
 
 from PIL import Image
+from PIL.PngImagePlugin import PngInfo
 
 from agent.react_tool_agent import ReActToolAgent
 from agent.step_budget import StepBudget
@@ -129,6 +132,75 @@ class PlannerViewTests(unittest.TestCase):
             Image.new("RGB", (8, 8), (i, 0, 0)).save(self.ref)
             self.assertEqual(bool(preview_message(self.case, seen, responses=True)), i < 6)
         self.assertEqual(len(seen), 6)
+
+    def record_review(self, number, verdict="NEEDS_REFINEMENT", **overrides):
+        folder = self.case / "_work/visual_audit" / f"round_{number}"
+        folder.mkdir(parents=True, exist_ok=True)
+        report = folder / f"critique_round_{number}.json"
+        files = {p.relative_to(self.case / "package").as_posix(): sha256(p.read_bytes()).hexdigest()
+                 for p in (self.gen, self.ref)}
+        data = {"ok": True, "verdict": verdict, "reviewed_files": files, **overrides}
+        report.write_text(json.dumps(data), encoding="utf8")
+        return report
+
+    def test_distinct_reviewed_revisions_continue_after_six_pairs_but_have_a_ceiling(self):
+        seen = set()
+        for i in range(1, 18):
+            Image.new("RGB", (96, 60), (11 * i, 30, 0)).save(self.gen)
+            message = preview_message(self.case, seen, responses=True)
+            self.assertEqual(bool(message), i <= 16, i)
+            self.record_review(i)
+            self.assertIsNone(preview_message(self.case, seen, responses=True))
+        self.assertEqual(len(seen), 16)
+
+    def test_late_preview_requires_fresh_local_review_and_a_genuine_change(self):
+        seen = set()
+        for i in range(6):
+            Image.new("RGB", (96, 60), (10 * i, 40, 180)).save(self.gen)
+            self.assertTrue(preview_message(self.case, seen, responses=False))
+        record = self.record_review(6)
+        good = record.read_bytes()
+        Image.new("RGB", (96, 60), "orange").save(self.gen)
+        for invalid in [b"{", b"null", b"{}",
+                        json.dumps({"ok": True, "verdict": "NEEDS_REFINEMENT",
+                                    "reviewed_files": {"example_output/preview.png": "unrelated",
+                                                       "figure_ref/original_figure.png": "other"}}).encode()]:
+            record.write_bytes(invalid)
+            self.assertIsNone(preview_message(self.case, seen, responses=False))
+        self.record_review(6, "PASS")
+        self.assertIsNone(preview_message(self.case, seen, responses=False))
+        self.record_review(6, reused_review=True)
+        self.assertIsNone(preview_message(self.case, seen, responses=False))
+        record.write_bytes(good)
+        self.assertTrue(preview_message(self.case, seen, responses=False))
+        Image.new("RGB", (96, 60), "green").save(self.gen)
+        self.assertIsNone(preview_message(self.case, seen, responses=False))
+        self.record_review(7)
+        self.assertTrue(preview_message(self.case, seen, responses=False))
+        self.assertEqual(len(seen), 8)
+
+    def test_png_metadata_rewrites_do_not_spend_a_pair(self):
+        seen = set()
+        self.assertTrue(preview_message(self.case, seen, responses=True))
+        info = PngInfo()
+        info.add_text("comment", "new encoder")
+        Image.new("RGB", (96, 60), "red").save(self.gen, pnginfo=info)
+        self.assertIsNone(preview_message(self.case, seen, responses=True))
+        self.assertEqual(len(seen), 1)
+
+    def test_different_aspects_use_equal_width_without_stretching(self):
+        Image.new("RGB", (840, 1680), "red").save(self.gen)
+        Image.new("RGB", (1000, 500), "blue").save(self.ref)
+        message = preview_message(self.case, set(), responses=True)
+        payload = message["content"][1]["image_url"]
+        with Image.open(BytesIO(base64.b64decode(payload.split(",")[1]))) as chart:
+            self.assertLessEqual(chart.width * chart.height, 1_510_000)
+            def limits(x):
+                mask = chart.crop((x, 30, x + 840, chart.height)).convert("L").point(lambda p: 255 if p < 160 else 0)
+                left, top, right, bottom = mask.getbbox()
+                return right - left, bottom - top
+            self.assertEqual(limits(0), (400, 800))
+            self.assertEqual(limits(852), (400, 200))
 
     def test_reject_linked_directory(self):
         outside = self.case.parent / "previous_job"
