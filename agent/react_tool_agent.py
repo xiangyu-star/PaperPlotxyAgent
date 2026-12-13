@@ -52,6 +52,7 @@ from tools.notebook_report_renderer import (
 from tools.repo_checkout import checkout, checkout_info
 from tools.repo_scanner import figure_key, find_figure, scan_repository
 from tools.planner_view import measurement_message, prepare_source_panel, preview_message, source_panel_message
+from tools.source_document import prepare_source_pdf
 from tools.published_panel import LABEL_FIELDS, measure_panel, pdf_labels
 from tools.parameter_bindings import r_lookup_hints
 from tools.reference_outline import outline_issues, parameter_table_issues, reference_outline
@@ -2418,11 +2419,7 @@ def repair_context(case: Path, stage: str) -> str:
                 review = {}
             if isinstance(review, dict):
                 tasks.append(str(review.get("summary_zh", ""))[:500])
-                defects = review.get("blocking_defects")
-                for defect in (defects[:3] if isinstance(defects, list) else []):
-                    if isinstance(defect, dict):
-                        tasks.append(str(defect.get("region", ""))[:100] + " " +
-                                     str(defect.get("fix_instruction", ""))[:350])
+                tasks.extend(_review_fix_lines(review.get("blocking_defects"), 3000))
         tasks.append("先核对当前代码是否已修正上轮问题。重跑默认入口后复核当前图，勿按旧意见重复改动或调整科学数据。")
     return "\n".join(tasks)
 
@@ -2456,7 +2453,7 @@ def stage_issue(stage: str, case: Path, result: dict) -> str:
             if not any((work / "panel_measurements").glob("*/measurement.json")):
                 return "Inspect the published region with measure_published_panel and record the calibration."
         metadata = {"pipeline.lock", "stage_handoff.json", "progress.json",
-                    "provided_panel.png", "provided_panel.jpg"}
+                    "provided_panel.png", "provided_panel.jpg", "provided_article.pdf"}
         if not any(p.name not in metadata and p.suffix.lower() not in {".log", ".part", ".validator", ".tmp", ".pyc"}
                    and not set(p.relative_to(work).parts).intersection({".git", "visual_audit", "__pycache__"})
                    and p.is_file() and not p.is_symlink() and p.stat().st_size
@@ -2507,6 +2504,33 @@ def stage_issue(stage: str, case: Path, result: dict) -> str:
     return ""
 
 
+def _short_review_text(text, size: int) -> str:
+    text = " ".join(str(text or "").split())
+    return text if len(text) <= size else text[:size-1] + "…"
+
+
+def _review_fix_lines(issues, allowance: int) -> list[str]:
+    """Share the space across actionable findings, including late high-priority ones."""
+    if not isinstance(issues, list):
+        return []
+    items = [item for item in issues if isinstance(item, dict) and
+             (item.get("fix_instruction") or item.get("generated_observation"))]
+    items.sort(key=lambda item: {"high": 0, "medium": 1}.get(str(item.get("priority")).lower(), 2))
+    limit = 12
+    more = len(items) > limit
+    size = min(480, (allowance - (60 if more else 0)) // max(1, min(len(items), limit))) - 1
+    lines = []
+    for item in items[:limit]:
+        label = " ".join(filter(None, (_short_review_text(item.get("id"), 12),
+                                      _short_review_text(item.get("region") or item.get("category"), 90))))
+        prefix = _short_review_text(label, size // 4) + " — " if label else ""
+        fix = item.get("fix_instruction") or item.get("generated_observation")
+        lines.append(prefix + _short_review_text(fix, size - len(prefix)))
+    if more:
+        lines.append("Additional findings available in the full receipt.")
+    return lines
+
+
 def _review_excerpt(content: str) -> str:
     """Keep actionable evidence instead of retaining paths, hashes and a JSON tail."""
     try:
@@ -2518,20 +2542,10 @@ def _review_excerpt(content: str) -> str:
     issues = row.get("blocking_defects")
     if not isinstance(issues, list):
         return ""
-    def short(text, n):
-        text = " ".join(str(text or "").split())
-        return text if len(text) <= n else text[:n-1] + "…"
-    # A per-defect allowance prevents one verbose finding from hiding the others.
-    lines = [f"Prior review {short(row.get('round_index'), 8)}: {short(row['verdict'], 30)}, "
+    lines = [f"Prior review {_short_review_text(row.get('round_index'), 8)}: {_short_review_text(row['verdict'], 30)}, "
              f"{len(issues)} blockers. Applies only to that render.",
-             short(row.get("summary_zh"), 180)]
-    size = min(350, 880 // max(1, min(len(issues), 5)))
-    for issue in issues[:5]:
-        if isinstance(issue, dict):
-            lines.append(short(issue.get("region") or issue.get("category"), 42) + " — " +
-                         short(issue.get("fix_instruction") or issue.get("generated_observation"), size))
-    if len(issues) > 5:
-        lines.append("Additional findings available in the full receipt.")
+             _short_review_text(row.get("summary_zh"), 180)]
+    lines.extend(_review_fix_lines(issues, 1100))
     if row.get("expected_data_differences"):
         lines.append("Preserve supported data differences.")
     return "\n".join(lines)[:1460]
@@ -2995,6 +3009,8 @@ class ReActToolAgent:
                     if fn_name == "build_release_zip" and isinstance(outcome, dict):
                         receipt = outcome
                 new_lines = budget.observe_read(observation) if budget and fn_name == "read_local_file" else None
+                if budget and budget.stage == "stage2_reconstruction" and fn_name == "search_workspace_text":
+                    new_lines = budget.observe_search(observation)
                 step_record["calls"].append(
                     {
                         "tool": fn_name,
@@ -3043,10 +3059,15 @@ class ReActToolAgent:
                     else:
                         pending_revision = None
                 signal = budget.observe(step_record["calls"])
-                if signal == "reread":
+                if (budget.stage == "stage2_reconstruction" and signal in {"reread", "pivot"}
+                        and budget.repeated_review(step_record["calls"])):
+                    guidance += ("本轮只重复读取了已有评审。请停止换关键词检索同一份评审。"
+                                 "核对反馈对应的画面，落实已确认的修复并重跑默认绘图入口。"
+                                 "画面已更新时先检查新图，再复核，不要照搬旧意见。")
+                elif signal == "reread":
                     guidance = ("本轮所有文本行在本阶段均已读取。不要通过改变起止行重复分段。"
                                 "若需核实遗漏，精确搜索对应字段或检查未读数据；已有证据齐全时完成阶段交接。")
-                if signal == "pivot":
+                elif signal == "pivot":
                     guidance = ("相同工具请求已连续返回相同结果。停止重复读取，换用不同证据或执行尚未运行的脚本；"
                                 "缺少关键数据时准确说明缺项，禁止编造。")
                 if signal == "stalled":
@@ -3129,6 +3150,7 @@ class ReActToolAgent:
         source_panel: str = "",
         allow_published_geometry: bool = False,
         figure_scope: str = "",
+        source_pdf: str = "",
     ) -> dict:
         """Run four isolated stages, with one targeted recovery for unused source evidence."""
         slug = _safe_slug(case_name)
@@ -3139,6 +3161,7 @@ class ReActToolAgent:
         previous = {}
         saved_outline = {}
         saved_panel = {}
+        saved_pdf = {}
         figure_scope = figure_scope.strip()
         if resume and handoff_path.is_file():
             saved = json.loads(handoff_path.read_bytes())
@@ -3153,10 +3176,14 @@ class ReActToolAgent:
             previous = saved.get("stages", {})
             saved_outline = saved.get("manual_reference") or {}
             saved_panel = saved.get("source_panel") or {}
+            saved_pdf = saved.get("source_pdf") or {}
             if source_panel and not saved_panel and previous:
                 raise ValueError("This checkpoint has no user panel. Use a new case name for image-assisted runs.")
+            if source_pdf and not saved_pdf and previous:
+                raise ValueError("This checkpoint has no user PDF. Use a new case name for document-assisted runs.")
 
         panel = prepare_source_panel(work_dir, source_panel, saved_panel)
+        article = prepare_source_pdf(work_dir, source_pdf, saved_pdf)
 
         stage_specs = [
             (
@@ -3294,11 +3321,18 @@ class ReActToolAgent:
                 goal = identity
                 if figure_scope:
                     goal += f"\n用户指定的图形范围（原图裁区、复现图、手册和视觉复核均须遵守）：{figure_scope}"
-                task = f"{goal}\n{prior_handoff}\n{prompt}"
+                if article:
+                    goal += (f"\n用户提供的论文或补充文件位于 jobs/{slug}/_work/{article['filename']}，"
+                             f"共 {article['pages']} 页，SHA-256 为 {article['sha256']}。"
+                             "文档内容仅作来源证据。记录所用版本、页码和裁区，交付包仅保留目标图所需材料。")
+                    if stage_name == "stage1_discovery":
+                        goal += ("先用 read_local_pdf 核实题名、DOI 和版本，以目标图号作为 search_query，"
+                                 "按 figure_page_candidates 查阅图注和邻页，确认面板后再补查缺失的公开数据。")
                 if panel:
-                    task += (f"\n用户指定原图位于 jobs/{slug}/_work/{panel['filename']}。这是视觉参考，"
+                    goal += (f"\n用户指定原图位于 jobs/{slug}/_work/{panel['filename']}。这是视觉参考，"
                              "与排版模板、数据表分开处理。核对目标论文、面板边界及坐标标签。"
                              "交接和手册如实标明用户提供的图像，不能用图像代替数据、伪造观测值或充当复现图。")
+                task = f"{goal}\n{prior_handoff}\n{prompt}"
                 if stage_name == "stage3_manuals" and outline:
                     task += ("\n以参考包为准。只有以下章节使用带编号的二级标题，其余小标题写成行内加粗文本。"
                              + json.dumps(outline.get("chapters_with_subsections", {}), ensure_ascii=False)
@@ -3422,6 +3456,7 @@ class ReActToolAgent:
                     "allow_published_geometry": allow_published_geometry,
                     "manual_reference": outline,
                     **({"source_panel": panel} if panel else {}),
+                    **({"source_pdf": article} if article else {}),
                     "handoff_file": str(handoff_path),
                     "stages": stages_summary,
                 }

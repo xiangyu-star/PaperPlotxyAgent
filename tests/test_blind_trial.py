@@ -30,6 +30,7 @@ class BlindTrialTests(unittest.TestCase):
         self.assertEqual(blind.validate_receipt(record, report, progress), "COMPLETED")
         for field, value in (("paper_query", "other"), ("figure_id", "Figure 2"),
                              ("figure_scope", "a hint"), ("source_panel", {"filename": "reference.png"}),
+                             ("source_pdf", {"filename": "provided_article.pdf"}),
                              ("case_name", "previous"), ("allow_published_geometry", False)):
             with self.subTest(field=field), self.assertRaises(RuntimeError):
                 blind.validate_receipt(record, {**report, field: value}, progress)

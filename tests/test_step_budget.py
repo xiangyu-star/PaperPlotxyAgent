@@ -540,6 +540,81 @@ class BudgetTests(unittest.TestCase):
         budget.start_stage("stage2_reconstruction")
         self.assertEqual(read("2: changed"), "")
 
+    def test_review_search_compares_hits_across_queries_without_counting_other_evidence(self):
+        budget = StepBudget()
+        budget.start_stage("stage2_reconstruction")
+        path = "jobs/demo/_work/visual_audit/round_2/critique_round_2.json"
+        line = "start " + "y" * 300 + " end"
+        read = {"file_path": "C:\\project\\" + path.replace("/", "\\"), "content": "7: " + line}
+        self.assertTrue(budget.observe_read(json.dumps(read)))
+        hit = {"file": path, "line": 7, "column": 4, "text": line[:260]}
+
+        def search(*hits):
+            return budget.observe_search(json.dumps({"ok": True, "hits": hits}))
+
+        self.assertFalse(search(hit))
+        self.assertFalse(search({**hit, "column": 300, "text": line[-260:]}))
+        self.assertIsNone(search())
+        self.assertIsNone(search(hit, {**hit, "file": "jobs/demo/package/plot.R"}))
+        self.assertIsNone(budget.observe_search('{"ok": false}'))
+        self.assertTrue(search({**hit, "file": path.replace("demo", "other")}))
+        self.assertTrue(search({**hit, "file": path.replace("round_2", "round_3")}))
+        self.assertTrue(search({**hit, "text": "revised"}))
+        self.assertFalse(search({**hit, "text": "revised", "column": 6}))
+        self.assertTrue(search({**hit, "line": 8}))
+        for n in range(9, 550):
+            self.assertTrue(search({**hit, "line": n}))
+        self.assertLessEqual(len(budget._review_lines), 512)
+        budget.start_stage("stage2_reconstruction")
+        self.assertTrue(search({**hit, "line": 549}))
+
+    def test_repeat_review_prompts_repair_even_when_search_terms_change(self):
+        agent = self.agent
+        agent._case = self.work.parent
+        agent.registry.active_work = self.work
+        agent.max_steps = 10
+        agent._budget = StepBudget()
+        agent._budget.start_stage("stage2_reconstruction")
+        review = self.work / "visual_audit/round_2/critique_round_2.json"
+        review.parent.mkdir(parents=True)
+        review.write_text('{"fix_instruction": "Restore the fine tick marks"}', encoding="utf-8")
+        path = review.relative_to(self.root).as_posix()
+        agent.provider.chat_with_tools.side_effect = [
+            tool_turn(0, file_path=path),
+            *[tool_turn(n, "search_workspace_text", rel_dir=path, query=query)
+              for n, query in enumerate(("Restore", "tick", "fine"), 1)],
+            {"role": "assistant", "content": "done"}]
+        result = agent.chat_turn("test", verbose=False)
+        self.assertEqual([row["calls"][0]["new_lines"] for row in result["trace"] if row.get("calls")],
+                         [True, False, False, False])
+        notes = [m["content"] for m in agent.messages if m.get("role") == "user"]
+        self.assertEqual(sum("停止换关键词" in text for text in notes), 2)
+        self.assertFalse(any("精确搜索对应字段" in text for text in notes))
+        self.assertEqual([e["event"] for e in agent._budget.events], ["pivot"])
+
+    def test_late_review_fixes_survive_both_compaction_and_repair_handoff(self):
+        from agent.react_tool_agent import _review_excerpt, repair_context
+
+        review = self.work / "visual_audit/round_2/critique_round_2.json"
+        review.parent.mkdir(parents=True)
+        receipt = {"ok": True, "verdict": "NEEDS_REFINEMENT", "summary_zh": "s" * 600,
+                   "expected_data_differences": ["different input"],
+                   "blocking_defects": [{"id": f"V{n}", "priority": "medium", "region": "r" * 100,
+                                         "fix_instruction": f"fix-{n} " + "x" * 800} for n in range(1, 11)]}
+        review.write_text(json.dumps(receipt), encoding="utf-8")
+        excerpt = _review_excerpt(json.dumps(receipt))
+        handoff = repair_context(self.work.parent, "stage2_reconstruction")
+        for n in range(1, 11):
+            self.assertIn(f"fix-{n} ", excerpt)
+            self.assertIn(f"fix-{n} ", handoff)
+        receipt["blocking_defects"] *= 2
+        receipt["blocking_defects"].append({"priority": "high", "generated_observation": "urgent endpoint"})
+        excerpt = _review_excerpt(json.dumps(receipt))
+        self.assertLess(len(excerpt), 1500)
+        self.assertIn("urgent endpoint", excerpt)
+        self.assertIn("Additional findings", excerpt)
+        self.assertIn("Preserve supported data", excerpt)
+
     def test_hard_quota_is_not_a_plot_failure_or_retry(self):
         from providers.llm_provider import QuotaExhausted
         self.agent.provider.chat_with_tools.side_effect = QuotaExhausted("sensitive error text")

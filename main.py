@@ -265,6 +265,7 @@ def cmd_react_pipeline(args):
             delivery_profile=args.profile,
             reference_package=args.reference_package,
             source_panel=args.source_panel,
+            source_pdf=args.source_pdf,
             figure_scope=args.figure_scope,
             allow_published_geometry=args.allow_published_geometry,
             resume=args.resume,
@@ -358,6 +359,7 @@ def main():
     p_rpipe.add_argument("--resume", action="store_true", help="Revalidate checkpoints for the same paper, figure and profile")
     p_rpipe.add_argument("--reference-package", default="", help="Optional reference package path for manual/CSS alignment")
     p_rpipe.add_argument("--source-panel", default="", help="Optional user-provided target PNG/JPEG. Sends a preview to the configured model during discovery.")
+    p_rpipe.add_argument("--source-pdf", default="", help="Optional local article or supplement PDF. The agent can inspect text and measure figure regions in the task copy.")
     p_rpipe.add_argument("--figure-scope", default="", help="User-requested inclusions or exclusions for the reference crop, plot, manuals and visual review.")
     p_rpipe.add_argument("--allow-published-geometry", action="store_true",
                          help="Allow a documented approximate redraw from measurable published marks if data are unavailable.")

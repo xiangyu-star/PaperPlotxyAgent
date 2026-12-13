@@ -84,6 +84,34 @@ class ReproductionTests(unittest.TestCase):
             agent.run_staged_reproduction("paper", "Figure 7", "test", source_panel=str(image),
                                           resume=True, verbose=False)
 
+    def test_article_assisted_discovery_searches_a_task_copy_and_preserves_the_receipt(self):
+        import pymupdf
+
+        source = self.root / "author manuscript.pdf"
+        with pymupdf.open() as doc:
+            doc.new_page().insert_text((30, 40), "Synthetic article 10.55555/example")
+            doc.new_page().insert_text((30, 40), "Figure S4. Site map. (E) Surface temperature.")
+            doc.save(source)
+        provider = Mock()
+        provider.chat_with_tools.side_effect = [
+            {"role": "assistant", "tool_calls": [{"id": "1", "function": {
+                "name": "read_local_pdf", "arguments": json.dumps({
+                    "file_path": "jobs/test/_work/provided_article.pdf", "search_query": "Fig. S4E"})}}]},
+            {"role": "assistant", "content": "STATUS: BLOCKED\nBLOCKER: ACCESS"},
+        ]
+        agent = ReActToolAgent(project_root=self.root, provider=provider)
+        result = agent.run_staged_reproduction("10.55555/example", "Fig. S4E", "test",
+                                               source_pdf=str(source), verbose=False)
+        self.assertEqual(result["source_pdf"]["pages"], 2)
+        self.assertNotIn(source.name, str(result))
+        prompt = next(m["content"] for m in agent.messages if m["role"] == "user")
+        self.assertIn("provided_article.pdf", prompt)
+        observation = json.loads(next(m["content"] for m in agent.messages if m["role"] == "tool"))
+        self.assertEqual(observation["figure_page_candidates"][0]["page"], 2)
+        self.assertEqual(agent.registry.paper_query, "")
+        with self.assertRaisesRegex(ValueError, "same --source-pdf"):
+            agent.run_staged_reproduction("10.55555/example", "Fig. S4E", "test", resume=True, verbose=False)
+
     def test_directory_context_and_notebook_outputs(self):
         folder = self.work / "Extended_Data_Figures"
         folder.mkdir()

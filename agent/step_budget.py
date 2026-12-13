@@ -1,14 +1,24 @@
 """Bounded, evidence-driven step allocation for a single pipeline invocation."""
 from __future__ import annotations
 
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from hashlib import sha256
 import json
+import re
 
 
 PREVIEW_PNG = "example_output/preview.png"
 PREVIEW_PDF = "example_output/preview.pdf"
 REFERENCE_PNG = "figure_ref/original_figure.png"
+_REVIEW_PATH = re.compile(
+    r"(?:^|/)(jobs/[^/]+/_work/visual_audit/round_(\d+)/critique_round_\2\.json)$")
+
+
+def _review_path(path) -> str:
+    # Reads return absolute paths, while search results are project relative.
+    match = _REVIEW_PATH.search(str(path).replace("\\", "/"))
+    return match[1] if match else ""
 
 
 # Per-stage extension size, stage ceiling for allocating repairs, later-stage reserve.
@@ -31,6 +41,7 @@ class StepBudget:
     events: list[dict] = field(default_factory=list)
     _seen: set[str] = field(default_factory=set)
     _recent: set[str] = field(default_factory=set)
+    _review_lines: OrderedDict = field(default_factory=OrderedDict, repr=False)
     _idle: int = 0
     _labels: list[tuple[int, int]] = field(default_factory=list)
     _type_scores: list[float] = field(default_factory=list)
@@ -52,6 +63,7 @@ class StepBudget:
         self.stage_start = self.used
         self._seen.clear()
         self._recent.clear()
+        self._review_lines.clear()
         self._idle = 0
         self._labels.clear()
         self._type_scores.clear()
@@ -81,8 +93,8 @@ class StepBudget:
     def observe_read(self, observation: str) -> bool | None:
         """Did a read expose new numbered lines, even when request ranges change?
 
-        Retain only hashes in this stage. Tool output itself remains available
-        to the planner, including repeated reads after context compaction.
+        Ordinary files retain only hashes. The small review cache also knows
+        which search fragments have already appeared in a numbered read.
         """
         try:
             result = json.loads(observation)
@@ -93,12 +105,64 @@ class StepBudget:
         if not isinstance(result["content"], str):
             return None
         prefix = str(result["file_path"]) + "\0"
-        keys = {sha256((prefix + line).encode()).hexdigest() for line in result["content"].splitlines()}
+        lines = result["content"].splitlines()
+        keys = {sha256((prefix + line).encode()).hexdigest() for line in lines}
+        receipt = _review_path(result["file_path"])
+        if receipt:
+            for line in lines:
+                number, sep, body = line.partition(": ")
+                if sep and number.isdecimal() and len(number) <= 9:
+                    self._remember_review_line((receipt, int(number)), body)
         if not keys:
             return None
         fresh = not keys.issubset(self._recent)
         self._recent.update(keys)
         return fresh
+
+    def _remember_review_line(self, key, text):
+        if len(text) > 2048:
+            self._review_lines.pop(key, None)
+            return
+        self._review_lines[key] = text
+        self._review_lines.move_to_end(key)
+        if len(self._review_lines) > 512:
+            self._review_lines.popitem(last=False)
+
+    def observe_search(self, observation: str) -> bool | None:
+        """Changing the query is not progress when it only returns known review lines."""
+        try:
+            result = json.loads(observation)
+        except (TypeError, ValueError, RecursionError):
+            return None
+        if not isinstance(result, dict) or result.get("ok") is not True:
+            return None
+        hits = result.get("hits")
+        if not isinstance(hits, list) or not hits or len(hits) > 100:
+            return None
+        fresh = False
+        for hit in hits:
+            if not isinstance(hit, dict):
+                return None
+            path = _review_path(hit.get("file"))
+            number, text = hit.get("line"), hit.get("text")
+            if not path or type(number) is not int or number < 1 or not isinstance(text, str):
+                return None  # Mixed-source and inconclusive searches retain normal progress tracking.
+            key = path, number
+            previous = self._review_lines.get(key)
+            # text_hits returns the full short line or a 260-character fragment.
+            if previous == text or (len(text) == 260 and previous and text in previous):
+                continue
+            fresh = True
+            self._remember_review_line(key, text)
+        return fresh
+
+    @staticmethod
+    def repeated_review(calls: list[dict]) -> bool:
+        return bool(calls) and all(
+            call.get("new_lines") is False and (
+                call["tool"] == "search_workspace_text" or
+                (call["tool"] == "read_local_file" and _review_path(call["arguments"].get("file_path"))))
+            for call in calls)
 
     def observe(self, calls: list[dict]) -> str:
         """Count repeated planner rounds, not the number of calls in a batch."""
