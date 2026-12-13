@@ -31,6 +31,8 @@ class BlindTrialTests(unittest.TestCase):
             self.assertEqual(parameter_status(job, receipt), "已验证 1/3，1 项需复测")
             receipt["status"].update(second="export_changed", third="input_checked")
             self.assertEqual(parameter_status(job, receipt), "已验证 3/3")
+            trial = dict(receipt, overrides={"first": 1}, contexts={"first": {"first": 1.0}})
+            self.assertEqual(parameter_status(job, trial), "已验证 2/3，1 项需复测")
             receipt["status"]["other"] = "output_checked"
             self.assertEqual(parameter_status(job, receipt), "契约待核实")
             del receipt["status"]["other"]
@@ -76,6 +78,30 @@ class BlindTrialTests(unittest.TestCase):
             page = render(root)
             for fragment in ["3 / 1", "仅本地检测", "再次出现 文字", "新增 图层", "本轮未报 原图范围"]:
                 self.assertIn(fragment, page)
+
+    def test_download_clock_ignores_prior_transfers_and_conflicts_need_host_confirmation(self):
+        import os
+        from scripts.blind_summary import summarize
+        with tempfile.TemporaryDirectory() as tmp:
+            case = Path(tmp)
+            work = case / "jobs/trial/_work"
+            work.mkdir(parents=True)
+            (work / "progress.json").write_text(json.dumps(
+                dict(stage="stage1_discovery", started=100, updated=160, tool="download_to_job")))
+            for name, size, ts in [("old", 2097152, 150), ("current", 1048576, 340)]:
+                path = work / f".{name}.part"
+                path.write_bytes(b"X" * size)
+                os.utime(path, (ts, ts))
+            row = summarize(case)
+            self.assertIn("1.0 MiB", row[2])
+            self.assertEqual(row[5], "4.0")
+            (case / "result.json").write_text('{"status":"BLOCKED"}')
+            record = dict(image_id="id", commit="old", reason="TARGET_CONFLICT")
+            (case / "host_review.json").write_text(json.dumps(record))
+            (case / "inputs.json").write_text(json.dumps(dict(image_id="id", commit="new")))
+            self.assertNotIn("图号冲突", summarize(case)[2])
+            (case / "host_review.json").write_text(json.dumps(dict(record, commit="new")))
+            self.assertIn("图号冲突", summarize(case)[2])
 
     def test_summary_distinguishes_approximation_and_release_integrity(self):
         from scripts.blind_summary import render

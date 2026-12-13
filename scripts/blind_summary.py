@@ -129,8 +129,24 @@ def parameter_status(job, receipt):
     if len(keys) != len(params) or not status.keys() <= keys:
         return "契约待核实"
     passed = ("image_changed", "export_changed", "input_checked", "output_checked")
-    checks = sum(value in passed for value in status.values())
-    failed = sum(value in ("no_effect", "error") for value in status.values())
+    overrides = receipt.get("overrides", {})
+    contexts = receipt.get("contexts", {})
+    if not isinstance(overrides, dict) or not isinstance(contexts, dict):
+        return "参数记录待核实"
+    checks = failed = 0
+    for item in params:
+        name = item["name"]
+        if name not in status:
+            continue
+        context = contexts.get(name, {})
+        if not isinstance(context, dict):
+            return "参数记录待核实"
+        if name in overrides and overrides[name] == context.get(name, item.get("default")):
+            failed += 1
+        elif status[name] in passed:
+            checks += 1
+        elif status[name] in ("no_effect", "unchanged", "error", "same_as_baseline"):
+            failed += 1
     summary = f"已验证 {checks}/{len(keys)}"
     if failed:
         summary += f"，{failed} 项需复测"
@@ -249,6 +265,8 @@ def summarize(case):
             and review.get("image_id") == inputs.get("image_id") and inputs.get("image_id")):
         review_label = {"RETEST": "需复测", "CONSISTENT": "输入核对一致",
                         "PARTIAL": "部分核实"}.get(review.get("outcome"), "待核实")
+        if result.get("status") == "BLOCKED" and review.get("reason") == "TARGET_CONFLICT":
+            review_label = "已核实图号冲突"
         host_visual = {"RETEST": "需复测", "CONFIRMED": "已确认"}.get(review.get("visual"), "未复核")
         if (host_visual == "已确认" and "reviewed_files" in review
                 and not matches_render(job, review["reviewed_files"])):
@@ -277,12 +295,19 @@ def summarize(case):
     if not status or not result.get("status"):
         if progress.get("tool") == "download_to_job":
             try:
-                sizes = [f.stat().st_size for f in work.rglob(".*.part") if f.is_file()]
-                if sizes:
-                    status += f" · 临时文件 {sum(sizes) / 1048576:.1f} MiB"
+                # An earlier interrupted transfer may leave a partial file.
+                # Only credit bytes written since this tool invocation.
+                parts = [f.stat() for f in work.rglob(".*.part") if f.is_file() and not f.is_symlink()]
+                active = [part for part in parts if part.st_mtime >= progress.get("updated", 0)]
+                if active:
+                    latest = max(active, key=lambda p: p.st_mtime)
+                    status += f" · 下载中 {latest.st_size / 1048576:.1f} MiB"
+                    if progress.get("started"):
+                        elapsed = max(elapsed, (latest.st_mtime - progress["started"]) / 60)
             except OSError:
                 pass
-    status = {"ERROR": "执行异常", "MAX_STEPS_REACHED": "步数用尽"}.get(status, status)
+    status = {"ERROR": "执行异常", "MAX_STEPS_REACHED": "步数用尽",
+              "BLOCKED": "图号冲突，已停止" if review_label == "已核实图号冲突" else "任务受阻，已停止"}.get(status, status)
     counts = "，".join(f"{k} × {v}" for k, v in events.most_common())
     if usage.get("cooldown_seconds"):
         counts += f"（等待 {usage['cooldown_seconds']} 秒）"
