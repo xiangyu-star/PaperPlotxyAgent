@@ -317,7 +317,7 @@ def main():
     p_val.add_argument("--output", help="Path to save validation report JSON")
 
     p_prov = sub.add_parser("provider-check", help="Check provider availability")
-    p_prov.add_argument("--provider", default="", help="Provider name (openai/deepseek/kimi)")
+    p_prov.add_argument("--provider", default="", help="Provider name (openai/openai-vision/deepseek/kimi)")
     p_prov.add_argument("--all", action="store_true", help="Check all providers")
 
     p_pipe = sub.add_parser("pipeline", help="Run full pipeline from config")

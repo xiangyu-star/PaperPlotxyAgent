@@ -246,8 +246,47 @@ def _check_openai_text() -> dict:
     return base_result
 
 
+def _check_openai_vision() -> dict:
+    """Verify image order and basic spatial perception through the actual critic route."""
+    import random
+    from tempfile import TemporaryDirectory
+    from PIL import Image, ImageDraw
+    from providers.openai_provider import request_failure
+
+    result = {"provider": "openai", "test_type": "vision_order", "available": False}
+    started = time.monotonic()
+    try:
+        provider = OpenAIProvider()
+        result["model"] = provider.model
+        colors = ["red", "blue", "yellow", "green", "black"]
+        sequence = random.SystemRandom().sample(colors, 4)
+        with TemporaryDirectory() as folder:
+            images = []
+            for index in range(2):
+                canvas = Image.new("RGB", (384, 192), sequence[2 * index])
+                ImageDraw.Draw(canvas).rectangle([192, 0, 383, 191], fill=sequence[2 * index + 1])
+                path = Path(folder) / f"sample_{index}.png"
+                canvas.save(path)
+                images.append((f"sample {index + 1}", path))
+            text = provider.analyze_images_prompt(
+                images, "Each image has two solid colors. Read image 1 left to right, "
+                "then image 2 left to right. Return exactly four space-separated words. "
+                "Allowed words: red blue yellow green black.", max_tokens=700, timeout=60)
+        words = re.findall(r"\b(?:red|blue|yellow|green|black)\b", text.lower())
+        result["available"] = words == sequence
+        if not result["available"]:
+            result["error_category"] = "image_order_or_response_mismatch"
+    except Exception as exc:
+        reason, _ = request_failure(exc)
+        result.update(exception_type=type(exc).__name__, error_category=reason)
+    result["response_time_ms"] = round((time.monotonic() - started) * 1000)
+    return result
+
+
 def check_provider(provider_name: str) -> dict:
     name = (provider_name or "").strip().lower()
+    if name == "openai-vision":
+        return _check_openai_vision()
     if name in ("openai", "gpt"):
         retry_result = _check_with_retry(_check_openai_text)
         if not retry_result.get("last_attempt_success", True):

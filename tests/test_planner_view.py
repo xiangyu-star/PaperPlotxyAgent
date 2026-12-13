@@ -123,3 +123,19 @@ class PlannerViewTests(unittest.TestCase):
         except OSError:
             self.skipTest("Directory links unavailable")
         self.assertIsNone(preview_message(self.case, set(), responses=True))
+
+    @patch("tools.provider_check.OpenAIProvider")
+    @patch("random.SystemRandom.sample", return_value=["blue", "red", "green", "black"])
+    def test_vision_check_fails_on_wrong_order_and_redacts_errors(self, sample, provider):
+        from tools.provider_check import check_provider
+        call = provider.return_value.analyze_images_prompt
+        provider.return_value.model = "test"
+        call.side_effect = ["blue red green black", "green black blue red", RuntimeError("private")]
+        self.assertTrue(check_provider("openai-vision")["available"])
+        images = call.call_args.args[0]
+        self.assertEqual(len(images), 2)
+        self.assertTrue(all(not path.exists() for _, path in images))
+        self.assertFalse(check_provider("openai-vision")["available"])
+        result = check_provider("openai-vision")
+        self.assertFalse(result["available"])
+        self.assertNotIn("private", str(result))
