@@ -13,6 +13,7 @@ import pymupdf
 
 from agent.react_tool_agent import ReActToolAgent, build_default_registry, stage_issue
 from agent.source_recovery import SourceRecovery
+from tools.literature_resolver import _parse_epmc_xml, _repository_files
 from tools.published_panel import measure_panel
 
 
@@ -78,6 +79,84 @@ class SourceRecoveryTests(unittest.TestCase):
         self.assertFalse(state.hint(self.work, True, "STATUS: BLOCKED\nBLOCKER: PANEL_MISMATCH"))
         state.observe("download_to_job", {"url": "https://test.org/a.pdf#page=2"}, '{"ok":false}')
         self.assertFalse(state.hint(self.work, False))
+
+    def test_binary_probe_still_needs_one_download_with_redirect_deduplication(self):
+        state = SourceRecovery()
+        original = "https://test.org/supplement"
+        actual = "https://files.test.org/table.xlsx"
+        state.observe("extract_paper_sources", {}, json.dumps({
+            "supplementary_candidates": [{"url": original, "matches_figure": True}]}))
+        probe = {"ok": False, "access_status": "binary_file", "source_url": actual, "content_length": 982}
+        state.observe("fetch_url", {"url": original}, json.dumps(probe))
+        route, = state.remaining(self.work, False)["untried_links"]
+        self.assertEqual((route["action"], route["url"], route["size_bytes"]), ("download_to_job", actual, 982))
+        state.observe("download_to_job", {"url": actual}, json.dumps({"ok": True, "url": actual}))
+        state.observe("fetch_url", {"url": original}, json.dumps(probe))
+        self.assertFalse(state.hint(self.work, False))
+
+    def test_checked_binary_index_is_downloadable_but_denied_index_is_not_repeated(self):
+        state = SourceRecovery()
+        state.observe("extract_paper_sources", {}, json.dumps({
+            "supplementary_index_checks": [
+                {"url": "https://test.org/files", "access_status": "binary_file"},
+                {"url": "https://test.org/denied", "access_status": "access_denied"}],
+            "supplementary_indexes": [{"url": "https://test.org/denied"}]}))
+        route, = state.remaining(self.work, False)["untried_links"]
+        self.assertEqual(route["url"], "https://test.org/files")
+        self.assertEqual(route["action"], "download_to_job")
+
+    def test_article_repository_links_and_identifiers_recover_same_record_once(self):
+        state = SourceRecovery()
+        article = _parse_epmc_xml("""<article><body><sec><title>Data availability</title>
+            <p>Files at https://zenodo.org/records/12345 and 10.5281/zenodo.12345.
+            Code at https://github.com/example/analysis. Project PRJNA12345, study GSE4321.</p>
+            </sec></body></article>""")
+        # PMC's public archive can return media and the JATS data links together.
+        article.update(source_url="https://archive.test/article.xml", repository_files=[])
+        state.observe("extract_paper_sources", {}, json.dumps(article))
+        index = "https://zenodo.org/api/records/12345"
+        state.observe("search_preprint_and_oa", {}, json.dumps({
+            "zenodo_records": [{"html_url": "https://zenodo.org/records/12345"}]}))
+        entries = state.remaining(self.work, False)["untried_links"]
+        self.assertEqual(entries[0], {"kind": "repository_index", "url": index})
+        self.assertEqual([r["url"] for r in entries].count(index), 1)
+        self.assertIn("https://github.com/example/analysis", [r["url"] for r in entries])
+        self.assertEqual(sum(r["kind"] == "accession" for r in entries), 2)
+        state.observe("fetch_url", {"url": index}, '{"ok":false,"access_status":"access_denied"}')
+        state.observe("extract_paper_sources", {}, json.dumps(article))
+        self.assertNotIn(index, [r["url"] for r in state.remaining(self.work, False)["untried_links"]])
+
+    def test_ranked_file_hints_preserve_specific_figure_family_and_ignore_api_chatter(self):
+        index = "https://zenodo.org/api/records/12345"
+        files = [(f"large_{n}.rds", 1_000_000_000) for n in range(20)]
+        files.extend([("Figure_2E.csv", 200), ("scripts.zip", 600), ("README.xlsx", 400),
+                      ("Supplementary_Figure_2E.csv", 800), ("extra.csv", 550)])
+        payload = {"files": [{"key": name, "size": size, "links": {"content": f"{index}/files/{name}/content"}}
+                             for name, size in files]}
+        result = _repository_files(payload, index)
+        result.update(source_url=index, code_and_data_urls=["https://zenodo.org/api/records/99999"])
+        state = SourceRecovery()
+        for _ in range(2):
+            state.observe("fetch_url", {"url": index, "figure_id": "Figure S2E"}, json.dumps(result))
+        entries = state.remaining(self.work, False)["untried_links"]
+        self.assertEqual(len(entries), 6)
+        self.assertEqual([r["name"] for r in entries[:3]], ["Supplementary_Figure_2E.csv", "README.xlsx", "scripts.zip"])
+        self.assertEqual(len({r["url"] for r in entries}), 6)
+        self.assertTrue(all(r["action"] == "download_to_job" for r in entries))
+        self.assertNotIn("99999", state.hint(self.work, False))
+
+    def test_malformed_or_large_indexes_do_not_displace_new_target_evidence(self):
+        state = SourceRecovery()
+        state.observe("fetch_url", {}, json.dumps({"repository_files": [None, {}, {"name": ["bad"]},
+            {"name": "bad", "url": "javascript:bad"}, {"name": "bad", "url": "https://user@test.org/"}]}))
+        self.assertFalse(state.hint(self.work, False))
+        for i in range(4):
+            state.observe("fetch_url", {}, json.dumps({"repository_files": [
+                {"name": "large.zip", "url": f"https://test.org/{i}/{j}", "size_bytes": 2**30} for j in range(40)]}))
+        state.observe("fetch_url", {}, json.dumps({"repository_files": [
+            {"name": "readme.txt", "url": "https://test.org/guide", "size_bytes": 100}]}))
+        self.assertLessEqual(len(state.leads), 96)
+        self.assertEqual(state.remaining(self.work, False)["untried_links"][0]["url"], "https://test.org/guide")
 
     def test_one_targeted_recovery_does_not_override_a_second_block(self):
         panel = self.work / "target.jpg"

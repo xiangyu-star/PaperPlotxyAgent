@@ -107,6 +107,127 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual(budget.extension(corrected, []), 10)
         self.assertEqual(budget.extension(corrected, []), 0)
 
+    def _pending_render(self):
+        from hashlib import sha256
+        from agent.react_tool_agent import repair_snapshot
+        from agent.step_budget import PREVIEW_PDF, PREVIEW_PNG, REFERENCE_PNG
+        from PIL import Image
+
+        case = self.work.parent
+        pkg = case / "package"
+        for name in (PREVIEW_PNG, REFERENCE_PNG):
+            (pkg / name).parent.mkdir(parents=True, exist_ok=True)
+            Image.new("RGB", (40, 30), "white").save(pkg / name)
+        self.write_pdf(pkg / PREVIEW_PDF)
+        for file in ("main.py", "plot.py"):
+            (pkg / file).write_text("# renderer")
+        params = [{"name": f"option_{n}", "default": n, "type": "number", "group": str(n % 5),
+                   "meaning": "size", "meaning_cn": "size"} for n in range(80)]
+        (pkg / "backend_contract.json").write_text(json.dumps({"parameters": params}))
+        self.agent._case = case
+        self.agent.registry.active_work = self.work
+        budget = self.agent._budget = StepBudget(160, used=24)
+        budget.start_stage("stage2_reconstruction")
+        budget.used = 104
+        current = repair_snapshot(case, budget.stage)
+        for i in range(1, 5):
+            (self.work / f"visual_audit/round_{i}").mkdir(parents=True)
+            budget.observe_layout({
+                "ok": True, "overall_score": 70 + 5 * i, "blocking_defects": [{"id": "axis"}],
+                "text_collision_audit": {"available": True, "collision_count": 0, "clipped_count": 0},
+                "reviewed_files": {PREVIEW_PNG: f"old-{i}", REFERENCE_PNG: current[REFERENCE_PNG]},
+                "reviewed_pdf_content": current[PREVIEW_PDF],
+            })
+        digests = {key: sha256((pkg / key).read_bytes()).hexdigest()
+                   for key in (PREVIEW_PNG, PREVIEW_PDF, REFERENCE_PNG)}
+        return current, digests
+
+    def test_last_redraw_at_stage_ceiling_receives_one_formal_review(self):
+        from agent.react_tool_agent import stage_issue
+
+        current, digests = self._pending_render()
+        budget = self.agent._budget
+        budget.remember(current)
+        result = {"status": "completed", "steps_used": 80, "final_answer": "Old verdict", "trace": []}
+
+        def critique(**kwargs):
+            self.assertEqual(kwargs["round_index"], 5)
+            self.assertEqual(kwargs["figure_context"], "Current task")
+            receipt = {"ok": True, "reviewed_files": digests, "round_index": 5, "blocking_defects": [],
+                       "verdict": "PASS", "convergence_status": "PASSED"}
+            directory = kwargs["output_dir"] / "round_5"
+            directory.mkdir()
+            (directory / "critique_round_5.json").write_text(json.dumps(receipt))
+            return receipt
+
+        with patch("agent.react_tool_agent.critique_figure_pair", side_effect=critique) as check:
+            self.agent._review_pending_render(result, "Current task")
+            self.agent._review_pending_render(result, "Current task")
+        check.assert_called_once()
+        self.assertEqual(result["before_handoff_review"], "Old verdict")
+        self.assertNotIn("Old verdict", result["final_answer"])
+        self.assertFalse(stage_issue(budget.stage, self.work.parent, result))
+        self.assertEqual(budget.remaining, 56)
+        self.assertTrue(result["trace"][-1]["automatic"])
+        self.assertEqual(budget.events[-1]["round"], 5)
+
+    def test_handoff_review_never_approves_by_score_and_can_repair_once(self):
+        from agent.react_tool_agent import stage_issue
+        from agent.step_budget import PREVIEW_PDF
+
+        current, digests = self._pending_render()
+        budget = self.agent._budget
+        budget.remember(current)
+        result = {"status": "completed", "steps_used": 80}
+        review = {"ok": True, "overall_score": 95, "reviewed_files": digests,
+                  "text_collision_audit": {"available": True}, "blocking_defects": [{"id": "axis"}],
+                  "reviewed_pdf_content": current[PREVIEW_PDF], "convergence_status": "REFINING"}
+        with patch.object(self.agent.registry, "execute", return_value=json.dumps(review)):
+            self.agent._review_pending_render(result, "Current task")
+        self.assertTrue(stage_issue(budget.stage, self.work.parent, result))
+        self.assertEqual(budget.visual_repair_window(current), 10)
+        self.assertEqual(budget.visual_repair_window(current), 0)
+
+    def test_handoff_skips_unchanged_exhausted_failed_and_unclean_inputs(self):
+        from agent.step_budget import PREVIEW_PNG
+
+        current, _ = self._pending_render()
+        budget = self.agent._budget
+        result = {"status": "completed", "steps_used": 80}
+        self.assertFalse(budget.pending_revision({**current, PREVIEW_PNG: "old-3"}))
+        with patch.object(self.agent.registry, "execute", return_value='{"ok":false}') as send:
+            budget.used = budget.limit
+            self.agent._review_pending_render(result, "Current task")
+            budget.used = 104
+            budget.review_unavailable = True
+            self.agent._review_pending_render(result, "Current task")
+            budget.review_unavailable = False
+            with patch("agent.react_tool_agent.audit_pdf_text_collisions",
+                       return_value={"ok": True, "collision_count": 0, "clipped_count": 1}):
+                self.agent._review_pending_render(result, "Current task")
+            send.assert_not_called()
+            self.agent._review_pending_render(result, "Current task")
+            self.agent._review_pending_render(result, "Current task")
+        send.assert_called_once()
+        self.assertEqual(budget.events[-1]["outcome"], "review_unavailable")
+
+    def test_discovery_at_limit_uses_one_window_for_verified_unchecked_leads(self):
+        (self.work / "paper.pdf").write_bytes(b"%PDF")
+        seen = []
+
+        def blocked(task, verbose):
+            seen.append(self.agent.max_steps)
+            self.agent._budget.used += 36 if len(seen) == 1 else 1
+            return {"status": "completed", "steps_used": seen[-1],
+                    "final_answer": "STATUS: BLOCKED\nBLOCKER: ACCESS"}
+
+        self.agent.chat_turn = blocked
+        result = self.agent.run_staged_reproduction("paper", "Figure 3", "demo", verbose=False,
+                                                    allow_published_geometry=True)
+        self.assertEqual(seen, [20, 5])
+        self.assertEqual(result["overall_status"], "BLOCKED")
+        self.assertEqual(result["budget"]["events"][-1]["event"], "source_recovery")
+
     def test_pdf_review_uses_content_and_ignores_candidate_replays(self):
         from agent.step_budget import PREVIEW_PDF, PREVIEW_PNG, REFERENCE_PNG
 

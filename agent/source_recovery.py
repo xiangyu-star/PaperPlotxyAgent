@@ -7,6 +7,13 @@ from pathlib import Path
 import re
 from urllib.parse import urldefrag, urlsplit
 
+from tools.repo_scanner import figure_key, find_figure
+
+
+_GUIDE = re.compile(r"(?i)(?:^|[_. /-])(?:read[ _-]?me|manifest|index|data[ _-]?dictionary)(?=[_. /-]|$)")
+_CODE = re.compile(r"(?i)(?:^|[_. /-])(?:scripts?|code|notebooks?)(?=[_. /-]|$)|\.(?:r|rmd|ipynb|py)$")
+_MAX_LEADS = 96
+
 
 def _url(value):
     if not isinstance(value, str) or len(value) > 1500:
@@ -25,43 +32,130 @@ def _records(value):
         yield from (item for item in value if isinstance(item, dict))
 
 
+def _strings(value):
+    if isinstance(value, list):
+        yield from (item for item in value if isinstance(item, str))
+
+
+def _zenodo_index(url):
+    parts = urlsplit(url)
+    if parts.hostname != "zenodo.org":
+        return ""
+    record = re.fullmatch(r"/(?:api/)?records?/(\d+)/?", parts.path)
+    return f"https://zenodo.org/api/records/{record[1]}" if record else ""
+
+
 @dataclass
 class SourceRecovery:
-    leads: dict[str, str] = field(default_factory=dict)
+    leads: dict[str, tuple[tuple[int, int], dict]] = field(default_factory=dict)
     tried: set[str] = field(default_factory=set)
     inspected: set[str] = field(default_factory=set)
+
+    def _offer(self, url, kind, priority=2, *, name="", size=None, download=False):
+        url = _url(url)
+        if not url or url in self.tried:
+            return
+        route = {"kind": kind, "url": url}
+        if download:
+            route["action"] = "download_to_job"
+        if name:
+            route["name"] = name[:160]
+        # Prefer an index or small relevant script before a bulk matrix. A hint
+        # never initiates a transfer or grants the source scientific authority.
+        if type(size) is int and 0 <= size < 2**63:
+            route["size_bytes"] = size
+            if size > 150 * 1024**2:
+                priority += 5
+        rank = (priority, route.get("size_bytes", 2**63))
+        if url not in self.leads or rank < self.leads[url][0]:
+            self.leads[url] = (rank, route)
+        if len(self.leads) > _MAX_LEADS:
+            del self.leads[max(self.leads, key=lambda key: self.leads[key][0])]
+
+    def _visit(self, url, response):
+        url = _url(url)
+        if not url:
+            return
+        if response.get("access_status") == "binary_file":
+            self._offer(url, "binary_file", -1, size=response.get("content_length"), download=True)
+            return
+        self.tried.add(url)
+        self.leads.pop(url, None)
+
+    def _repositories(self, result, target):
+        # A repository's own API response contains many internal links to other
+        # versions, previews and services. Follow its listed files only.
+        for item in _records(result.get("repository_files")):
+            name = item.get("name")
+            if not isinstance(name, str) or not name:
+                continue
+            name = name[:512]
+            priority = 3
+            if item.get("matches_figure") or (target and find_figure(name, target, path=True)):
+                priority = 0
+            elif _GUIDE.search(name):
+                priority = 1
+            elif _CODE.search(name):
+                priority = 2
+            self._offer(item.get("url"), "repository_file", priority, name=name,
+                        size=item.get("size_bytes"), download=True)
+        if "repository_files" in result and _zenodo_index(_url(result.get("source_url"))):
+            return
+        for value in _strings(result.get("code_and_data_urls")):
+            url = _url(value)
+            if index := _zenodo_index(url):
+                self._offer(index, "repository_index", 1)
+            elif urlsplit(url).hostname != "zenodo.org" or "/files/" in urlsplit(url).path:
+                self._offer(url, "code_or_data")
+        accessions = result.get("accessions")
+        if isinstance(accessions, dict):
+            for doi in _strings(accessions.get("Zenodo_DOI")):
+                if match := re.fullmatch(r"10\.5281/zenodo\.(\d+)", doi, re.I):
+                    self._offer(f"https://zenodo.org/api/records/{match[1]}", "repository_index", 1)
+            for code in _strings(accessions.get("GEO")):
+                if re.fullmatch(r"GSE\d+", code):
+                    self._offer(f"https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc={code}", "accession", 4)
+            for code in _strings(accessions.get("BioProject_EGA")):
+                if re.fullmatch(r"PRJNA\d+", code):
+                    self._offer(f"https://www.ncbi.nlm.nih.gov/bioproject/{code}", "accession", 4)
 
     def observe(self, tool, args, observation):
         if tool not in {"resolve_paper_metadata", "fetch_url", "extract_paper_sources",
                         "download_to_job", "measure_published_panel", "search_preprint_and_oa"}:
             return
-        self.tried.add(_url(args.get("url")))
         try:
             response = json.loads(observation)
         except (TypeError, ValueError):
             return
         if not isinstance(response, dict):
             return
-        self.tried.add(_url(response.get("source_url")))
+        requested = _url(args.get("url"))
+        resolved = _url(response.get("source_url") or response.get("url"))
+        if requested and resolved and requested != resolved:
+            self._visit(requested, {})
+        self._visit(resolved or requested, response)
         if tool == "search_preprint_and_oa":
             openalex = response.get("openalex")
             if isinstance(openalex, dict):
+                self._offer(openalex.get("oa_url"), "oa_location")
                 for location in _records(openalex.get("locations")):
-                    url = _url(location.get("pdf_url"))
-                    if url:
-                        self.leads.setdefault(url, "oa_pdf")
+                    self._offer(location.get("pdf_url"), "oa_pdf", 1)
             for record in _records(response.get("preprints")):
-                url = _url(record.get("jats_xml_url") or record.get("jats_url") or record.get("url"))
-                if url:
-                    self.leads.setdefault(url, "preprint")
+                self._offer(record.get("jats_xml_url") or record.get("jats_url") or record.get("url"), "preprint")
+                self._offer(record.get("pdf_url"), "oa_pdf", 1)
+            for record in _records(response.get("zenodo_records")):
+                self._offer(_zenodo_index(_url(record.get("html_url"))), "repository_search_hit", 4)
         if tool == "measure_published_panel" and response.get("ok") and isinstance(response.get("source"), str):
             self.inspected.add(response["source"])
         for key in ("supplementary_index_checks", "article_archive_checks"):
             for item in _records(response.get(key)):
-                self.tried.add(_url(item.get("url")))
-        for result in (response, response.get("best_match")):
+                self._visit(item.get("url"), item)
+        figure = args.get("figure_id")
+        target = figure_key(figure) if isinstance(figure, str) and len(figure) <= 256 else None
+        for result in (response, response.get("best_match"), response.get("crossref_summary")):
             if not isinstance(result, dict):
                 continue
+            self._repositories(result, target)
             for key in ("article_pdf_links", "supplementary_candidates", "matched_figures",
                         "article_archive_indexes", "article_archive_records", "supplementary_indexes",
                         "supplementary_files"):
@@ -72,10 +166,13 @@ class SourceRecovery:
                     url = _url(item.get("url") or item.get("href") or item.get("graphic"))
                     if url and (key != "supplementary_files" or item.get("matches_figure")
                                 or urlsplit(url).path.lower().endswith(".pdf")):
-                        self.leads.setdefault(url, key)
+                        priority = 1 if key in {"matched_figures", "article_pdf_links"} else 2
+                        if item.get("matches_figure"):
+                            priority = 0
+                        self._offer(url, key, priority)
 
     def remaining(self, work: Path, allow_geometry: bool):
-        routes = [{"kind": kind, "url": url} for url, kind in self.leads.items() if url not in self.tried]
+        routes = [route for _, route in sorted(self.leads.values(), key=lambda pair: pair[0])[:6]]
         candidates = []
         if allow_geometry:
             for path in work.rglob("*"):
@@ -88,7 +185,7 @@ class SourceRecovery:
                     candidates.append(relative.as_posix())
             candidates.sort(key=lambda name: (name.split("/")[0] not in {"reference", "paper", "figures"},
                                              not name.lower().endswith(".pdf"), name))
-        return {"untried_links": routes[:6], "unmeasured_sources": candidates[:6]}
+        return {"untried_links": routes, "unmeasured_sources": candidates[:6]}
 
     def hint(self, work, allow_geometry, answer=""):
         if re.search(r"(?im)^\s*(?:BLOCKER|REASON)\s*:\s*PANEL_MISMATCH\b", answer):

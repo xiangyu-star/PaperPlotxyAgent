@@ -57,7 +57,7 @@ from tools.parameter_bindings import r_lookup_hints
 from tools.reference_outline import outline_issues, parameter_table_issues, reference_outline
 from tools.visual_critic import critique_figure_pair, orientation_check
 from tools.pdf_text_audit import audit_pdf_text_collisions, compare_label_layouts
-from agent.step_budget import PREVIEW_PDF, PREVIEW_PNG, StepBudget
+from agent.step_budget import PREVIEW_PDF, PREVIEW_PNG, REFERENCE_PNG, StepBudget
 from agent.source_recovery import SourceRecovery
 from providers.llm_provider import APIError, QuotaExhausted, TokenBudgetReached
 
@@ -95,7 +95,10 @@ DEFAULT_SYSTEM_PROMPT = (
     "   - Immediately after rendering your first `preview.png`/`preview.pdf`, call `visual_critique_figures(generated_image, reference_image, output_dir='jobs/<case>/_work/visual_audit', round_index=1, figure_context=...)`.\n"
     "   - `visual_critique_figures` automatically crops four broad and fine-detail discrepancy regions (`H1`–`H4`) AND runs a rotated-OBB PDF text-collision audit (`T1`–`T4` `text_collision_grid.png`). Any overlapping or clipped text label is a HARD blocking defect (`verdict='NEEDS_REFINEMENT'`, convergence blocked).\n"
     "   - Whenever `verdict == 'NEEDS_REFINEMENT'` (especially ANY text overlap/clipping or fixable structural/layout/orientation/track/color-family/star/line-weight defect), "
-    "edit `plot.R`/`plot.py`, re-run `main` + `--config`, and call `visual_critique_figures(..., round_index=2)` (up to 3–4 rounds) until `collision_count == 0`, `clipped_count == 0`, and `verdict == 'PASS'` (or `convergence_status == 'CONVERGED_READY_FOR_RELEASE'`).\n"
+    "edit `plot.R`/`plot.py`, verify overrides, restore the default render, then run `visual_critique_figures` on that render. "
+    "Use the available step budget. Every changed default render needs a current formal review. "
+    "`visual_compare_figures` produces diagnostics only. Advance when there are zero blocking defects and the current "
+    "review has convergence_status PASSED or CONVERGED_READY_FOR_RELEASE.\n"
     "   - Keep the scientific data/statistics frozen during visual refinement; NEVER fabricate data to chase visual similarity.\n"
     "6. Workspace hygiene (STRICT):\n"
     "   - Put ALL temporary scripts, cloned repos, raw GEO/Source Data, and `visual_audit/` rounds under `jobs/<case>/_work/`.\n"
@@ -2253,7 +2256,7 @@ def repair_snapshot(case: Path, stage: str) -> dict[str, str]:
     paths = [package / "backend_contract.json"]
     if stage == "stage2_reconstruction":
         paths.extend(package / name for name in (
-            "main.py", "plot.py", "main.R", "plot.R", PREVIEW_PNG,
+            "main.py", "plot.py", "main.R", "plot.R", PREVIEW_PNG, REFERENCE_PNG,
             "example_output/preview.resolved_parameters.json"))
     elif stage == "stage1_discovery":
         work = case / "_work"
@@ -2392,6 +2395,18 @@ def repair_context(case: Path, stage: str) -> str:
     return "\n".join(tasks)
 
 
+def reconstruction_issue(package: Path) -> str:
+    """Check the render and its implementation before asking for a visual verdict."""
+    for name in ("backend_contract.json", PREVIEW_PNG, PREVIEW_PDF):
+        path = package / name
+        if not path.is_file() or not path.stat().st_size:
+            return f"Missing or empty {name}"
+    if not any((package / ("main" + ext)).is_file() and (package / ("plot" + ext)).is_file()
+               for ext in (".py", ".R")):
+        return "Create a matching main and plot pair."
+    return parameter_issue(package)
+
+
 def stage_issue(stage: str, case: Path, result: dict) -> str:
     """Require observable outputs from the requested case, including a fresh release receipt."""
     package = case / "package"
@@ -2416,14 +2431,7 @@ def stage_issue(stage: str, case: Path, result: dict) -> str:
                    for p in work.rglob("*")):
             return "Save the verified source material in _work."
     elif stage == "stage2_reconstruction":
-        for name in ("backend_contract.json", "example_output/preview.png", "example_output/preview.pdf"):
-            path = package / name
-            if not path.is_file() or not path.stat().st_size:
-                return f"Missing or empty {name}"
-        if not any((package / ("main" + ext)).is_file()
-                   and (package / ("plot" + ext)).is_file() for ext in (".py", ".R")):
-            return "Create a matching main and plot pair."
-        return parameter_issue(package) or visual_issue(package)
+        return reconstruction_issue(package) or visual_issue(package)
     elif stage == "stage3_manuals":
         problems = []
         for locale in ("cn", "en"):
@@ -2692,6 +2700,54 @@ class ReActToolAgent:
         self._provider_view = bounded_context(pending, limit)
         return list(self._provider_view)
 
+    def _review_pending_render(self, result: dict, goal: str) -> None:
+        """Close the gap between a planner's final redraw and its handoff."""
+        budget = self._budget
+        case = self._case
+        package = case / "package"
+        if (result["status"] not in {"completed", "max_steps_reached", "stalled"}
+                or BLOCKED_PATTERN.search(result.get("final_answer") or "")
+                or not budget.pending_revision(repair_snapshot(case, budget.stage))
+                or reconstruction_issue(package)):
+            return
+        audit = audit_pdf_text_collisions(package / PREVIEW_PDF)
+        if not audit.get("ok") or audit.get("collision_count") != 0 or audit.get("clipped_count") != 0:
+            return
+        name = "visual_critique_figures"
+        args = {"generated_image": str(package / PREVIEW_PNG),
+                "reference_image": str(package / REFERENCE_PNG),
+                "output_dir": str(case / "_work/visual_audit"),
+                "figure_context": goal}
+        event = {"stage": budget.stage, "step": budget.used, "event": "handoff_review"}
+        budget.events.append(event)
+        if self.progress_callback:
+            self.progress_callback(tool=name, budget=self._budget_summary())
+        raw = self.registry.execute(name, args)
+        call = {"tool": name, "arguments": args, "result_digest": hashlib.sha256(raw.encode()).hexdigest(),
+                "observation_preview": raw[:1000]}
+        record = {"step": result["steps_used"], "automatic": True, "calls": [call]}
+        self.trace.append(record)
+        result.setdefault("trace", []).append(record)
+        try:
+            review = json.loads(raw)
+        except ValueError:
+            review = None
+        if not isinstance(review, dict) or not review.get("ok"):
+            event["outcome"] = "review_unavailable"
+            return
+        budget.observe_layout(review)
+        event["round"] = review.get("round_index")
+        event["outcome"] = review.get("convergence_status")
+        issue = visual_issue(package)
+        result["before_handoff_review"] = (result.get("final_answer") or "")[:2500]
+        if issue:
+            result["final_answer"] = issue + "\n" + _review_excerpt(raw)
+        else:
+            result["status"] = "completed"
+            result["final_answer"] = (
+                f"默认 PNG、PDF 和参考图已通过第 {event['round']} 轮视觉复核，"
+                "进入双语手册阶段。以来源交接、当前契约和已验证的实际文件为准。")
+
     def _try_release(self, case: Path) -> tuple[dict | None, str]:
         """Run the existing release gates once. Only failures need a planner."""
         pkg = case / "package"
@@ -2768,7 +2824,7 @@ class ReActToolAgent:
             if self.progress_callback:
                 self.progress_callback(step=step, tool=None, budget=self._budget_summary() if budget else None)
             remaining = self.max_steps - step + 1
-            if budget and budget.stage == "stage1_discovery" and step == 13:
+            if budget and budget.stage == "stage1_discovery" and budget.used - budget.stage_start in (13, 30):
                 guidance += self._recovery.hint(self._case / "_work", self._allow_geometry)
             if self._active_figure and remaining == 4:
                 guidance += ("本轮窗口还剩 4 步。优先验证已写的脚本和本阶段结果。"
@@ -2849,6 +2905,8 @@ class ReActToolAgent:
                         outcome = json.loads(observation)
                     except ValueError:
                         outcome = None
+                    if budget and fn_name == "visual_critique_figures":
+                        budget.review_unavailable = not isinstance(outcome, dict) or not outcome.get("ok")
                     if isinstance(outcome, dict) and outcome.get("failure_kind") == "provider_error":
                         guidance = ("视觉服务未完成评审。先检查本地的文字、裁切、方向和色块位置诊断。"
                                     "不要凭单一指标修改数据或反复提交相同图片，恢复后仍须正式复核。")
@@ -3068,7 +3126,7 @@ class ReActToolAgent:
                     "2) **忠实沿用作者官方脚本的核心绘图原语、轨道层次、扇区/面板顺序与统计逻辑**，在此基础上设计并真实接入 **80–100 个有意义的 PlotXY 参数**，将实际参数逐项写到 backend_contract.json 的 parameters 数组（name、group、default、type、meaning、meaning_cn），移除模板占位参数（分 >=5 组），默认不画论文子图角标（`panel_tag=''`），普通轴线和边框默认 0.5–0.75 pt，按原图独立校准强调分隔线的可见粗细，核对相邻图层是否遮住边界的一半；\n"
                     "3) 确保 plot 的 --config 支持外部空 JSON 对象 {} 使用默认值，两个入口均能在空 example_output 中独立复现。将测试覆盖值写入工作目录 _work/overrides.json，跑通默认入口与 `--config ../_work/overrides.json` 回放。用 probe_plot_parameters 一次抽查 2–4 项有代表性的视觉参数，优先检查容易混淆的同名前缀、图层颜色与字号。用 context 固定必要开关。若无变化，先核对数据覆盖与取整，再检查绑定。只报告实测项，最后核对默认出图及关键数据表；\n"
                     "4) 先在完整原图上核对目标边界，保留旋转轴标题、图例、单位和全部子图。需要去掉角标时只排除角标，不能连同整列或整行裁掉。在工作目录保留完整原图，记录裁切坐标。使用 PDF 时先用 read_local_pdf 的 layout_page 查看目标页，优先按 4 倍分辨率原样渲染裁区并核对边界文字。**强制执行多模态视觉自检闭环**：调用 `visual_critique_figures(generated_image='jobs/" + slug + "/package/example_output/preview.png', reference_image='jobs/" + slug + "/package/figure_ref/original_figure.png', output_dir='jobs/" + slug + "/_work/visual_audit', round_index=1, ...)`；"
-                    "仔细阅读自动裁切的 `H1`–`H4` 差异热点与 `blocking_defects`，逐条修改 `plot.R`/`plot.py` 重画，再次调用 `visual_critique_figures(..., round_index=2)`（若仍为 `NEEDS_REFINEMENT` 继续 `round_index=3`），直至 `verdict=='PASS'` 或所有可修视觉缺陷全部清零！切勿编造数据迎合视觉。当前阶段只处理数据、绘图、参数和回放。双语手册与完整交付审计由后续阶段执行。验证后列出产物、视觉结论及数据边界并结束本阶段。"
+                    "根据差异热点与 blocking_defects 修改绘图代码。每次修订默认图后，都要对当前文件调用 visual_critique_figures，轮次自动递增。visual_compare_figures 只生成对照图。按实际剩余步数推进，优先完成重绘及复核，再整理交接。保留有科学依据的数据差异。当前阶段只处理数据、绘图、参数和回放。双语手册与完整交付审计由后续阶段执行。验证后列出产物、视觉结论及数据边界并结束本阶段。"
                 ),
             ),
             (
@@ -3193,6 +3251,10 @@ class ReActToolAgent:
                     window = step_budget if not attempt else (16 if stage_name == "stage2_reconstruction" else 10)
                     self.max_steps = (self._budget.repair_window(window) if attempt
                                       else min(window, self._budget.remaining))
+                    if attempt and history[-1]["status"] == "RECOVERABLE":
+                        self.max_steps = self._budget.source_recovery_window()
+                    if attempt and not self.max_steps and stage_name == "stage2_reconstruction":
+                        self.max_steps = self._budget.visual_repair_window(before)
                     if not self.max_steps:
                         break
                     if self.progress_callback:
@@ -3201,6 +3263,8 @@ class ReActToolAgent:
                         print(f"[PIPELINE] {stage_name}, attempt {attempt + 1}", flush=True)
                     try:
                         result = self.chat_turn(task, verbose=verbose)
+                        if stage_name == "stage2_reconstruction":
+                            self._review_pending_render(result, goal)
                     except (QuotaExhausted, TokenBudgetReached) as exc:
                         status = "QUOTA_EXHAUSTED" if isinstance(exc, QuotaExhausted) else "TOKEN_BUDGET_REACHED"
                         history.append({"status": status, "issue": status, "error_type": type(exc).__name__,
@@ -3223,7 +3287,7 @@ class ReActToolAgent:
                     issue = ""
                     if BLOCKED_PATTERN.search(answer):
                         status = "BLOCKED"
-                        if stage_name == "stage1_discovery" and not attempt and self._budget.repair_window(10):
+                        if stage_name == "stage1_discovery" and not attempt and self._budget.source_recovery_window():
                             issue = self._recovery.hint(work_dir, allow_published_geometry, answer)
                             if issue:
                                 status = "RECOVERABLE"
@@ -3240,6 +3304,8 @@ class ReActToolAgent:
                     history.append({"status": status, "steps_used": result["steps_used"],
                                     "answer_excerpt": answer[:2500], "issue": issue,
                                     "budget_used": self._budget.used})
+                    if "before_handoff_review" in result:
+                        history[-1]["before_handoff_review"] = result["before_handoff_review"]
                     if status == "completed":
                         prior_handoff += f"\n[{stage_name}]\n{answer[:4000]}"
                         break

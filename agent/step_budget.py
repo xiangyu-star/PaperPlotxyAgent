@@ -40,6 +40,7 @@ class StepBudget:
     _improving_review: bool = False
     _borrowed: bool = False
     _baselines: set[str] = field(default_factory=set)
+    review_unavailable: bool = False
 
     def __post_init__(self):
         if self.limit < 1:
@@ -59,6 +60,7 @@ class StepBudget:
         self._improving_review = False
         self._borrowed = False
         self._baselines.clear()
+        self.review_unavailable = False
 
     @property
     def remaining(self):
@@ -124,6 +126,15 @@ class StepBudget:
             return None
         candidate = png, review.get("reviewed_pdf_content") or "", files.get(REFERENCE_PNG) or ""
         return candidate if candidate not in self._reviewed_candidates else None
+
+    def pending_revision(self, files: dict[str, str]) -> bool:
+        """Review a real revision once at handoff, never a replay or a provider retry."""
+        if (self.stage != "stage2_reconstruction" or not self.remaining or self.review_unavailable
+                or not self._reviewed_candidate or not all(self._reviewed_candidate)
+                or any(row["event"] == "handoff_review" for row in self.events)):
+            return False
+        candidate = tuple(files.get(name) for name in (PREVIEW_PNG, PREVIEW_PDF, REFERENCE_PNG))
+        return all(candidate) and candidate not in self._reviewed_candidates
 
     def reserve_first_revision(self, review: dict, turns_left: int) -> int:
         """Allocate one bounded repair window after the first actionable review."""
@@ -203,6 +214,35 @@ class StepBudget:
         reserved = min(reserve, self.limit * reserve // 160)
         return max(0, min(requested, maximum - (self.used - self.stage_start), self.remaining - reserved))
 
+    def source_recovery_window(self) -> int:
+        """Keep a short evidence check possible even after a full discovery window."""
+        if self.stage != "stage1_discovery":
+            return 0
+        chunk, _, reserve = WINDOWS[self.stage]
+        available = self.remaining - min(reserve, self.limit * reserve // 160) - 1
+        return max(0, min(available, max(chunk, self.repair_window(10))))
+
+    def visual_repair_window(self, files: dict[str, str]) -> int:
+        """Share a single spare window between normal turns and early handoffs."""
+        if self.stage != "stage2_reconstruction":
+            return 0
+        chunk, ceiling, reserve = WINDOWS[self.stage]
+        reviewed = self._reviewed_candidate
+        if (self.used - self.stage_start < ceiling or self._idle >= 3 or self._borrowed
+                or not reviewed or files.get(PREVIEW_PNG) != reviewed[0]
+                or (reviewed[1] and files.get(PREVIEW_PDF) != reviewed[1])
+                or (REFERENCE_PNG in files and files[REFERENCE_PNG] != reviewed[2])
+                or not self._labels or not (sum(self._labels[-1]) or self._improving_review)):
+            return 0
+        grant = min(chunk, self.remaining - reserve - 1)
+        if grant <= 0:
+            return 0
+        self._borrowed = True
+        reason = "reviewed_layout_repair" if sum(self._labels[-1]) else "visual_progress"
+        self.events.append({"stage": self.stage, "step": self.used, "event": "extend",
+                            "steps": grant, "reason": reason})
+        return grant
+
     def extension(self, files: dict[str, str], milestones: list[str]) -> int:
         """Give new evidence time to reach verification, within a shared ceiling."""
         new_files = sorted(k for k, v in files.items() if v not in self._baselines)
@@ -211,25 +251,12 @@ class StepBudget:
         self._seen.update(new_checks)
         if not new_files and not new_checks:
             return 0
-        chunk, ceiling, reserve = WINDOWS[self.stage]
+        chunk, _, _ = WINDOWS[self.stage]
         grant = self.repair_window(chunk)
-        reason = ""
-        # A fresh, reviewed render may need one final local repair. Keep
-        # downstream steps and a no-tool handoff intact, even at the limit.
-        reviewed = self._reviewed_candidate
-        if (not grant and self.stage == "stage2_reconstruction"
-                and self.used - self.stage_start >= ceiling and self._idle < 3
-                and not self._borrowed and {PREVIEW_PNG, PREVIEW_PDF}.intersection(new_files)
-                and reviewed and files.get(PREVIEW_PNG) == reviewed[0]
-                and (not reviewed[1] or files.get(PREVIEW_PDF) == reviewed[1])
-                and self._labels and (sum(self._labels[-1]) or self._improving_review)):
-            grant = min(chunk, self.remaining - reserve - 1)
-            if grant > 0:
-                self._borrowed = True
-                reason = "reviewed_layout_repair" if sum(self._labels[-1]) else "visual_progress"
+        if not grant and {PREVIEW_PNG, PREVIEW_PDF}.intersection(new_files):
+            return self.visual_repair_window(files)
         if grant <= 0 or self._idle >= 3:
             return 0
         self.events.append({"stage": self.stage, "step": self.used, "event": "extend",
-                            "steps": grant, "changed": new_files[:8], "checks": new_checks,
-                            **({"reason": reason} if reason else {})})
+                            "steps": grant, "changed": new_files[:8], "checks": new_checks})
         return grant
