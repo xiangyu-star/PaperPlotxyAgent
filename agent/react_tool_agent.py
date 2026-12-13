@@ -641,7 +641,7 @@ def build_default_registry(
         target.write_text(content, encoding="utf-8")
         return {"ok": True, "file_path": str(target), "bytes_written": target.stat().st_size}
 
-    def _download_to_job(url: str, rel_path: str) -> dict:
+    def _download_to_job(url: str, rel_path: str, max_mb: int = 150) -> dict:
         """Download a public file (Source Data xlsx/tsv/csv, reference figure png, etc.) strictly into jobs/ and record SHA-256."""
         import hashlib
         import requests
@@ -658,35 +658,74 @@ def build_default_registry(
         except ValueError:
             return {"ok": False, "error": f"Access denied: download_to_job may only write inside {jobs_root}"}
         target.parent.mkdir(parents=True, exist_ok=True)
+        limit = max(1, min(int(max_mb), 2048)) * 1024 * 1024
+        identity = hashlib.sha256(target_url.encode()).hexdigest()
+        partial = target.with_name(f".{target.name}.{identity[:16]}.part")
+        validator = partial.with_suffix(".validator")
+        for sidecar in (partial, validator):
+            if sidecar.is_symlink():
+                return {"ok": False, "error": "Download sidecar must not be a symlink."}
+        headers = {"User-Agent": "PaperPlotxyAgent/1.1", "Accept": "*/*", "Accept-Encoding": "identity"}
+        offset = partial.stat().st_size if partial.exists() and validator.is_file() else 0
+        token = validator.read_text("utf-8") if offset else ""
+        if token:
+            headers.update({"Range": f"bytes={offset}-", "If-Range": token})
+
+        def interrupted(reason: str) -> dict:
+            return {"ok": False, "error": reason, "partial_bytes": partial.stat().st_size if partial.exists() else 0,
+                    "resumable": bool(partial.is_file() and validator.is_file() and validator.stat().st_size)}
+
         try:
-            resp = requests.get(
-                target_url,
-                headers={"User-Agent": "PaperPlotxyAgent/1.1", "Accept": "*/*"},
-                timeout=60,
-                stream=True,
-            )
-            if resp.status_code != 200:
-                return {"ok": False, "http_status": resp.status_code, "url": resp.url}
-            h = hashlib.sha256()
-            size = 0
-            with open(target, "wb") as f:
-                for chunk in resp.iter_content(chunk_size=65536):
-                    if chunk:
-                        f.write(chunk)
-                        h.update(chunk)
+            with requests.get(target_url, headers=headers, timeout=(15, 60), stream=True) as resp:
+                if resp.status_code == 416 and token:
+                    validator.write_text("", encoding="utf-8")
+                    return interrupted("Invalid range. Retry once to fetch from the beginning.")
+                if resp.status_code not in (200, 206):
+                    return {"ok": False, "http_status": resp.status_code, "url": resp.url}
+                etag = resp.headers.get("ETag", "")
+                current = etag if etag and not etag.startswith("W/") else resp.headers.get("Last-Modified", "")
+                encoding = resp.headers.get("Content-Encoding", "identity").lower()
+                ctype = resp.headers.get("Content-Type", "")
+                if "text/html" in ctype.lower() and target.suffix.lower() in {
+                        ".pdf", ".gz", ".zip", ".rds", ".xlsx", ".xls", ".jpg", ".png", ".h5ad"}:
+                    return interrupted("Received an HTML page instead of the requested file.")
+                total = None
+                if resp.status_code == 206:
+                    span = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", resp.headers.get("Content-Range", ""))
+                    if (not token or not span or int(span[1]) != offset or int(span[2]) < offset
+                            or int(span[2]) >= int(span[3]) or encoding != "identity"
+                            or (current and current != token)):
+                        validator.write_text("", encoding="utf-8")
+                        return interrupted("Mismatched byte range or revision. Retry from the beginning.")
+                    total = int(span[3])
+                else:
+                    offset = 0
+                    if encoding == "identity" and resp.headers.get("Content-Length", "").isdigit():
+                        total = int(resp.headers["Content-Length"])
+                if total is not None and total > limit:
+                    return {**interrupted("File exceeds max_mb. Check disk space and choose a larger max_mb."),
+                            "expected_bytes": total}
+                size = offset
+                with partial.open("ab" if offset else "wb") as stream:
+                    if not offset:
+                        validator.write_text(current if encoding == "identity" else "", encoding="utf-8")
+                    for chunk in resp.iter_content(chunk_size=65536):
                         size += len(chunk)
-                        if size > 150 * 1024 * 1024:
-                            return {"ok": False, "error": "File exceeded 150 MB safety limit"}
-            return {
-                "ok": True,
-                "url": resp.url,
-                "file_path": str(target),
-                "size_bytes": size,
-                "sha256": h.hexdigest(),
-                "content_type": resp.headers.get("Content-Type", ""),
-            }
-        except Exception as e:
-            return {"ok": False, "error": str(e)}
+                        if size > limit:
+                            return interrupted("File exceeds max_mb. Increase the limit if appropriate.")
+                        stream.write(chunk)
+                if not size or (total is not None and size != total):
+                    return interrupted("Incomplete file. Repeat the same download request.")
+                digest = hashlib.sha256()
+                with partial.open("rb") as stream:
+                    for block in iter(lambda: stream.read(1024 * 1024), b""):
+                        digest.update(block)
+                partial.replace(target)
+                validator.unlink(missing_ok=True)
+                return {"ok": True, "url": resp.url, "file_path": str(target), "size_bytes": size,
+                        "sha256": digest.hexdigest(), "content_type": ctype, "resumed_from": offset}
+        except (OSError, requests.RequestException) as exc:
+            return interrupted(f"Download interrupted ({type(exc).__name__}). Retry the same URL and path.")
 
     def _run_job_script(
         script_path: str,
@@ -1304,6 +1343,8 @@ def build_default_registry(
             "type": "object",
             "properties": {
                 "url": {"type": "string", "description": "Verified HTTPS download URL."},
+                "max_mb": {"type": "integer", "minimum": 1, "maximum": 2048,
+                           "description": "Default 150 MiB. Increase for verified large public data. Repeat the same URL and path to resume interrupted transfers."},
                 "rel_path": {"type": "string", "description": "Destination path relative to jobs/ (e.g., 'case1/source_data.xlsx')."},
             },
             "required": ["url", "rel_path"],

@@ -79,6 +79,38 @@ class ReproductionTests(unittest.TestCase):
         main = scan_repository(self.work, "Figure 8B")
         self.assertEqual(main["figure_term_matches"][0]["cell_number"], 1)
 
+    def test_interrupted_download_is_atomic_and_resumable(self):
+        from contextlib import nullcontext
+        registry = build_default_registry(self.root)
+        dest = self.work / "sample.gz"
+        dest.write_bytes(b"prior")
+        args = {"url": "https://example.org/data.gz", "rel_path": "test/_work/sample.gz"}
+        def download(status, chunks, **headers):
+            response = Mock(status_code=status, url=args["url"], headers={"ETag": '"version"', **headers})
+            response.iter_content.return_value = chunks
+            with patch("requests.get", return_value=nullcontext(response)) as get:
+                result = json.loads(registry.execute("download_to_job", args))
+            return result, get.call_args.kwargs["headers"]
+
+        def streamed():
+            yield b"abc"
+            raise TimeoutError()
+
+        result, _ = download(200, streamed(), **{"Content-Length": "6"})
+        self.assertFalse(result["ok"])
+        self.assertTrue(result["resumable"])
+        self.assertEqual(dest.read_bytes(), b"prior")
+        result, headers = download(206, [b"def"], **{"Content-Range": "bytes 3-5/6"})
+        self.assertEqual(headers["Range"], "bytes=3-")
+        self.assertEqual(headers["If-Range"], '"version"')
+        self.assertEqual(result["sha256"], hashlib.sha256(b"abcdef").hexdigest())
+        self.assertEqual(dest.read_bytes(), b"abcdef")
+        self.assertFalse(download(200, [b"abc"], **{"Content-Length": "6"})[0]["ok"])
+        self.assertFalse(download(206, [b"def"], **{"Content-Range": "bytes 1-3/6"})[0]["ok"])
+        self.assertFalse(download(200, [b"html"], **{"Content-Type": "text/html"})[0]["ok"])
+        self.assertFalse(download(200, [], **{"Content-Length": "210000000"})[0]["ok"])
+        self.assertEqual(dest.read_bytes(), b"abcdef")
+
     def test_rate_limit_respects_cooldown_and_stops_on_quota(self):
         from providers.openai_provider import _post_with_rate_limit, APIError
         busy = Mock(status_code=429, headers={"Retry-After": "12"}, text="rate limited")
