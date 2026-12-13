@@ -179,6 +179,43 @@ class SourceRecoveryTests(unittest.TestCase):
         state.observe("extract_paper_sources", {}, json.dumps(article))
         self.assertNotIn(index, [r["url"] for r in state.remaining(self.work, False)["untried_links"]])
 
+    def test_organization_homepages_do_not_compete_with_deposits_or_project_links(self):
+        article = _parse_epmc_xml("""<article><body><p>Data at 10.5281/
+        zenodo. 12345, accession OMIX123456。软件 https://github.com/example/research/tree/main.
+        Links https://github.com/example/ https://github.com/topics/climate</p></body></article>""")
+        state = SourceRecovery()
+        state.observe("extract_paper_sources", {}, json.dumps(article))
+        self.assertEqual([r["url"] for r in state.remaining(self.work, False)["untried_links"]], [
+            "https://zenodo.org/api/records/12345", "https://github.com/example/research/tree/main",
+            "https://ngdc.cncb.ac.cn/omix/release/OMIX123456",
+        ])
+
+    def test_narrow_repo_search_is_available_once_after_title_search(self):
+        article = _parse_epmc_xml("""<article><body><p>We introduce SkyBand.
+            The SkyBand package estimates surface temperatures.</p></body></article>""",
+            source_url="https://research.test/a.xml")
+        query = "skyband in:name,description,readme"
+        for tool, args, result in [
+            ("search_github_repos", {"query": '"SkyBand" in:name,description,readme'}, {"count": 0}),
+            ("search_github_repos", {"query": "other"}, {"http_status": 429}),
+            ("clone_github_repo", {}, {"clone_success": True}),
+        ]:
+            state = SourceRecovery()
+            state.observe("search_github_repos", {"query": "SkyBand Climate Smith"}, '{"count":0}')
+            state.observe("extract_paper_sources", {}, json.dumps(article))
+            self.assertIn(query, state.hint(self.work, False))
+            state.observe(tool, args, json.dumps(result))
+            self.assertFalse(state.hint(self.work, False))
+
+    def test_user_panel_can_be_measured_once_when_geometry_is_allowed(self):
+        name = "provided_panel.png"
+        Image.new("RGB", (10, 6), "blue").save(self.work / name)
+        state = SourceRecovery()
+        self.assertFalse(state.hint(self.work, False))
+        self.assertIn(name, state.hint(self.work, True))
+        state.observe("measure_published_panel", {}, json.dumps({"ok": True, "source": name}))
+        self.assertFalse(state.hint(self.work, True))
+
     def test_ranked_file_hints_preserve_specific_figure_family_and_ignore_api_chatter(self):
         index = "https://zenodo.org/api/records/12345"
         files = [(f"large_{n}.rds", 1_000_000_000) for n in range(20)]

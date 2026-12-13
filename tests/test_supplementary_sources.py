@@ -31,6 +31,14 @@ def response(url, text, content_type="text/html", status=200):
 
 
 class SupplementarySourcesTests(unittest.TestCase):
+    def test_known_article_page_exposes_a_named_software_query_after_the_visible_excerpt(self):
+        url = "https://institution.test/research"
+        article = "<article>" + "Observation. " * 65 + "We present SkyBand. SkyBand is available.</article>"
+        with patch("tools.literature_resolver.requests.get", return_value=response(url, article)):
+            found = fetch_url(url, max_chars=500, figure_id="Figure 5")
+        self.assertNotIn("SkyBand", found["content"])
+        self.assertEqual(found["repository_queries"], ["skyband in:name,description,readme"])
+
     def test_article_index_exposes_listed_files_and_article_pdf_in_react(self):
         paper = ('<meta name="citation_pdf_url" content="/files/article.pdf">'
                  '<article><h1>Paper</h1><figure><figcaption>Figure 4</figcaption></figure>'

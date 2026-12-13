@@ -18,6 +18,7 @@ from typing import Any
 import requests
 from urllib.parse import parse_qs, unquote, urljoin, urlsplit
 from tools.repo_scanner import figure_key
+from tools.repository_terms import repository_queries
 from bs4 import BeautifulSoup
 
 USER_AGENT = (
@@ -612,6 +613,7 @@ def _http_get(
 
 
 def _extract_links_and_accessions(text: str) -> dict[str, Any]:
+    text = re.sub(r"(?i)\b10\.5281/\s*zenodo\.\s*(?=\d)", "10.5281/zenodo.", text)
     code_urls = sorted(
         set(
             u.rstrip(".,;)]}\"'")
@@ -625,6 +627,7 @@ def _extract_links_and_accessions(text: str) -> dict[str, Any]:
     accessions = {
         "GEO": sorted(set(re.findall(r"\bGSE\d+\b", text))),
         "GSA": sorted(set(re.findall(r"\b(?:HRA\d+|CRA\d+|PRJCA\d+)\b", text))),
+        "OMIX": sorted(set(re.findall(r"(?<![A-Za-z0-9])OMIX\d{6,}(?![A-Za-z0-9])", text))),
         "BioProject_EGA": sorted(set(re.findall(r"\b(?:PRJNA\d+|EGAS\d+|EGAD\d+|SRP\d+)\b", text))),
         "ArrayExpress": sorted(set(re.findall(r"\bE-MTAB-\d+\b", text))),
         "Zenodo_DOI": sorted(set(re.findall(r"10\.5281/zenodo\.\d+", text, re.I))),
@@ -899,9 +902,11 @@ def _parse_epmc_xml(xml_text: str, figure_id: str = "", *, source_url: str = "")
     )
     full_plain = " ".join(root.itertext()) + "\n" + "\n".join(ext_links)
     extracted = _extract_links_and_accessions(full_plain)
+    queries = repository_queries(" ".join(_xml_text(node) for node in root.iter() if node.tag in {"abstract", "body"}))
 
     return {
         "figure_count": len(figures),
+        **({"repository_queries": queries} if queries else {}),
         **_xml_resources(root, source_url, figure_id),
         "matched_figures": matched_figures[:3],
         "all_figure_labels": [f["label"] or f["id"] for f in figures[:25]],
@@ -1293,6 +1298,7 @@ def fetch_url(url: str, max_chars: int = 8000, *, figure_id: str = "", paper_que
     norm_urls = [_web_link(resp.url, node.get("href") or node.get("src"))
                  for node in soup.select("a[href], img[src]")]
     extracted = _extract_links_and_accessions(plain + "\n" + "\n".join(norm_urls))
+    queries = repository_queries(plain) if figure_id or collect_article_sources else []
     if figure_id or evidence_dir or collect_article_sources:
         details = _html_sources(soup, resp.url, figure_id)
     else:
@@ -1303,6 +1309,7 @@ def fetch_url(url: str, max_chars: int = 8000, *, figure_id: str = "", paper_que
     if evidence_dir is not None and not capped:
         _save_evidence(details, evidence_dir, bytes(data), "html")
     return {
+        **({"repository_queries": queries} if queries else {}),
         **details,
         "ok": True,
         "access_status": "html_ok",
