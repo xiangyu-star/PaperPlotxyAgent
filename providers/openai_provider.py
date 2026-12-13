@@ -68,15 +68,30 @@ def _cooldown(response: requests.Response, attempt: int) -> float:
     return (10, 30, 120)[attempt]
 
 
-def _post_with_rate_limit(endpoint: str, *, usage=None, **kwargs) -> requests.Response:
+def _post_with_rate_limit(endpoint: str, *, usage=None, planner_preview=None, **kwargs) -> requests.Response:
     """Wait at the request boundary. Do not replay tools or retry billing failures."""
     waited = 0.0
+    # Apply only on the wire. Neither message history nor replay logs own the image.
+    extra = planner_preview if not (usage or {}).get("preview_fallbacks") else None
     for attempt in range(4):
-        response = requests.post(endpoint, **kwargs)
+        request = kwargs
+        if extra:
+            payload = kwargs["json"]
+            key = "input" if "input" in payload else "messages"
+            request = dict(kwargs, json={**payload, key: [*payload[key], extra]})
+        response = requests.post(endpoint, **request)
         if response.status_code in (400, 402, 403, 429) and re.search(
                 r"insufficient_quota|billing_hard_limit|quota exhausted|insufficient balance|"
                 r"insufficient credits|余额不足|额度已用尽", response.text, re.I):
             raise QuotaExhausted("Provider quota exhausted. Check billing before retrying.")
+        if extra and response.status_code in (400, 413, 415, 422, 429):
+            extra = None
+            if usage is not None:
+                usage["preview_fallbacks"] = usage.get("preview_fallbacks", 0) + 1
+            if response.status_code != 429:
+                continue
+        if extra and response.status_code == 200 and usage is not None:
+            usage["planner_previews"] = usage.get("planner_previews", 0) + 1
         if response.status_code != 429:
             return response
         if usage is not None:
@@ -180,6 +195,7 @@ class OpenAIProvider(LLMProvider):
         tool_choice: str | dict,
         max_tokens: int,
         timeout: int,
+        planner_preview: dict | None = None,
     ) -> dict:
         """Use OpenAI /v1/responses so gpt-6.2-sol supports reasoning_effort=high + function tools."""
         headers = {
@@ -271,7 +287,7 @@ class OpenAIProvider(LLMProvider):
         for attempt in range(1, 4):
             try:
                 self._before_request()
-                resp = _post_with_rate_limit(endpoint, usage=self.usage, **req_kwargs)
+                resp = _post_with_rate_limit(endpoint, usage=self.usage, planner_preview=planner_preview, **req_kwargs)
                 if resp.status_code in (500, 502, 503, 504) and attempt < 3:
                     time.sleep(2 * attempt)
                     continue
@@ -569,6 +585,7 @@ class OpenAIProvider(LLMProvider):
         temperature: float = 0.1,
         max_tokens: int = 8192,
         timeout: int = 180,
+        planner_preview: dict | None = None,
     ) -> dict:
         """Call OpenAI Chat Completions (or Responses API for reasoning models + tools).
 
@@ -580,6 +597,7 @@ class OpenAIProvider(LLMProvider):
                 messages=messages,
                 tools=tools,
                 tool_choice=tool_choice,
+                planner_preview=planner_preview,
                 max_tokens=max_tokens,
                 timeout=timeout,
             )
@@ -618,7 +636,7 @@ class OpenAIProvider(LLMProvider):
 
         try:
             self._before_request()
-            resp = _post_with_rate_limit(endpoint, usage=self.usage, **req_kwargs)
+            resp = _post_with_rate_limit(endpoint, usage=self.usage, planner_preview=planner_preview, **req_kwargs)
             resp.raise_for_status()
             data = resp.json()
             self._record_usage(data)

@@ -48,6 +48,7 @@ from tools.notebook_report_renderer import (
 )
 from tools.repo_checkout import checkout, checkout_info
 from tools.repo_scanner import figure_key, find_figure, scan_repository
+from tools.planner_view import preview_message
 from tools.visual_critic import critique_figure_pair, orientation_check
 from tools.pdf_text_audit import audit_pdf_text_collisions, compare_label_layouts
 from agent.step_budget import StepBudget
@@ -2261,9 +2262,21 @@ class ReActToolAgent:
         self.progress_callback = None
         self._budget = None
         self._case = None
+        self._shown_pairs = set()
 
     def _request_plan(self, **kwargs):
         """Retry a failed inference before invoking tools, at most once per stage."""
+        budget = self._budget
+        if (budget and budget.stage == "stage2_reconstruction" and self._case
+                and kwargs.get("tools") and kwargs.get("tool_choice") != "none"
+                and isinstance(self.provider, OpenAIProvider)
+                and not getattr(self.provider, "usage", {}).get("preview_fallbacks")):
+            preview = preview_message(Path(self._case), self._shown_pairs,
+                                      responses=self.provider._should_use_responses_api(has_tools=True))
+            if preview:
+                kwargs["planner_preview"] = preview
+                budget.events.append({"event": "planner_preview_attempt", "stage": budget.stage,
+                                      "step": budget.used})
         try:
             return self.provider.chat_with_tools(**kwargs)
         except (QuotaExhausted, TokenBudgetReached):
@@ -2632,6 +2645,7 @@ class ReActToolAgent:
         original_budget = self.max_steps
         if isinstance(self.provider, OpenAIProvider):
             self.provider.start_usage_window(max_reported_tokens)
+        self._shown_pairs.clear()
         self._budget = StepBudget(max_pipeline_steps)
         self._case = case
         self._active_figure = figure_id

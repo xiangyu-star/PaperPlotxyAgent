@@ -1,0 +1,125 @@
+import base64
+from io import BytesIO
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch, Mock
+
+from PIL import Image
+
+from agent.react_tool_agent import ReActToolAgent
+from agent.step_budget import StepBudget
+from providers.llm_provider import QuotaExhausted
+from providers.openai_provider import OpenAIProvider
+from tools.planner_view import preview_message
+
+
+def reply(status=200, text=""):
+    result = Mock(status_code=status, text=text, headers={"Retry-After": "2"})
+    result.json.return_value = {
+        "output": [], "choices": [{"message": {"role": "assistant", "content": "ok"}}],
+        "usage": {"total_tokens": 12},
+    }
+    return result
+
+
+class PlannerViewTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.case = Path(temp.name) / "job"
+        (self.case / "_work").mkdir(parents=True)
+        self.gen = self.case / "package/example_output/preview.png"
+        self.ref = self.case / "package/figure_ref/original_figure.png"
+        for f, color in [(self.gen, "red"), (self.ref, "blue")]:
+            f.parent.mkdir(parents=True)
+            Image.new("RGB", (96, 60), color).save(f)
+        self.agent = ReActToolAgent(provider=OpenAIProvider(
+            api_key="fixture", model="gpt-5", reasoning_effort="high"), registry=Mock())
+        self.agent._case = self.case
+        self.agent._budget = StepBudget(stage="stage2_reconstruction")
+        self.messages = [{"role": "user", "content": "draw"}]
+
+    def plan(self, choice="auto"):
+        return self.agent._request_plan(messages=self.messages, tool_choice=choice,
+                                        tools=[{"type": "function", "function": {"name": "draw"}}])
+
+    @patch("providers.openai_provider.requests.post")
+    def test_both_protocols_current_pair_only(self, post):
+        post.return_value = reply()
+        for model, key in [("gpt-5", "input"), ("gpt-4o", "messages")]:
+            self.agent.provider.model = model
+            self.agent._shown_pairs.clear()
+            self.plan()
+            parts = post.call_args.kwargs["json"][key][-1]["content"]
+            payload = parts[1]["image_url"]
+            if key == "messages":
+                self.assertEqual(parts[1]["type"], "image_url")
+                payload = payload["url"]
+            else:
+                self.assertEqual(parts[1]["type"], "input_image")
+            with Image.open(BytesIO(base64.b64decode(payload.split(",")[1]))) as im:
+                self.assertEqual(im.size, (1292, 830))
+                self.assertGreater(im.getpixel((320, 430))[0], 245)
+                self.assertGreater(im.getpixel((970, 430))[2], 245)
+            self.plan()
+            self.assertEqual(post.call_args.kwargs["json"][key], self.messages)
+            self.assertEqual(len(self.messages), 1)
+            self.assertNotIn("base64,", repr(self.agent._budget.events))
+            self.assertFalse(list((self.case / "_work").iterdir()))
+        self.assertEqual(self.agent.provider.usage["planner_previews"], 2)
+
+    @patch("providers.openai_provider.requests.post")
+    def test_only_during_plotting_and_not_summary(self, post):
+        post.return_value = reply()
+        self.plan("none")
+        for stage in ["stage1_discovery", "stage3_manuals", "stage4_release"]:
+            self.agent._budget.stage = stage
+            self.plan()
+        self.assertEqual(len(self.agent._shown_pairs), 0)
+        self.assertTrue(all(call.kwargs["json"]["input"] == self.messages for call in post.call_args_list))
+
+    @patch("providers.openai_provider.time.sleep")
+    @patch("providers.openai_provider.requests.post")
+    def test_rate_limit_waits_then_degrades_only_preview(self, post, sleep):
+        post.side_effect = [reply(429), reply(), reply()]
+        self.plan()
+        Image.new("RGB", (8, 6), "black").save(self.ref)
+        self.plan()
+        self.assertEqual([len(c.kwargs["json"]["input"]) for c in post.call_args_list], [2, 1, 1])
+        self.assertGreaterEqual(sleep.call_args.args[0], 2)
+        self.assertEqual(self.agent.provider.usage["preview_fallbacks"], 1)
+        self.assertEqual(self.agent.provider.usage["total"], 24)
+        self.agent.provider.start_usage_window(100)
+        self.assertNotIn("preview_fallbacks", self.agent.provider.usage)
+
+    @patch("providers.openai_provider.requests.post")
+    def test_rejected_image_and_billing(self, post):
+        post.side_effect = [reply(415), reply()]
+        self.plan()
+        self.assertEqual([len(c.kwargs["json"]["input"]) for c in post.call_args_list], [2, 1])
+        self.agent.provider.start_usage_window(100)
+        self.agent._shown_pairs.clear()
+        post.side_effect = [reply(429, "insufficient_quota")]
+        with self.assertRaises(QuotaExhausted):
+            self.plan()
+        self.assertEqual(post.call_count, 3)
+        self.assertNotIn("preview_fallbacks", self.agent.provider.usage)
+
+    def test_changed_pair_limit_and_corrupt_input(self):
+        seen = set()
+        self.ref.write_bytes(b"invalid")
+        self.assertIsNone(preview_message(self.case, seen, responses=True))
+        for i in range(7):
+            Image.new("RGB", (8, 8), (i, 0, 0)).save(self.ref)
+            self.assertEqual(bool(preview_message(self.case, seen, responses=True)), i < 6)
+        self.assertEqual(len(seen), 6)
+
+    def test_reject_linked_directory(self):
+        outside = self.case.parent / "previous_job"
+        self.ref.parent.rename(outside)
+        try:
+            self.ref.parent.symlink_to(outside, target_is_directory=True)
+        except OSError:
+            self.skipTest("Directory links unavailable")
+        self.assertIsNone(preview_message(self.case, set(), responses=True))

@@ -37,6 +37,8 @@
 | `visual_critique_figures` | 两阶段多模态视觉自审：自动裁切 Top-4 空间差异热点（`H1`–`H4`）+ 差异热力图 + 多模态视觉 Rubric 审查，输出结构化 `PASS/NEEDS_REFINEMENT` 与代码级修改建议 |
 | `list_jobs` | 查看 `jobs/` 下已有任务状态 |
 
+绘图阶段会把当次预览和参考图拼成一张临时对照图，随下一次规划请求发送。每组图像只发送一次，每个任务最多六组。图片不写入对话历史或交付包。接口拒绝图片或限流时，规划请求回退到文字，限流仍按原规则等待。可在用量统计中查看成功请求数 `planner_previews` 和回退次数 `preview_fallbacks`。自检不计入正式视觉评分，也不能替代验收。
+
 ### 报告验收
 
 R 和 Python 共用 [GSEA 的 14 章目录](.agents/skills/paper-figure-reproduction-backend/references/gsea-report-alignment.md) 和[成品目录规范](.agents/skills/paper-figure-reproduction-backend/references/compact-package-and-manuals.md)。页首只放图名和日期。第 6 章从契约读取分组、默认值及中英文说明。第 8 章先放复现图，再放论文原图，两张图单列、无框。第 13、14 章分别用表格说明调用约定和实际检查结果。
@@ -63,6 +65,7 @@ PaperPlotxyAgent/
 ├── tools/
 │   ├── literature_resolver.py   # Europe PMC / Crossref / GitHub 文献与代码发现
 │   ├── notebook_report_renderer.py  # Python .ipynb 执行与 OmicsForge 离线 HTML 双模式渲染器
+│   ├── planner_view.py          # 当前任务的临时原图与预览对照
 │   ├── visual_critic.py         # Top-4 差异热点自动裁片 + 多模态视觉自审引擎
 │   ├── repo_manager.py          # Git 仓库克隆管理
 │   ├── repo_scanner.py          # 仓库脚本与图号扫描
