@@ -142,6 +142,8 @@ python main.py pipeline-status --case-name nature2026_3d_fig4d
 
 `pipeline-status` 的 `budget` 字段显示本次已用、剩余步数，以及追加步数对应的文件或检查项。阶段交接记录保存在 `_work/stage_handoff.json`。再次使用 `--resume` 会重新核验任务范围和产物，并为新调用分配新预算。
 
+可选的 `--max-reported-tokens` 控制本次运行的用量。默认 0 表示不设该阈值。系统累加服务端返回的输入与输出用量，单列缓存输入和缺少用量信息的响应次数。达到阈值后，会在下一次请求前停下并记录 `TOKEN_BUDGET_REACHED`。单次请求可能超出剩余额度，未返回用量的响应无法计入，因此它不能保证账单金额。服务端明确提示额度耗尽时，立即保存 `QUOTA_EXHAUSTED`，并停止重试。恢复可用额度后，用原命令加 `--resume` 续跑。
+
 ### 5. 单次命令模式
 
 ```bash

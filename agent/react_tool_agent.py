@@ -45,6 +45,7 @@ from tools.notebook_report_renderer import (
 from tools.repo_scanner import figure_key, find_figure, scan_repository
 from tools.visual_critic import critique_figure_pair
 from agent.step_budget import StepBudget
+from providers.llm_provider import QuotaExhausted, TokenBudgetReached
 
 
 DEFAULT_SYSTEM_PROMPT = (
@@ -157,6 +158,8 @@ class ToolRegistry:
             if isinstance(result, str):
                 return result
             return json.dumps(result, ensure_ascii=False, indent=2)
+        except (QuotaExhausted, TokenBudgetReached):
+            raise
         except Exception as e:
             return json.dumps(
                 {"error": f"{type(e).__name__}: {e}"},
@@ -1816,6 +1819,12 @@ class ReActToolAgent:
         self._budget = None
         self._case = None
 
+    def _budget_summary(self):
+        result = self._budget.summary()
+        if isinstance(self.provider, OpenAIProvider) and isinstance(self.provider.usage, dict):
+            result["reported_tokens"] = dict(self.provider.usage)
+        return result
+
     def reset(self) -> None:
         self.messages = [{"role": "system", "content": self.system_prompt}]
         self.trace = []
@@ -1837,7 +1846,7 @@ class ReActToolAgent:
                 break
             step += 1
             if self.progress_callback:
-                self.progress_callback(step=step, tool=None, budget=budget.summary() if budget else None)
+                self.progress_callback(step=step, tool=None, budget=self._budget_summary() if budget else None)
             messages = bounded_context(self.messages)
             remaining = self.max_steps - step + 1
             if guidance:
@@ -1995,6 +2004,7 @@ class ReActToolAgent:
         verbose: bool = True,
         resume: bool = False,
         max_pipeline_steps: int = 160,
+        max_reported_tokens: int = 0,
     ) -> dict:
         """Run a 4-stage auto-handoff pipeline with isolated context per stage and fast-stop on BLOCKED."""
         slug = _safe_slug(case_name)
@@ -2062,6 +2072,8 @@ class ReActToolAgent:
 
         case = work_dir.parent
         original_budget = self.max_steps
+        if isinstance(self.provider, OpenAIProvider):
+            self.provider.start_usage_window(max_reported_tokens)
         self._budget = StepBudget(max_pipeline_steps)
         self._case = case
         self._active_figure = figure_id
@@ -2115,6 +2127,11 @@ class ReActToolAgent:
                         print(f"[PIPELINE] {stage_name}, attempt {attempt + 1}", flush=True)
                     try:
                         result = self.chat_turn(task, verbose=verbose)
+                    except (QuotaExhausted, TokenBudgetReached) as exc:
+                        status = "QUOTA_EXHAUSTED" if isinstance(exc, QuotaExhausted) else "TOKEN_BUDGET_REACHED"
+                        history.append({"status": status, "issue": status, "error_type": type(exc).__name__,
+                                        "budget_used": self._budget.used})
+                        break
                     except Exception as exc:
                         # Preserve actionable failure categories without storing response bodies or API keys.
                         http = re.search(r"(?i)HTTP (?:error )?(\d{3})", str(exc))
@@ -2171,7 +2188,7 @@ class ReActToolAgent:
                     overall_status = "COMPLETED"
                 report = {
                     "overall_status": overall_status,
-                    "budget": self._budget.summary(),
+                    "budget": self._budget_summary(),
                     "case_name": slug,
                     "paper_query": paper_query,
                     "figure_id": figure_id,

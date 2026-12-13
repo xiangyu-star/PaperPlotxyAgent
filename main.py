@@ -266,6 +266,7 @@ def cmd_react_pipeline(args):
             reference_package=args.reference_package,
             resume=args.resume,
             max_pipeline_steps=args.max_pipeline_steps,
+            max_reported_tokens=args.max_reported_tokens,
             verbose=True,
         )
         record(status=result["overall_status"], tool=None, budget=result.get("budget"))
@@ -350,6 +351,7 @@ def main():
     p_rpipe.add_argument("--case-name", required=True, help="Case folder slug under jobs/")
     p_rpipe.add_argument("--profile", choices=["compact", "evidence"], default="compact", help="Delivery profile (default compact)")
     p_rpipe.add_argument("--max-pipeline-steps", type=int, default=160, help="Planner turn ceiling per invocation, including summaries (default 160)")
+    p_rpipe.add_argument("--max-reported-tokens", type=int, default=0, help="Stop before the next request after reported usage reaches this threshold (0 disables)")
     p_rpipe.add_argument("--resume", action="store_true", help="Revalidate checkpoints for the same paper, figure and profile")
     p_rpipe.add_argument("--reference-package", default="", help="Optional reference package path for manual/CSS alignment")
 

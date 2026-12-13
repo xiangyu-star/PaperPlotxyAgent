@@ -9,17 +9,19 @@ import requests
 from dotenv import load_dotenv
 
 from .kimi_vision import FIGURE_ANALYSIS_SYSTEM_PROMPT
-from .llm_provider import LLMProvider, ConfigurationError, APIError
+from .llm_provider import LLMProvider, ConfigurationError, APIError, QuotaExhausted, TokenBudgetReached
 
 
 def _post_with_rate_limit(endpoint: str, **kwargs) -> requests.Response:
     """Respect server cooldowns across text, tool and vision requests without retrying billing errors."""
     for attempt in range(4):
         response = requests.post(endpoint, **kwargs)
+        if response.status_code in (400, 402, 403, 429) and re.search(
+                r"insufficient_quota|billing_hard_limit|quota exhausted|insufficient balance|insufficient credits",
+                response.text, re.I):
+            raise QuotaExhausted("Provider quota exhausted. Check billing before retrying.")
         if response.status_code != 429:
             return response
-        if re.search(r"insufficient_quota|billing_hard_limit|quota exhausted", response.text, re.I):
-            raise APIError("Provider quota exhausted. Check billing before retrying.")
         if attempt == 3:
             return response
         delay = 10.0 * 2 ** attempt
@@ -69,6 +71,34 @@ class OpenAIProvider(LLMProvider):
             "true",
             "yes",
         )
+
+    def start_usage_window(self, token_limit=0):
+        if token_limit < 0:
+            raise ValueError("max_reported_tokens cannot be negative")
+        self.usage = {"input": 0, "output": 0, "total": 0, "cached_input": 0,
+                      "unreported_responses": 0, "limit": token_limit}
+
+    def _before_request(self):
+        if not hasattr(self, "usage"):
+            self.start_usage_window()
+        if self.usage["limit"] and self.usage["total"] >= self.usage["limit"]:
+            raise TokenBudgetReached("Reported token limit reached")
+
+    def _record_usage(self, data):
+        usage = data.get("usage") or {}
+        if not isinstance(usage, dict) or not usage:
+            self.usage["unreported_responses"] += 1
+            return
+        def count(value):
+            return value if isinstance(value, int) and value >= 0 else 0
+        inputs = count(usage.get("input_tokens", usage.get("prompt_tokens")))
+        outputs = count(usage.get("output_tokens", usage.get("completion_tokens")))
+        details = usage.get("input_tokens_details") or usage.get("prompt_tokens_details") or {}
+        if isinstance(details, dict):
+            self.usage["cached_input"] += count(details.get("cached_tokens"))
+        self.usage["input"] += inputs
+        self.usage["output"] += outputs
+        self.usage["total"] += count(usage.get("total_tokens")) or inputs + outputs
 
     def _uses_max_completion_tokens(self) -> bool:
         m = self.model.lower()
@@ -184,12 +214,14 @@ class OpenAIProvider(LLMProvider):
         data: dict | None = None
         for attempt in range(1, 4):
             try:
+                self._before_request()
                 resp = _post_with_rate_limit(endpoint, **req_kwargs)
                 if resp.status_code in (500, 502, 503, 504) and attempt < 3:
                     time.sleep(2 * attempt)
                     continue
                 resp.raise_for_status()
                 data = resp.json()
+                self._record_usage(data)
                 break
             except (requests.exceptions.SSLError, requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
                 last_exc = e
@@ -420,12 +452,14 @@ class OpenAIProvider(LLMProvider):
             data: dict | None = None
             for attempt in range(1, 4):
                 try:
+                    self._before_request()
                     resp = _post_with_rate_limit(endpoint, json=payload, **req_base)
                     if resp.status_code in (500, 502, 503, 504) and attempt < 3:
                         time.sleep(2 * attempt)
                         continue
                     resp.raise_for_status()
                     data = resp.json()
+                    self._record_usage(data)
                     break
                 except (
                     requests.exceptions.SSLError,
@@ -527,9 +561,11 @@ class OpenAIProvider(LLMProvider):
             req_kwargs["proxies"] = {"http": "", "https": ""}
 
         try:
+            self._before_request()
             resp = _post_with_rate_limit(endpoint, **req_kwargs)
             resp.raise_for_status()
             data = resp.json()
+            self._record_usage(data)
             choices = data.get("choices", [])
             if not choices:
                 raise APIError("No choices in OpenAI API response")
@@ -580,9 +616,11 @@ class OpenAIProvider(LLMProvider):
             req_kwargs["proxies"] = {"http": "", "https": ""}
 
         try:
+            self._before_request()
             resp = _post_with_rate_limit(endpoint, **req_kwargs)
             resp.raise_for_status()
             data = resp.json()
+            self._record_usage(data)
             choices = data.get("choices", [])
             if not choices:
                 raise APIError("No choices in OpenAI API response")

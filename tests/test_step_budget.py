@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from agent.react_tool_agent import ReActToolAgent
 from agent.step_budget import StepBudget
@@ -99,3 +99,35 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual(b.observe([{**a, "result_digest": "B"}]), "")
         self.assertEqual(b.observe([a]), "")
         self.assertEqual(b.observe([a]), "")
+
+    def test_hard_quota_is_not_a_plot_failure_or_retry(self):
+        from providers.llm_provider import QuotaExhausted
+        self.agent.provider.chat_with_tools.side_effect = QuotaExhausted("sensitive error text")
+        result = self.agent.run_staged_reproduction("paper", "Fig. 1", "demo", verbose=False)
+        self.assertEqual(result["overall_status"], "QUOTA_EXHAUSTED")
+        self.assertEqual(self.agent.provider.chat_with_tools.call_count, 1)
+        self.assertNotIn("sensitive", json.dumps(result))
+        with patch.dict(self.agent.registry._handlers, {"vision": Mock(side_effect=QuotaExhausted())}):
+            with self.assertRaises(QuotaExhausted):
+                self.agent.registry.execute("vision", {})
+
+    def test_reported_token_limit_stops_before_another_request(self):
+        from providers.openai_provider import OpenAIProvider
+        from providers.llm_provider import TokenBudgetReached
+        p = OpenAIProvider(api_key="fixture", model="gpt-5", reasoning_effort="high")
+        p.start_usage_window(20)
+        response = Mock(status_code=200)
+        response.json.return_value = {"output": [], "usage": {
+            "input_tokens": 17, "output_tokens": 6, "input_tokens_details": {"cached_tokens": 5}}}
+        with patch("providers.openai_provider.requests.post", return_value=response) as post:
+            p.chat_with_tools([{"role": "user", "content": "test"}])
+            self.assertEqual(p.usage["total"], 23)
+            self.assertEqual(p.usage["cached_input"], 5)
+            with self.assertRaises(TokenBudgetReached):
+                p.chat_with_tools([{"role": "user", "content": "test"}])
+            self.assertEqual(post.call_count, 1)
+        p.start_usage_window(100)
+        p._record_usage({"usage": {"prompt_tokens": 13, "completion_tokens": 8, "total_tokens": 21}})
+        p._record_usage({})
+        self.assertEqual(p.usage["total"], 21)
+        self.assertEqual(p.usage["unreported_responses"], 1)

@@ -29,3 +29,11 @@ class ConfigurationError(ProviderError):
 
 class APIError(ProviderError):
     pass
+
+
+class QuotaExhausted(APIError):
+    """The provider reported a hard quota failure. Do not retry this invocation."""
+
+
+class TokenBudgetReached(APIError):
+    """The configured per-invocation reported usage threshold was reached."""
