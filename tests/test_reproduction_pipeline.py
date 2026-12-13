@@ -82,6 +82,21 @@ class ReproductionTests(unittest.TestCase):
         main = scan_repository(self.work, "Figure 8B")
         self.assertEqual(main["figure_term_matches"][0]["cell_number"], 1)
 
+    def test_audit_handles_relative_outputs_and_attached_math(self):
+        import runpy
+        audit = runpy.run_path(str(SCRIPTS / "audit_package.py"))
+        self.assertEqual(audit["_output_names"](["example_output/preview.png", "preview.pdf"]),
+                         {"preview.pdf", "preview.png"})
+        self.assertNotEqual(audit["_output_names"](["../preview.png"]), {"preview.png"})
+        line = {"dir": (0, -1), "spans": [
+            {"text": "log", "size": 6, "origin": (10, 20)},
+            {"text": "10", "size": 4.2, "origin": (11.7, 12)}]}
+        self.assertEqual(audit["_body_sizes"](line), [6])
+        line["spans"][1]["origin"] = (10, 12)
+        self.assertEqual(audit["_body_sizes"](line), [6, 4.2])
+        line["spans"] = line["spans"][1:]
+        self.assertEqual(audit["_body_sizes"](line), [4.2])
+
     def test_windows_subprocess_unicode(self):
         from skills_runtime.backend_skill_bridge import BackendSkillBridge
         bridge = BackendSkillBridge(self.root)

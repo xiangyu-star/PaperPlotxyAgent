@@ -225,6 +225,36 @@ def _count_semicolon_crammed_lines(text: str) -> int:
     return count
 
 
+def _body_sizes(line: dict) -> list[float]:
+    """Do not score attached superscripts/subscripts as independent axis labels."""
+    dx, dy = line.get("dir", (1.0, 0.0))
+    result = []
+    prior = None
+    for span in line.get("spans", []):
+        size = float(span.get("size", 0))
+        text = str(span.get("text", "")).strip()
+        if not text or size <= 0:
+            continue
+        if prior and 0.55 <= size / prior["size"] <= 0.85 and len(text) <= 6:
+            x, y = span["origin"]
+            px, py = prior["origin"]
+            offset = abs((y - py) * dx - (x - px) * dy) / prior["size"]
+            if 0.1 <= offset <= 0.65 and (span.get("flags", 0) & 1 or re.fullmatch(r"[0-9+\-−/]+", text)):
+                continue
+        result.append(size)
+        prior = span
+    return result
+
+
+def _output_names(required: list) -> set[str]:
+    # Both basename and package-relative declarations are supported. Never
+    # flatten unrelated paths such as ../preview.png or private/preview.png.
+    if not isinstance(required, list):
+        return set()
+    return {name.replace("\\", "/").removeprefix("example_output/") for name in required
+            if isinstance(name, str)}
+
+
 def _audit_preview_pdf(pdf_path: Path, findings: list[dict]) -> None:
     if not pdf_path.is_file():
         return
@@ -270,7 +300,8 @@ def _audit_preview_pdf(pdf_path: Path, findings: list[dict]) -> None:
                     "PDF contains no live editable text spans (text may have been outlined or rasterized)",
                 )
             else:
-                sizes = [float(s.get("size", 0.0)) for s in spans if float(s.get("size", 0.0)) > 0]
+                sizes = [size for block in text_dict.get("blocks", []) for line in block.get("lines", [])
+                         for size in _body_sizes(line)]
                 # Ultra-dense peripheral figures (>100 labels, e.g., Circos) should still match the
                 # published reference's readable typography (~4.0-5.2 pt at 183 mm width); normal figures floor at 4.5 pt.
                 font_floor = 4.0 if len(spans) > 100 else 4.5
@@ -280,7 +311,7 @@ def _audit_preview_pdf(pdf_path: Path, findings: list[dict]) -> None:
                         "WARNING",
                         "pdf_subminimum_font_size",
                         "example_output/preview.pdf",
-                        f"Smallest live PDF font is {min(sizes):.2f} pt (< {font_floor:.1f} pt floor for {len(spans)}-label figure); restore ring/canvas fill ratio and label font size closer to the published reference",
+                        f"Smallest body text in PDF is {min(sizes):.2f} pt (< {font_floor:.1f} pt floor for {len(spans)}-label figure); compare the label size and panel scale with the published reference",
                     )
                 # Deterministic rotated-OBB text collision & clipping check (ZERO overlap gate!)
                 raw = page.get_text("rawdict")
@@ -384,7 +415,7 @@ def main() -> int:
         if contract.get("delivery_profile") in {"compact", "compact_reference"}:
             if (root / "docs").exists():
                 add(findings, "ERROR", "unexpected_docs", "docs")
-            expected = set(contract.get("required_outputs", []))
+            expected = _output_names(contract.get("required_outputs", []))
             output_dir = root / "example_output"
             actual = {p.name for p in output_dir.iterdir() if p.is_file()} if output_dir.exists() else set()
             if not expected or actual != expected:
