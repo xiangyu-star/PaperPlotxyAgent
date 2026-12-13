@@ -104,6 +104,27 @@ class StepBudget:
             return event
         return ""
 
+    def reserve_first_revision(self, review: dict, turns_left: int) -> int:
+        """Allocate one bounded repair window after the first actionable review."""
+        if (self.stage != "stage2_reconstruction" or not review.get("ok")
+                or not review.get("blocking_defects") or review.get("reused_review")
+                or not (review.get("reviewed_files") or {}).get("example_output/preview.png")
+                or any(row.get("event") == "first_revision" for row in self.events)):
+            return 0
+        # This uses the same spare window as layout repair. Never spend the
+        # downstream manual/release reserve or the no-tool handoff step.
+        chunk, ceiling, reserve = WINDOWS[self.stage]
+        reserve = min(reserve, self.limit * reserve // 160)
+        available = max(0, self.remaining - reserve - 1 - turns_left)
+        normal = max(0, ceiling - (self.used - self.stage_start) - turns_left)
+        grant = min(available, normal + (0 if self._borrowed else chunk),
+                    max(0, 16 - turns_left), chunk)
+        if grant > normal:
+            self._borrowed = True
+        self.events.append({"stage": self.stage, "step": self.used, "event": "first_revision",
+                            "remaining_in_window": turns_left, "extra": grant})
+        return grant
+
     def observe_layout(self, review: dict) -> str:
         """Detect label fixes that trade overlap for clipping or regress."""
         if self.stage != "stage2_reconstruction" or not review.get("ok"):
@@ -158,6 +179,7 @@ class StepBudget:
             return 0
         chunk, ceiling, reserve = WINDOWS[self.stage]
         grant = self.repair_window(chunk)
+        layout_grant = False
         # A fresh, reviewed render may need one final local repair. Keep
         # downstream steps and a no-tool handoff intact, even at the limit.
         if (not grant and self.stage == "stage2_reconstruction"
@@ -167,10 +189,10 @@ class StepBudget:
                 and self._labels and sum(self._labels[-1])):
             grant = min(chunk, self.remaining - reserve - 1)
             if grant > 0:
-                self._borrowed = True
+                self._borrowed = layout_grant = True
         if grant <= 0 or self._idle >= 3:
             return 0
         self.events.append({"stage": self.stage, "step": self.used, "event": "extend",
                             "steps": grant, "changed": new_files[:8], "checks": new_checks,
-                            **({"reason": "reviewed_layout_repair"} if self._borrowed else {})})
+                            **({"reason": "reviewed_layout_repair"} if layout_grant else {})})
         return grant

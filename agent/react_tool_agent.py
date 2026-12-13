@@ -2378,6 +2378,7 @@ class ReActToolAgent:
         checks = []
         guidance = ""
         stalled = False
+        pending_revision = None
         if budget:
             budget.remember(repair_snapshot(self._case, budget.stage))
         while step < self.max_steps:
@@ -2475,6 +2476,17 @@ class ReActToolAgent:
                         elif budget and budget.stage == "stage2_reconstruction":
                             guidance = ("视觉评审执行完毕，图仍未通过。优先解决 blocking_defects 后重画并复核。"
                                         "不要开始编写手册或交付审计。")
+                        if budget and budget.stage == "stage2_reconstruction" and fn_name == "visual_critique_figures":
+                            if not outcome.get("reused_review"):
+                                pending_revision = None
+                            issues = outcome.get("blocking_defects") or []
+                            digest = (outcome.get("reviewed_files") or {}).get("example_output/preview.png")
+                            if issues and digest and not outcome.get("reused_review"):
+                                self.max_steps += budget.reserve_first_revision(outcome, self.max_steps - step)
+                                pending_revision = (step, digest)
+                                guidance += ("先落实明确的修复，再单独核实有争议的项目。集中核对一到两轮后，"
+                                             "直接改绘图代码并重画。预留重渲染及再次评审的时间。"
+                                             "不要反复检索已经返回的评审，不能为贴合图形改动原始数据。")
                         pivot = (budget.observe_layout(outcome)
                                  if budget and fn_name == "visual_critique_figures" else "")
                         if fn_name == "visual_critique_figures" and outcome.get("reused_review"):
@@ -2517,6 +2529,15 @@ class ReActToolAgent:
                     self.trace.extend(turn_trace)
                     return {"status": "completed", "steps_used": step, "trace": turn_trace,
                             "final_answer": "中英文手册已渲染并核对预览，进入离线浏览器验收。"}
+                if pending_revision and step - pending_revision[0] in (3, 6):
+                    preview = self._case / "package/example_output/preview.png"
+                    if preview.is_file() and hashlib.sha256(preview.read_bytes()).hexdigest() == pending_revision[1]:
+                        budget.events.append({"stage": budget.stage, "step": budget.used,
+                                              "event": "revision_without_render"})
+                        guidance += ("本轮反馈后默认预览仍未更新。先完成已确认的修改并运行默认绘图命令，"
+                                     "核对新图，再处理尚不明确的细节。缺少证据时保留原值并注明限制。")
+                    else:
+                        pending_revision = None
                 signal = budget.observe(step_record["calls"])
                 if signal == "reread":
                     guidance = ("本轮所有文本行在本阶段均已读取。不要通过改变起止行重复分段。"

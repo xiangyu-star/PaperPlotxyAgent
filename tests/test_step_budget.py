@@ -47,6 +47,45 @@ class BudgetTests(unittest.TestCase):
         budget.used = 80
         self.assertEqual(budget.extension({"example_output/preview.png": "6"}, []), 0)
 
+    def test_revision_prompt_follows_real_tool_result_and_unchanged_preview(self):
+        from hashlib import sha256
+        agent = self.agent
+        agent._case = self.work.parent
+        agent.max_steps = 2
+        agent._budget = StepBudget()
+        agent._budget.start_stage("stage2_reconstruction")
+        png = agent._case / "package/example_output/preview.png"
+        png.parent.mkdir(parents=True)
+        png.write_bytes(b"preview")
+        review = {"ok": True, "reviewed_files": {"example_output/preview.png": sha256(b"preview").hexdigest()},
+                  "blocking_defects": [{"category": "axes_ticks_and_line_weights"}]}
+        agent.provider.chat_with_tools.side_effect = [
+            tool_turn(0, "visual_critique_figures"),
+            *[tool_turn(n, "search_workspace_text", query=str(n)) for n in range(1, 4)],
+            {"role": "assistant", "content": "done"}]
+        with patch.object(agent.registry, "execute", side_effect=[json.dumps(review), "a", "b", "c"]):
+            agent.chat_turn("test", verbose=False)
+        events = [e["event"] for e in agent._budget.events]
+        self.assertEqual(events, ["first_revision", "revision_without_render"])
+        self.assertTrue(any("默认预览仍未更新" in str(m.get("content")) for m in agent.messages))
+
+    def test_first_actionable_review_reserves_once_within_total(self):
+        b = StepBudget(160, used=30)
+        b.start_stage("stage2_reconstruction")
+        b.used = 97
+        review = {"ok": True, "reviewed_files": {"example_output/preview.png": "one"},
+                  "blocking_defects": [{"category": "tracks_and_layers_hierarchy"}]}
+        for variant in ({"ok": False}, {"reused_review": True}, {"blocking_defects": []}):
+            self.assertEqual(b.reserve_first_revision({**review, **variant}, 11), 0)
+        self.assertEqual(b.reserve_first_revision(review, 11), 5)
+        self.assertEqual(b.reserve_first_revision(review, 1), 0)
+        self.assertGreaterEqual(b.remaining - 16 - 1, 34)
+        b = StepBudget(160, used=123)
+        b.start_stage("stage2_reconstruction")
+        self.assertEqual(b.reserve_first_revision(review, 1), 1)
+        b.start_stage("stage3_manuals")
+        self.assertEqual(b.reserve_first_revision(review, 0), 0)
+
     def test_only_new_content_earns_time_within_limits(self):
         for stage, expected in (("stage1_discovery", 5), ("stage2_reconstruction", 10),
                                 ("stage3_manuals", 8), ("stage4_audit_release", 6)):
