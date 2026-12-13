@@ -118,6 +118,115 @@ class SupplementarySourcesTests(unittest.TestCase):
         self.assertEqual([item["href"] for item in result["supplementary_files"]], [publisher_pdf])
         self.assertEqual(result["supplementary_files"][0]["discovery_method"], "publisher_cdn_url_in_html")
 
+    def test_coredata_prefers_matching_scidir_over_self_alias_and_other_articles(self):
+        api = f"https://api.elsevier.com/content/article/PII:{PII}?httpAccept=text/xml"
+        alias = f"https://api.elsevier.com/content/article/pii/{PII}"
+        article = f"https://www.sciencedirect.com/science/article/pii/{PII}?via=publisher"
+        unrelated = "S1234567826100000"
+        foreign = article.replace(PII, unrelated)
+        xml = f"""<full-text-retrieval-response xmlns:prism="urn:prism" xmlns:dc="urn:dc">
+          <coredata>
+            <prism:url>{alias}</prism:url><dc:identifier>PII:{PII}</dc:identifier>
+            <eid>1-s2.0-{PII}</eid><pii>{CELL_PII}</pii><prism:doi>10.55555/synthetic</prism:doi>
+            <openaccessArticle>true</openaccessArticle>
+            <openaccessUserLicense>https://creativecommons.org/licenses/by/4.0/</openaccessUserLicense>
+            <link rel="self" href="{alias}"/><link rel="scidir" href="{foreign}"/>
+            <link rel="scidir" href="{article}"/>
+          </coredata>
+        </full-text-retrieval-response>"""
+        listing = f'<article><a href="{PUBLISHER_FILE}">Table S5. Related to Figure 4</a></article>'
+        with patch("tools.literature_resolver.requests.get", side_effect=[
+            response(api, xml, "text/xml"), response(article, listing),
+        ]) as get:
+            found = extract_paper_sources(url=api, figure_id="Figure 4B")
+        self.assertEqual([call.args[0] for call in get.call_args_list], [api, article])
+        self.assertEqual(found["access_status"], "metadata_only")
+        self.assertEqual(found["source_article_doi"], "10.55555/synthetic")
+        self.assertTrue(found["is_open_access"])
+        self.assertIn("licenses/by/4.0", found["open_access_license"])
+        self.assertEqual(found["article_identifiers"], {"pii": [PII]})
+        self.assertNotIn(unrelated, str(found["publisher_links"]))
+        self.assertNotIn(alias, [item["url"] for item in found["publisher_links"]])
+        self.assertEqual(found["supplementary_candidates"][0]["href"], PUBLISHER_FILE)
+
+    def test_publisher_json_uses_declared_landing_before_inferred_index(self):
+        api = f"https://api.elsevier.com/content/article/PII:{PII}"
+        data = {"full-text-retrieval-response": {"coredata": {
+            "prism:doi": "10.55555/paper", "dc:identifier": "PII:" + CELL_PII,
+            "openaccessArticle": False, "link": [
+                {"@rel": "self", "@href": api}, {"@rel": "scidir", "@href": CELL_ARTICLE}
+            ]}}}
+        with patch("tools.literature_resolver.requests.get", side_effect=[
+            response(api, json.dumps(data), "application/json"),
+            response(CELL_ARTICLE, "<article>Paper</article>"),
+            response(CELL_INDEX, f'<a href="{PUBLISHER_FILE}">Table S4</a>'),
+        ]) as get:
+            found = extract_paper_sources(url=api)
+        self.assertEqual([call.args[0] for call in get.call_args_list], [api, CELL_ARTICLE, CELL_INDEX])
+        self.assertFalse(found["is_open_access"])
+        self.assertEqual(found["source_article_doi"], "10.55555/paper")
+        self.assertEqual(found["access_status"], "metadata_only")
+        self.assertEqual(found["supplementary_files"][0]["href"], PUBLISHER_FILE)
+
+    def test_cross_article_redirect_does_not_adopt_destination_resources(self):
+        other = "S1234567826100000"
+        landing = f"https://www.sciencedirect.com/science/article/pii/{other}"
+        article = f'<a href="{PUBLISHER_FILE.replace(PII, other)}">Table S2</a>'
+        with patch("tools.literature_resolver.requests.get", return_value=response(landing, article)) as get:
+            found = extract_paper_sources(url=CELL_ARTICLE)
+        get.assert_called_once()
+        self.assertEqual(found["access_status"], "invalid_response")
+        self.assertNotIn("supplementary_files", found)
+        self.assertEqual(found["article_identifiers"], {"pii": [PII]})
+
+    def test_article_pdf_locator_must_be_explicit_and_belong_to_the_article(self):
+        cell_pdf = f"https://www.cell.com/example-journal/pdf/{CELL_PII}.pdf"
+        show_pdf = f"https://www.cell.com/action/showPdf?pii={quote(CELL_PII)}"
+        sd_pdf = f"https://www.sciencedirect.com/science/article/pii/{PII}/pdf"
+        unrelated = "S1234567826100000"
+        foreign = sd_pdf.replace(PII, unrelated)
+        html = f"""<meta name="citation_pdf_url" content="{foreign}">
+            <article><a href="{cell_pdf}">PDF</a><a href="{show_pdf}">View</a>
+            <a href="{sd_pdf}">Read</a><a href="{foreign}">See also</a>
+            <a href="{PUBLISHER_FILE.replace(PII, unrelated)}">Table S4</a>
+            <a href="{CELL_INDEX.replace(CELL_PII, unrelated)}">Supplemental information</a>
+            <a href="https://foreign.test/action/showPdf?pii={PII}">PDF</a></article>"""
+        with patch("tools.literature_resolver.requests.get", return_value=response(CELL_ARTICLE, html)) as get:
+            found = fetch_url(CELL_ARTICLE, figure_id="Figure 4B")
+        get.assert_called_once()
+        self.assertEqual([p["url"] for p in found["article_pdf_links"]], [cell_pdf, show_pdf, sd_pdf])
+        self.assertEqual(found["supplementary_files"], [])
+        self.assertEqual([p["url"] for p in found["supplementary_indexes"]], [CELL_INDEX])
+        self.assertEqual(found["article_identifiers"], {"pii": [PII]})
+        self.assertTrue(all(p["url"] not in (cell_pdf, show_pdf, sd_pdf) for p in found["publisher_links"]))
+
+    def test_object_api_article_eid_is_metadata_and_does_not_imply_a_file(self):
+        url = "https://api.elsevier.com/content/object/doi/10.55555/synthetic"
+        for name in ("article-eid", "eid"):
+            with self.subTest(name=name):
+                xml = f"""<attachment-metadata-response><coredata><{name}>1-s2.0-{PII}</{name}>
+                    <openaccess>0</openaccess></coredata></attachment-metadata-response>"""
+                with patch("tools.literature_resolver.requests.get", return_value=response(url, xml, "application/xml")):
+                    found = fetch_url(url)
+                self.assertEqual(found["article_identifiers"], {"pii": [PII]})
+                self.assertEqual(found["access_status"], "metadata_only")
+                self.assertFalse(found["is_open_access"])
+                self.assertNotIn("article_pdf_links", found)
+                self.assertFalse(found["supplementary_files"])
+
+    def test_reference_list_does_not_contribute_publisher_metadata_or_pdf(self):
+        url = "https://journal.test/full.xml"
+        xml = f"""<article><front><article-meta><article-id pub-id-type="doi">10.55555/first</article-id>
+            </article-meta></front><body><p>Content</p></body>
+            <back><ref-list><ref><article-id pub-id-type="pii">{PII}</article-id>
+            <ext-link href="https://www.cell.com/example-journal/pdf/{CELL_PII}.pdf"/>
+            <ext-link href="{PUBLISHER_FILE}"/></ref></ref-list></back></article>"""
+        with patch("tools.literature_resolver.requests.get", return_value=response(url, xml, "application/xml")):
+            found = fetch_url(url)
+        self.assertNotIn("article_identifiers", found)
+        self.assertNotIn("article_pdf_links", found)
+        self.assertEqual(found["supplementary_files"], [])
+
     def test_jats_preserves_relative_attachment_and_paper_pdf_locators(self):
         xml = """<article xmlns="urn:jats" xmlns:xlink="http://www.w3.org/1999/xlink">
         <front><article-meta>

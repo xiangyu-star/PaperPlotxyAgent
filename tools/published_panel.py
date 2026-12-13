@@ -5,6 +5,7 @@ import csv
 import hashlib
 import io
 import json
+import math
 from pathlib import Path
 import re
 
@@ -13,6 +14,9 @@ from PIL import Image
 
 LABEL_FIELDS = ["text_excerpt", "left", "top", "right", "bottom", "font", "size_pt",
                 "color", "direction_x", "direction_y", "origin_x", "origin_y"]
+
+_DETAIL_LIMIT = 4096
+_PATH_KINDS = {"l": "line", "re": "rectangle", "qu": "quadrilateral", "c": "curve"}
 
 
 def pdf_labels(page, clip=None, query=""):
@@ -61,7 +65,112 @@ def _hex(rgb):
     return "#" + "".join(f"{round(255 * v):02X}" for v in rgb)
 
 
-def _pdf_region(path, page_number, clip):
+def _clipped_line(start, end, box):
+    """Intersect a directed stroke centreline with a rectangle, including axis-aligned lines."""
+    dx, dy = end.x - start.x, end.y - start.y
+    length = math.hypot(dx, dy)
+    if not length or not math.isfinite(length) or box.is_empty:
+        return None
+    first, last = 0., 1.
+    for coord, delta, low, high in ((start.x, dx, box.x0, box.x1), (start.y, dy, box.y0, box.y1)):
+        if not delta:
+            if not low <= coord <= high:
+                return None
+            continue
+        a, b = (low - coord) / delta, (high - coord) / delta
+        first, last = max(first, min(a, b)), min(last, max(a, b))
+        if first >= last:  # A corner touch has no measurable length.
+            return None
+    return [start.x + first * dx, start.y + first * dy, start.x + last * dx, start.y + last * dy,
+            round(dx / length, 8), round(dy / length, 8), int(first > 0), int(last < 1)]
+
+
+def _drawing_regions(page, box, detailed):
+    """Track nested PDF rectangles. Do not substitute a complex mask's bounds for its shape."""
+    scopes = []
+    index = 0
+    for obj in page.get_drawings(extended=detailed):
+        level = obj.get("level", 0)
+        while scopes and scopes[-1][0] >= level:
+            scopes.pop()
+        region = scopes[-1][1] if scopes else box
+        if obj["type"] == "clip":
+            items = obj.get("items", [])
+            rectangular = len(items) == 1 and items[0][0] == "re"
+            scopes.append((level, region & items[0][1] if rectangular and region is not None else None))
+            continue
+        if obj["type"] == "group":
+            scopes.append((level, region if obj.get("opacity", 1) else None))
+            continue
+        yield index, obj, region
+        index += 1
+
+
+def _overlaps(rect, region):
+    # A horizontal or vertical stroke has a zero-area bounding box.
+    return rect.x1 >= region.x0 and rect.y1 >= region.y0 and rect.x0 <= region.x1 and rect.y0 <= region.y1
+
+
+def _pdf_drawings(page, box, info, tables):
+    """Preserve the bounds table. Only a subregion gets bounded, per-stroke measurements."""
+    detailed = tables is not None and box != page.rect
+    paths, kinds, lines = [], [], []
+    skipped = 0
+    for index, obj, region in _drawing_regions(page, box, detailed):
+        rect = obj["rect"]
+        if not _overlaps(rect, box):
+            continue
+        items = obj["items"]
+        paths.append([index, *rect, _hex(obj.get("stroke") or obj.get("color")),
+                      _hex(obj.get("fill")), obj.get("width"), len(items)])
+        if not detailed:
+            continue
+        if region is None:
+            skipped += 1
+            continue
+        if region.is_empty or not _overlaps(rect, region):
+            continue
+        opacity = obj.get("stroke_opacity")
+        if not opacity and not obj.get("fill_opacity"):
+            continue
+        if len(kinds) <= _DETAIL_LIMIT:
+            types = {item[0] for item in items}
+            kind = _PATH_KINDS.get(next(iter(types)), "other") if len(types) == 1 else "mixed"
+            if kind == "line" and len(items) > 1:
+                kind = "multiple_lines"
+            kinds.append([index, kind, opacity, obj.get("fill_opacity")])
+        if obj["type"] not in {"s", "fs"} or not opacity or len(lines) > _DETAIL_LIMIT:
+            continue
+        for item in items:
+            if item[0] != "l":
+                continue
+            segment = _clipped_line(item[1], item[2], region)
+            if segment is not None:
+                lines.append([index, *segment, opacity])
+                if len(lines) > _DETAIL_LIMIT:
+                    break
+    if detailed:
+        info["stroke_measurement"] = {
+            "limit_per_table": _DETAIL_LIMIT, "skipped_masked_paths": skipped,
+            "truncated": [name for name, data in (("path_types", kinds), ("line_segments", lines))
+                          if len(data) > _DETAIL_LIMIT],
+            "note": "Join drawing_index to vector_marks for object bounds and style. Only explicit straight "
+                    "stroke centrelines are clipped to the region and rectangular PDF clips. Direction follows "
+                    "path order only. Clipped ends are intersections. Opacity is per path. Dashes, overpainting "
+                    "and compositing may change visible ink. Verify against the preview before assigning meaning. "
+                    "Use a smaller clip for truncated tables."}
+        if kinds:
+            tables["path_types"] = (["drawing_index", "kind", "stroke_opacity", "fill_opacity"], kinds[:_DETAIL_LIMIT])
+        if lines:
+            tables["line_segments"] = (["drawing_index", "start_x_pt", "start_y_pt", "end_x_pt", "end_y_pt",
+                                        "direction_x", "direction_y", "start_clipped", "end_clipped", "stroke_opacity"],
+                                       lines[:_DETAIL_LIMIT])
+    elif paths and tables is not None:
+        info["stroke_measurement"] = {"note": "Select a PDF subregion with clip for path types and straight stroke endpoints."}
+    return paths
+
+
+def _pdf_region(path, page_number, clip, tables=None):
     import pymupdf
 
     with pymupdf.open(path) as doc:
@@ -80,14 +189,7 @@ def _pdf_region(path, page_number, clip):
         labels = pdf_labels(page, list(box))
         images = [[item["xref"], *item["bbox"], item["width"], item["height"], *item["transform"]]
                   for item in page.get_image_info(xrefs=True) if box.intersects(item["bbox"])]
-        paths = []
-        for index, obj in enumerate(page.get_drawings()):
-            rect = obj["rect"]
-            # Lines can have zero width or height. Retain their original endpoints.
-            if rect.x1 < box.x0 or rect.y1 < box.y0 or rect.x0 > box.x1 or rect.y0 > box.y1:
-                continue
-            paths.append([index, *rect, _hex(obj.get("stroke") or obj.get("color")),
-                          _hex(obj.get("fill")), obj.get("width"), len(obj["items"])])
+        paths = _pdf_drawings(page, box, info, tables)
         return image, info, paths, labels, images
 
 
@@ -150,8 +252,9 @@ def measure_panel(work: Path, path: Path, *, page=1, clip=None, colour="", toler
         raise ValueError("Select a local paper or figure up to 256 MiB.")
     if any(value and not re.fullmatch(r"#[0-9a-fA-F]{6}", value) for value in (colour, background)) or not 0 <= tolerance <= 64:
         raise ValueError("Supply a #RRGGBB colour and a 0–64 per-channel tolerance.")
+    output = {}
     if path.suffix.lower() == ".pdf":
-        image, info, paths, labels, images = _pdf_region(path, page, clip)
+        image, info, paths, labels, images = _pdf_region(path, page, clip, output)
     else:
         if page != 1:
             raise ValueError("Specify a page only for PDF input.")
@@ -172,7 +275,6 @@ def measure_panel(work: Path, path: Path, *, page=1, clip=None, colour="", toler
     if folder.resolve() != folder:
         raise ValueError("Invalid measurement folder.")
     folder.mkdir(parents=True, exist_ok=True)
-    output = {}
     if paths:
         output["vector_marks"] = (["drawing_index", "left", "top", "right", "bottom", "stroke", "fill",
                                    "width_pt", "segments"], paths)

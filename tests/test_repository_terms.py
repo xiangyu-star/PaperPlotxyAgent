@@ -1,9 +1,25 @@
 import unittest
+from unittest.mock import patch
 
+from tools.literature_resolver import fetch_url
 from tools.repository_terms import repository_queries
 
 
 class RepositoryTermTests(unittest.TestCase):
+    def test_article_menus_do_not_displace_method_names(self):
+        page = (b"<nav>Introducing CloudPress. CloudPress CloudPress.</nav>"
+                b"<article><aside>Introducing FieldPress. FieldPress.</aside>"
+                b"<p>We present SkyBand. SkyBand is available.</p></article>")
+        with patch("tools.literature_resolver.requests.get") as get:
+            response = get.return_value.__enter__.return_value
+            response.url = "https://example.org/article"
+            response.status_code = 200
+            response.headers = {"Content-Type": "text/html"}
+            response.iter_content.return_value = [page]
+            response.encoding = "utf-8"
+            actual = fetch_url(response.url, figure_id="Fig. 3")
+        self.assertEqual(actual["repository_queries"], ["skyband in:name,description,readme"])
+
     def test_named_method_uses_one_term_without_author_or_title(self):
         text = ("West et al. studied boundary currents in the Gulf. "
                 "Their model was named “fjord‑kite”. We compared Fjord-Kite with observations.")

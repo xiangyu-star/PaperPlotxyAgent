@@ -27,9 +27,9 @@ USER_AGENT = (
 )
 
 _CELL_HOSTS = {"cell.com", "www.cell.com"}
-_ELSEVIER_HOSTS = _CELL_HOSTS | {
-    "api.elsevier.com", "linkinghub.elsevier.com", "sciencedirect.com", "www.sciencedirect.com",
-}
+_SCIENCE_DIRECT = {"sciencedirect.com", "www.sciencedirect.com"}
+_ARTICLE_HOSTS = _CELL_HOSTS | _SCIENCE_DIRECT
+_ELSEVIER_HOSTS = _ARTICLE_HOSTS | {"api.elsevier.com", "linkinghub.elsevier.com"}
 _COMPACT_PII = re.compile(r"S\d{15}[\dX]", re.I)
 _CELL_ARTICLE = re.compile(r"/([a-z][a-z0-9-]*)/(fulltext|abstract|supplemental|retrieve/pii)/([^/]+)/?$", re.I)
 _SUPPLEMENT_LABEL = re.compile(
@@ -52,10 +52,29 @@ _FIGURE_TITLE = re.compile(
 
 def _pii(value: str) -> str:
     """Normalize a serial publication PII from an explicit identifier field."""
-    value = unquote(value).strip().upper().removeprefix("PII:")
+    value = unquote(value).strip().upper().removeprefix("PII:").strip().removeprefix("1-S2.0-")
     if re.fullmatch(r"S\d{4}-\d{4}\(\d{2}\)\d{5}-[\dX]", value):
         value = re.sub(r"[-()]", "", value)
     return value if _COMPACT_PII.fullmatch(value) else ""
+
+
+def _publisher_pdf_pii(url: str) -> str:
+    """Read an explicitly listed article PDF. A PII alone is never a PDF URL."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return ""
+    path = unquote(parts.path)
+    if parts.hostname in _CELL_HOSTS:
+        if path.casefold() == "/action/showpdf":
+            values = [v for k, items in parse_qs(parts.query).items() if k.lower() == "pii" for v in items]
+            return _pii(values[0]) if len(values) == 1 else ""
+        match = re.fullmatch(r"/[a-z][a-z0-9-]*/pdf/([^/]+)\.pdf", path, re.I)
+    elif parts.hostname in _SCIENCE_DIRECT:
+        match = re.fullmatch(r"/science/article/(?:abs/)?pii/([^/]+)/pdf/?", path, re.I)
+    else:
+        return ""
+    return _pii(match[1]) if match else ""
 
 
 def _publisher_pii(url: str) -> str:
@@ -70,23 +89,36 @@ def _publisher_pii(url: str) -> str:
         match = re.search(r"/pii[:/]([^/]+)/?$", path, re.I)
     else:
         return ""
-    return _pii(match.group(match.lastindex)) if match else ""
+    return _pii(match.group(match.lastindex)) if match else _publisher_pdf_pii(url)
 
 
 def _publisher_routes(urls, identifiers=()) -> dict[str, Any]:
     """Report article-resolution routes separately from attachments actually listed."""
-    piids = list(dict.fromkeys(filter(None, [_pii(str(value)) for value in identifiers])))
+    base = urls[0] if urls else ""
+    anchor = _publisher_pii(base)
+    piids = [anchor] if anchor else list(dict.fromkeys(pii for value in identifiers if (pii := _pii(str(value)))))
+    expected = set(piids)
     links = {}
     indexes = {}
+    pdfs = {}
     for url in dict.fromkeys(urls):
         if not url:
             continue
         identifier = _publisher_pii(url)
-        if not identifier:
+        if not identifier or (expected and identifier not in expected):
+            continue
+        if _publisher_pdf_pii(url):
+            if url != base:
+                pdfs[url] = {"url": url, "source_url": base, "discovery_method": "publisher_pdf_link"}
             continue
         if identifier not in piids:
             piids.append(identifier)
         parts = urlsplit(url)
+        if (url != base and parts.hostname == "api.elsevier.com"
+                and urlsplit(base).hostname == parts.hostname
+                and parts.path.lower().startswith("/content/article/")
+                and urlsplit(base).path.lower().startswith("/content/article/")):
+            continue
         if parts.hostname in _CELL_HOSTS:
             journal, page, _ = _CELL_ARTICLE.fullmatch(unquote(parts.path)).groups()
             if page.lower() != "supplemental":
@@ -103,6 +135,7 @@ def _publisher_routes(urls, identifiers=()) -> dict[str, Any]:
         **({"article_identifiers": {"pii": piids[:8]}} if piids else {}),
         **({"publisher_links": list(links.values())[:10]} if links else {}),
         **({"supplementary_indexes": list(indexes.values())[:8]} if indexes else {}),
+        **({"article_pdf_links": list(pdfs.values())[:8]} if pdfs else {}),
     }
 
 
@@ -156,9 +189,26 @@ def _attachment_field(href, label, *, base, figure_id, method, explicit=False, x
     }
 
 
-def _attachment_inventory(entries, existing_indexes=()) -> dict[str, Any]:
+def _belongs_to_article(url, identifiers):
+    """Reject foreign article and CDN links when the response has an article identity."""
+    if not identifiers or not url:
+        return True
+    identifier = _publisher_pii(url)
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    if not identifier and parts.hostname == "ars.els-cdn.com":
+        match = re.match(r"/content/image/1-s2\.0-(S\d{15}[\dX])-", unquote(parts.path), re.I)
+        identifier = _pii(match[1]) if match else ""
+    return not identifier or identifier in identifiers
+
+
+def _attachment_inventory(entries, existing_indexes=(), *, article_ids=()) -> dict[str, Any]:
     files, indexes = {}, {index["url"]: index for index in existing_indexes}
     for entry in filter(None, entries):
+        if not _belongs_to_article(entry["href"], article_ids):
+            continue
         if entry["kind"] == "index":
             indexes[entry["url"]] = entry
             continue
@@ -177,20 +227,26 @@ def _attachment_inventory(entries, existing_indexes=()) -> dict[str, Any]:
 
 
 def _merge_article_resources(result, evidence):
+    known = result.get("article_identifiers", {}).get("pii", [])
+    incoming = evidence.get("article_identifiers", {}).get("pii", [])
+    if known and incoming and set(known).isdisjoint(incoming):
+        return
     for key in ("publisher_links", "supplementary_indexes", "article_pdf_links", "article_fulltext_links"):
         merged = {item.get("url") or item["href"]: item for item in result.get(key, [])}
         for item in evidence.get(key, []):
             link = item.get("url") or item["href"]
+            if not _belongs_to_article(link, known):
+                continue
             if link not in merged or item.get("status") in {"listed", "observed"}:
                 merged[link] = item
         if merged:
             result[key] = list(merged.values())[:12]
-    identifiers = result.get("article_identifiers", {}).get("pii", []) + evidence.get("article_identifiers", {}).get("pii", [])
+    identifiers = known or incoming
     if identifiers:
         result["article_identifiers"] = {"pii": list(dict.fromkeys(identifiers))[:8]}
     if evidence.get("supplementary_files"):
         entries = result.get("supplementary_files", []) + evidence["supplementary_files"]
-        inventory = _attachment_inventory(entries)
+        inventory = _attachment_inventory(entries, article_ids=identifiers)
         result["attachment_count"] = max(result.get("attachment_count", 0),
                                          evidence.get("attachment_count", 0), inventory["attachment_count"])
         result["supplementary_files"] = inventory["supplementary_files"]
@@ -207,11 +263,17 @@ def _follow_supplementary_index(result, metadata, target_url, figure_id, evidenc
     fetched_url = result.get("source_url") or target_url
     visited = {target_url.split("#")[0], fetched_url.split("#")[0]}
     checks = []
+    identifiers = result.get("article_identifiers", {}).get("pii", [])
+    owner = _publisher_pii(target_url) or _publisher_pii(fetched_url)
+    if not owner and len(identifiers) == 1:
+        owner = identifiers[0]
 
     def eligible(candidate, source):
         parts = urlsplit(candidate)
         origin = urlsplit(source)
         if parts.scheme != "https" or not parts.hostname or candidate.split("#")[0] in visited:
+            return False
+        if owner and not _belongs_to_article(candidate, [owner]):
             return False
         return parts.hostname == origin.hostname or (
             parts.hostname in _ELSEVIER_HOSTS and origin.hostname in _ELSEVIER_HOSTS
@@ -235,13 +297,28 @@ def _follow_supplementary_index(result, metadata, target_url, figure_id, evidenc
 
     index = index_url(fetched_url)
     unresolved = result.get("access_status") in {"metadata_only", "locator_only", "redirect_only"}
-    if not index and not result.get("attachment_count") and unresolved:
+    inferred_index = index and not any(row.get("url") == index and row.get("status") == "listed"
+                                       for row in result.get("supplementary_indexes", []))
+    if (not index or (inferred_index and result["access_status"] == "metadata_only")) and (
+            not result.get("attachment_count") and unresolved):
         destination = result.get("redirect_url")
-        links = [destination] if destination else []
-        links.extend(item["url"] for item in result.get("publisher_links", []))
-        for link in links:
-            if eligible(link, fetched_url) and (link == destination or _publisher_pii(link)):
+        # Elsevier's prism:url and rel=self are aliases of the API request.
+        # Spend the single landing-page check on an observed public article,
+        # ahead of an inferred landing, never on another representation of self.
+        links = [{"url": destination, "status": "observed"}] if destination else []
+        links.extend(result.get("publisher_links", []))
+        links.sort(key=lambda item: (item["status"] != "observed",
+                                     urlsplit(item["url"]).hostname not in _ARTICLE_HOSTS))
+        for item in links:
+            link = item["url"]
+            if urlsplit(link).hostname == "api.elsevier.com" or _publisher_pdf_pii(link):
+                continue
+            link_pii = _publisher_pii(link)
+            if link_pii and link_pii != owner:
+                continue
+            if eligible(link, fetched_url) and (link == destination or link_pii):
                 article = open_public_page(link, "article_landing")
+                index = ""
                 if article["access_status"] in {"html_ok", "xml_ok", "json_ok"}:
                     index = index_url(article["source_url"])
                 break
@@ -256,7 +333,7 @@ _ATTACHMENT_COLLECTIONS = {
     "supplements", "attachments", "supportinginformation",
 }
 _URL_FIELDS = ("contentUrl", "content_url", "downloadUrl", "download_url", "fileUrl", "file_url",
-               "download", "href", "url", "URL")
+               "download", "href", "@href", "url", "URL")
 
 
 def _structured_resources(payload, base, figure_id="") -> tuple[list, list, list]:
@@ -285,9 +362,10 @@ def _structured_resources(payload, base, figure_id="") -> tuple[list, list, list
                     ))
             for key, value in reversed(list(node.items())):
                 name = re.sub(r"[^a-z]", "", key.lower())
-                if name in {"pii", "dcidentifier", "alternativeid"}:
+                if name in {"pii", "dcidentifier", "alternativeid", "eid", "articleeid"}:
                     identifiers.extend(value if isinstance(value, list) else [value])
-                if name in {"citation", "reference", "references", "bibliography"} or key in _URL_FIELDS:
+                if name in {"citation", "reference", "references", "bibliography", "relatedarticles",
+                            "relatedarticle", "recommendations"} or key in _URL_FIELDS:
                     continue
                 collection = in_collection or name in _ATTACHMENT_COLLECTIONS
                 if isinstance(value, (dict, list)) or (collection and isinstance(value, str) and name in _ATTACHMENT_COLLECTIONS):
@@ -348,12 +426,34 @@ def _search_scope(payload, url, paper_query):
                   "search_candidates": candidates}
 
 
+def _publisher_core(fields, base):
+    """Use only article-level declarations, distinct from actual full-text access."""
+    publisher = {}
+    if doi := _doi_key(fields.get("doi")):
+        publisher["source_article_doi"] = doi
+    access = str(fields.get("openaccessArticle", fields.get("openaccess", ""))).lower()
+    if access in {"1", "true", "0", "false"}:
+        publisher["is_open_access"] = access in {"1", "true"}
+    license_url = fields.get("openaccessUserLicense", "")
+    if isinstance(license_url, str) and license_url.startswith(("http://", "https://")) and _web_link(base, license_url):
+        publisher["open_access_license"] = license_url
+    return publisher
+
+
 def _metadata_sources(payload, base, figure_id="") -> dict[str, Any]:
     entries, urls, ids = _structured_resources(payload, base, figure_id)
     routes = _publisher_routes([base, *urls], ids)
-    resources = _attachment_inventory(entries, routes.get("supplementary_indexes", []))
+    article_ids = routes.get("article_identifiers", {}).get("pii", [])
+    resources = _attachment_inventory(entries, routes.get("supplementary_indexes", []), article_ids=article_ids)
     if not resources["attachment_count"] and "supplementary_indexes" not in resources:
         resources = {}
+    if isinstance(payload, dict) and urlsplit(base).hostname == "api.elsevier.com":
+        record = payload.get("full-text-retrieval-response") or payload.get("attachment-metadata-response")
+        if isinstance(record, dict) and isinstance(record.get("coredata"), dict):
+            fields = {key.rsplit(":", 1)[-1]: value for key, value in record["coredata"].items()}
+            resources.update(_publisher_core(fields, base))
+            if not any(record.get(key) for key in ("originalText", "body", "figure", "fig")):
+                resources["access_status"] = "metadata_only"
     fulltext = payload.get("fullTextUrlList") if isinstance(payload, dict) else None
     links = fulltext.get("fullTextUrl") if isinstance(fulltext, dict) else None
     if isinstance(links, list):
@@ -361,7 +461,7 @@ def _metadata_sources(payload, base, figure_id="") -> dict[str, Any]:
             if not isinstance(entry, dict) or entry.get("availabilityCode") not in {"OA", "F"}:
                 continue
             url = _web_link(base, entry.get("url"))
-            if url:
+            if url and _belongs_to_article(url, article_ids):
                 key = "article_pdf_links" if str(entry.get("documentStyle")).lower() == "pdf" else "article_fulltext_links"
                 resources.setdefault(key, []).append({"url": url, "source_url": base,
                                                       "discovery_method": "europepmc_fulltext"})
@@ -537,15 +637,27 @@ def _xml_resources(root, base, figure_id):
                         if child.tag.rsplit("}", 1)[-1] == "article-id" and child.get("pub-id-type") == "doi"), "")
     version = next((_xml_text(child).strip() for parent in metadata for child in parent
                     if child.tag.rsplit("}", 1)[-1] == "article-version"), "")
+    # Publisher API metadata lives directly under coredata, not inside a JATS
+    # article. Only the article's own fields can describe its identity or rights.
+    core = next((node for node in root if node.tag.rsplit("}", 1)[-1] == "coredata"), None)
+    fields = {child.tag.rsplit("}", 1)[-1]: _xml_text(child) for child in core} if core is not None else {}
+    publisher = _publisher_core(fields, base)
+    if fields:
+        ids.extend(fields.get(name, "") for name in ("identifier", "eid", "article-eid", "pii"))
+    excluded = {item for group in root.iter()
+                if group.tag.rsplit("}", 1)[-1] in {"ref-list", "bibliography", "bib-reference", "sub-article"}
+                for item in group.iter()}
     relationships = []
     for node in root.iter():
+        if node in excluded:
+            continue
         tag = node.tag.rsplit("}", 1)[-1]
         href = node.get(_XLINK_HREF) or node.get("href") or node.get("locator")
         kind = node.get("pub-id-type") or node.get("id-type") or node.get("object-id-type")
         if tag == "pii" or (tag in {"article-id", "object-id"} and (kind or "").lower() == "pii"):
             ids.append(_xml_text(node))
         link = _web_link(base, href or (_xml_text(node) if tag == "url" else ""))
-        if link and _publisher_pii(link):
+        if link and _publisher_pii(link) and (core is None or node in core):
             urls.append(link)
         content_type = (node.get("content-type") or node.get("specific-use") or "").lower()
         if node in paper_locators and href and content_type in {"pdf", "application/pdf", "pmc-pdf"}:
@@ -582,12 +694,16 @@ def _xml_resources(root, base, figure_id):
             entries.append(_attachment_field(href, _xml_text(node), base=base, figure_id=figure_id,
                                              method="xml_link", explicit=True, xml_member=True))
     routes = _publisher_routes([base, *urls], ids)
-    return {**routes,
+    article_ids = routes.get("article_identifiers", {}).get("pii", [])
+    pdfs = [pdf for pdf in pdfs if _belongs_to_article(pdf.get("url"), article_ids)]
+    pdfs.extend(row for row in routes.pop("article_pdf_links", [])
+                if not any(pdf.get("url") == row["url"] for pdf in pdfs))
+    return {**routes, **publisher,
             **({"source_article_doi": article_doi} if article_doi else {}),
             **({"source_article_version": version} if version.isdigit() else {}),
             **({"related_articles": relationships[:8]} if relationships else {}),
             **({"article_pdf_links": pdfs[:8]} if pdfs else {}),
-            **_attachment_inventory(entries, routes.get("supplementary_indexes", []))}
+            **_attachment_inventory(entries, routes.get("supplementary_indexes", []), article_ids=article_ids)}
 
 
 def _pmc_archive(pmcid, source_url) -> dict[str, str]:
@@ -903,8 +1019,10 @@ def _parse_epmc_xml(xml_text: str, figure_id: str = "", *, source_url: str = "")
     full_plain = " ".join(root.itertext()) + "\n" + "\n".join(ext_links)
     extracted = _extract_links_and_accessions(full_plain)
     queries = repository_queries(" ".join(_xml_text(node) for node in root.iter() if node.tag in {"abstract", "body"}))
+    article_type = root.get("article-type", "") if root.tag == "article" else ""
 
     return {
+        **({"source_article_type": article_type} if article_type else {}),
         "figure_count": len(figures),
         **({"repository_queries": queries} if queries else {}),
         **_xml_resources(root, source_url, figure_id),
@@ -1047,6 +1165,7 @@ _HTML_ATTACHMENT_ATTRS = ("data-download-url", "data-supplementary-url", "href",
 
 def _html_resources(soup, base, figure_id, *, locator=False):
     entries, urls, ids, pdfs = [], [], [], {}
+    listed_pdfs = {}
     for meta in soup.find_all("meta", content=True):
         key = (meta.get("name") or meta.get("property") or "").lower()
         if key in {"citation_pii", "dc.identifier.pii", "prism.pii"}:
@@ -1062,6 +1181,11 @@ def _html_resources(soup, base, figure_id, *, locator=False):
         urls.append(_web_link(base, canonical["href"]))
     for node in soup.select("a[href], link[href], [data-href], [data-download-url], [data-supplementary-url]"):
         href = next((node[attr] for attr in _HTML_ATTACHMENT_ATTRS if node.get(attr)), "")
+        link = _web_link(base, href)
+        if link and _publisher_pdf_pii(link):
+            listed_pdfs[link] = {"href": href, "url": link, "source_url": base,
+                                  "discovery_method": "publisher_pdf_link"}
+            continue
         label = node.get_text(" ", strip=True) or node.get("aria-label") or node.get("title") or ""
         context = node.find_parent(["li", "tr"])
         if context and (not label or re.fullmatch(r"(?:download|file|view|open)(?:\s+file)?", label, re.I)):
@@ -1071,7 +1195,7 @@ def _html_resources(soup, base, figure_id, *, locator=False):
         relations = " ".join(node.get("rel", []))
         explicit = bool(node.has_attr("data-supplementary-url") or _SUPPLEMENT_CONTEXT.search(marker + " " + relations))
         if locator:
-            urls.append(_web_link(base, href))
+            urls.append(link)
         entries.append(_attachment_field(href, label, base=base, figure_id=figure_id,
                                          method="html_link", explicit=explicit))
     for script in soup.find_all("script", type=lambda value: value in {"application/ld+json", "application/json"}):
@@ -1084,8 +1208,12 @@ def _html_resources(soup, base, figure_id, *, locator=False):
         urls.extend(public_urls)
         ids.extend(piids)
     routes = _publisher_routes([base, *urls], ids)
+    article_ids = set(routes.get("article_identifiers", {}).get("pii", []))
+    pdfs = {url: row for url, row in pdfs.items() if _belongs_to_article(url, article_ids)}
+    for record in [*listed_pdfs.values(), *routes.pop("article_pdf_links", [])]:
+        if _publisher_pdf_pii(record["url"]) in article_ids:
+            pdfs.setdefault(record["url"], record)
     if urlsplit(base).hostname in _ELSEVIER_HOSTS:
-        article_ids = set(routes.get("article_identifiers", {}).get("pii", []))
         # Only complete, article-bound URLs already present in the response
         # qualify. A PII by itself never proves a particular asset exists.
         for match in _ELSEVIER_CDN_ATTACHMENT.finditer(unescape(str(soup)).replace(r"\/", "/")):
@@ -1093,7 +1221,7 @@ def _html_resources(soup, base, figure_id, *, locator=False):
                 entries.append(_attachment_field(match[0], "", base=base, figure_id=figure_id,
                                                  method="publisher_cdn_url_in_html"))
     return {**routes, **({"article_pdf_links": list(pdfs.values())[:8]} if pdfs else {}),
-            **_attachment_inventory(entries, routes.get("supplementary_indexes", []))}
+            **_attachment_inventory(entries, routes.get("supplementary_indexes", []), article_ids=article_ids)}
 
 
 def _html_sources(soup, base, figure_id):
@@ -1154,6 +1282,10 @@ def fetch_url(url: str, max_chars: int = 8000, *, figure_id: str = "", paper_que
     try:
         with requests.get(target, headers={"User-Agent": USER_AGENT, "Accept": "*/*"},
                           timeout=(10, 25), stream=True, allow_redirects=follow_redirects) as resp:
+            requested_pii = _publisher_pii(target)
+            if requested_pii and not _belongs_to_article(resp.url, [requested_pii]):
+                return {"ok": False, "access_status": "invalid_response", "source_url": resp.url,
+                        "http_status": resp.status_code, "note": "Publisher redirected to a different article PII."}
             ctype = (resp.headers.get("Content-Type") or "").lower()
             media = ctype.partition(";")[0].strip()
             length = resp.headers.get("Content-Length")
@@ -1230,7 +1362,7 @@ def fetch_url(url: str, max_chars: int = 8000, *, figure_id: str = "", paper_que
             **scope,
             **resources,
             "ok": True,
-            "access_status": "json_ok",
+            "access_status": resources.get("access_status", "json_ok"),
             "source_url": resp.url,
             "content_type": ctype,
             "code_and_data_urls": extracted["code_and_data_urls"],
@@ -1298,7 +1430,13 @@ def fetch_url(url: str, max_chars: int = 8000, *, figure_id: str = "", paper_que
     norm_urls = [_web_link(resp.url, node.get("href") or node.get("src"))
                  for node in soup.select("a[href], img[src]")]
     extracted = _extract_links_and_accessions(plain + "\n" + "\n".join(norm_urls))
-    queries = repository_queries(plain) if figure_id or collect_article_sources else []
+    queries = []
+    if figure_id or collect_article_sources:
+        # Publisher menus can use the same "Introducing ..." wording as method names.
+        body = soup.find("article") or soup.find("main") or soup
+        prose = " ".join(text.strip() for text in body.strings
+                         if not text.find_parent(["nav", "aside", "header", "footer"]))
+        queries = repository_queries(prose)
     if figure_id or evidence_dir or collect_article_sources:
         details = _html_sources(soup, resp.url, figure_id)
     else:

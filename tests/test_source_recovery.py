@@ -106,6 +106,34 @@ class SourceRecoveryTests(unittest.TestCase):
                          [(3.5, 1), (5.5, 0.5)])
         self.assertEqual(float(rows[0]["contrast_p50"]), 31)
 
+    def test_commentary_files_are_not_recommended_as_target_evidence(self):
+        xml = """<article article-type="discussion"><front><article-meta>
+          <article-id pub-id-type="doi">10.1234/reply</article-id>
+          <self-uri content-type="pdf" href="https://example.org/reply.pdf"/>
+          </article-meta></front><body><p>The original report is 10.1234/study.</p></body></article>"""
+        evidence = _parse_epmc_xml(xml)
+        self.assertEqual(evidence["source_article_type"], "discussion")
+        state = SourceRecovery(paper_query="https://doi.org/10.1234/STUDY")
+        state.observe("extract_paper_sources", {}, json.dumps(evidence))
+        self.assertFalse(state.hint(self.work, False))
+        state = SourceRecovery(paper_query="10.1234/reply")
+        state.observe("extract_paper_sources", {}, json.dumps(evidence))
+        self.assertIn("reply.pdf", state.hint(self.work, False))
+        state = SourceRecovery(paper_query="10.1234/study")
+        evidence["source_article_type"] = "preprint"
+        state.observe("extract_paper_sources", {}, json.dumps(evidence))
+        self.assertIn("reply.pdf", state.hint(self.work, False))
+
+    def test_recovery_skips_other_articles_thumbnails_but_keeps_related_repositories(self):
+        base = "https://media.springernature.com/img/art%3A10.1234%2F"
+        own = base + "paper/MediaObjects/figure.png"
+        other = base + "other/MediaObjects/thumbnail.png"
+        repo = "https://github.com/group/analysis"
+        state = SourceRecovery(paper_query="10.1234/paper")
+        state.observe("fetch_url", {}, json.dumps({"code_and_data_urls": [other, own, repo]}))
+        links = {item["url"] for item in state.remaining(self.work, True)["untried_links"]}
+        self.assertEqual(links, {own, repo})
+
     def test_only_untried_discovered_urls_survive_and_mismatch_exits(self):
         state = SourceRecovery()
         result = {"article_pdf_links": [{"url": "https://test.org/a.pdf"}],

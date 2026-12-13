@@ -1860,7 +1860,8 @@ def build_default_registry(
         name="measure_published_panel",
         description=("Inspect a downloaded PDF page or PNG/JPEG in this job's _work. Shows a thumbnail on the next "
                      "planner turn and saves PDF label baselines, image placements, drawing bounds and optional colour runs as TSV "
-                     "relative to _work. Inspect the full page first. Use marks to build semantic plotting inputs "
+                     "relative to _work. Inspect the full page first. A PDF subregion also reports path types "
+                     "and clipped straight stroke endpoints. Direction is path order only. Use marks to build semantic plotting inputs "
                      "after checking axis anchors, labels and units. Do not use as raw observations."),
         parameters={
             "type": "object",
@@ -3298,7 +3299,7 @@ class ReActToolAgent:
         self._case = case
         self._source_panel = panel
         self._allow_geometry = allow_published_geometry
-        self._recovery = SourceRecovery()
+        self._recovery = SourceRecovery(paper_query=paper_query)
         self._active_figure = figure_id
         overall_status = "INCOMPLETE"
         prior_handoff = ""

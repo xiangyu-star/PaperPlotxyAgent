@@ -5,8 +5,9 @@ from dataclasses import dataclass, field
 import json
 from pathlib import Path
 import re
-from urllib.parse import urldefrag, urlsplit
+from urllib.parse import unquote, urldefrag, urlsplit
 
+from tools.literature_resolver import _doi_key
 from tools.repo_scanner import figure_key, find_figure
 
 
@@ -54,6 +55,7 @@ class SourceRecovery:
     repo_queries: dict[str, str] = field(default_factory=dict)
     searched: set[str] = field(default_factory=set)
     repo_search_done: bool = False
+    paper_query: str = ""
 
     def _offer(self, url, kind, priority=2, *, name="", size=None, download=False):
         url = _url(url)
@@ -135,6 +137,11 @@ class SourceRecovery:
         for value in _strings(result.get("code_and_data_urls")):
             url = _url(value)
             parts = urlsplit(url)
+            if parts.hostname == "media.springernature.com":
+                asset = re.search(r"/art:(10\.\d{4,9}/.+?)/MediaObjects/", unquote(parts.path), re.I)
+                target_doi = _doi_key(result.get("source_article_doi")) or _doi_key(self.paper_query)
+                if asset and target_doi and _doi_key(asset[1]) != target_doi:
+                    continue
             if parts.hostname in {"github.com", "gitlab.com", "bitbucket.org"}:
                 path = parts.path.strip("/").split("/")
                 if len(path) < 2 or path[0] in {"features", "topics", "orgs", "users", "collections", "search"}:
@@ -187,6 +194,13 @@ class SourceRecovery:
         if requested and resolved and requested != resolved:
             self._visit(requested, {})
         self._visit(resolved or requested, response)
+        # A cited paper in a discussion may identify the target. The discussion's
+        # own artwork, archive and software belong to that other article.
+        if response.get("source_article_type") in {"discussion", "editorial", "article-commentary"}:
+            target_doi = _doi_key(self.paper_query)
+            found_doi = _doi_key(response.get("source_article_doi"))
+            if target_doi and found_doi and target_doi != found_doi:
+                return
         if tool == "download_to_job":
             self._resume_download(requested, args, response)
         if tool == "search_preprint_and_oa":
