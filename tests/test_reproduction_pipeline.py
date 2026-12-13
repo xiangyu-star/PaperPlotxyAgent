@@ -500,6 +500,28 @@ class ReproductionTests(unittest.TestCase):
         registry.execute("write_job_file", dict(args, content="乙", append=True))
         self.assertEqual((self.work / "long.txt").read_text("utf8"), "甲\n乙")
 
+    def test_pdf_layout_mode_reads_one_page_without_indexing_images(self):
+        import pymupdf
+        pdf = self.work / "paper.pdf"
+        with pymupdf.open() as doc:
+            doc.new_page()
+            page = doc.new_page(width=400, height=800)
+            for i in range(76):
+                page.insert_text((20, 20 + i * 10), f"row {i}", fontsize=7, color=(1, 0, 0))
+            page.set_rotation(90)
+            pdf.write_bytes(doc.tobytes())
+        registry = build_default_registry(self.root)
+        args = {"file_path": str(pdf), "layout_page": 2}
+        first = json.loads(registry.execute("read_local_pdf", args))
+        self.assertEqual(first["match_count"], 76)
+        self.assertEqual(first["rotation"], 90)
+        self.assertEqual(first["unrotated_size_pt"], [400, 800])
+        second = json.loads(registry.execute("read_local_pdf", dict(args, layout_offset=first["next_offset"])))
+        self.assertEqual(len(first["labels"]) + len(second["labels"]), 76)
+        filtered = json.loads(registry.execute("read_local_pdf", dict(args, search_query="ROW 75")))
+        self.assertEqual(filtered["labels"][0][6:8], [7, "#ff0000"])
+        self.assertEqual(filtered["match_count"], 1)
+
     def test_pdf_search_cache_invalidates_on_replace(self):
         import pymupdf
         pdf = self.work / "paper.pdf"

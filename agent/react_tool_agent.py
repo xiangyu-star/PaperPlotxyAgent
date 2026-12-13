@@ -635,6 +635,8 @@ def build_default_registry(
         start_page: int = 1,
         end_page: int = 6,
         search_query: str = "",
+        layout_page: int = 0,
+        layout_offset: int = 0,
     ) -> dict:
         p = _resolve_path(file_path)
 
@@ -646,6 +648,34 @@ def build_default_registry(
         if not p.is_file() or p.suffix.lower() != ".pdf":
             return {"error": f"PDF file not found: {p}"}
 
+        if layout_page:
+            import pymupdf
+            with pymupdf.open(p) as doc:
+                if not 1 <= layout_page <= len(doc) or layout_offset < 0:
+                    return {"error": "Invalid PDF page or offset."}
+                page = doc[layout_page - 1]
+                labels = []
+                # Text-only flags keep embedded images out of the model context.
+                blocks = page.get_text("dict", flags=pymupdf.TEXTFLAGS_TEXT)["blocks"]
+                for block in blocks:
+                    for line in block.get("lines", []):
+                        for span in line["spans"]:
+                            text = span["text"]
+                            pos = text.casefold().find(search_query.strip().casefold())
+                            if not text.strip() or pos < 0:
+                                continue
+                            left = max(0, pos - 48)
+                            labels.append([text[left:left + 120], *[round(c, 2) for c in span["bbox"]],
+                                           span["font"], round(span["size"], 2),
+                                           f"#{span['color']:06x}", *[round(c, 4) for c in line["dir"]]])
+                end = layout_offset + 72
+                return {"page": layout_page, "rotation": page.rotation,
+                        "unrotated_size_pt": [page.cropbox.width, page.cropbox.height],
+                        "fields": ["text_excerpt", "left", "top", "right", "bottom", "font",
+                                   "size_pt", "color", "direction_x", "direction_y"],
+                        "match_count": len(labels), "labels": labels[layout_offset:end],
+                        "next_offset": end if end < len(labels) else None,
+                        "note": "Upper-left origin, unrotated points. Text spans only. Raster or outlined labels may be absent."}
         stat = p.stat()
         pages = _index_pdf(p, stat.st_mtime_ns, stat.st_size)
         total_pages = len(pages)
@@ -1348,11 +1378,13 @@ def build_default_registry(
 
     registry.register(
         name="read_local_pdf",
-        description="Read pages or search keywords inside a locally downloaded paper PDF (under jobs/ or 08_papers/) to extract figure captions, STAR Methods, and Key Resources.",
+        description="Read pages or search keywords inside a locally downloaded paper PDF (under jobs/ or 08_papers/) to extract figure captions, STAR Methods, and Key Resources. Use layout_page for exact label bounding boxes and font sizes on one page.",
         parameters={
             "type": "object",
             "properties": {
                 "file_path": {"type": "string", "description": "Path to local PDF file."},
+                "layout_page": {"type": "integer", "minimum": 1, "description": "Optional single 1-based page for label positions. search_query filters spans on this page."},
+                "layout_offset": {"type": "integer", "minimum": 0, "description": "Continue at next_offset in layout mode."},
                 "start_page": {"type": "integer", "description": "1-based start page (ignored when search_query is set)."},
                 "end_page": {"type": "integer", "description": "1-based end page (max 8 pages per read)."},
                 "search_query": {"type": "string", "description": "Optional keyword to search across all pages (e.g., 'Figure 7', 'github', 'GSE', 'STAR Methods')."},
