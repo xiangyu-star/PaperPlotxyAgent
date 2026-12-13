@@ -1522,6 +1522,20 @@ STATUS_PATTERN = re.compile(r"(?im)^[ \t>*#`-]*STATUS[*` \t]*[:：][*` \t]*(?:SO
 BLOCKED_PATTERN = re.compile(r"(?im)^[ \t>*#`-]*(?:(?:STATUS|(?:阶段)?状态)[*` \t]*[:：][*` \t]*)?BLOCKED\b")
 
 
+def same_default(expected, actual) -> bool:
+    """Allow harmless JSON numeric rounding, never coerce strings or booleans."""
+    import math
+    if isinstance(expected, bool) or isinstance(actual, bool):
+        return expected is actual
+    if isinstance(expected, (float, int)) and isinstance(actual, (float, int)):
+        return math.isclose(expected, actual, rel_tol=1e-9, abs_tol=1e-12)
+    if isinstance(expected, list) and isinstance(actual, list):
+        return len(expected) == len(actual) and all(same_default(x, y) for x, y in zip(expected, actual))
+    if isinstance(expected, dict) and isinstance(actual, dict):
+        return expected.keys() == actual.keys() and all(same_default(v, actual[k]) for k, v in expected.items())
+    return expected == actual
+
+
 def parameter_issue(package: Path) -> str:
     """Block stale scaffolds before the manual writer consumes the contract."""
     try:
@@ -1535,6 +1549,11 @@ def parameter_issue(package: Path) -> str:
     groups = {str(p.get("group") or "").strip() for p in params if isinstance(p, dict)} - {""}
     if len(names) != len(params) or "" in names or len(groups) < 5:
         return "Use unique parameter names in at least five meaningful groups."
+    for field in ("group", "type", "default", "meaning", "meaning_cn"):
+        incomplete = [p["name"] for p in params if field not in p or
+                      (field != "default" and not str(p.get(field) or "").strip())]
+        if incomplete:
+            return f"Supply {field} for {len(incomplete)} contract parameters, including " + ", ".join(incomplete[:6])
     snapshot = package / "example_output" / "preview.resolved_parameters.json"
     if snapshot.is_file():
         try:
@@ -1548,6 +1567,10 @@ def parameter_issue(package: Path) -> str:
         missing = sorted(names - values.keys())
         if missing:
             return "Contract parameters absent from the resolved configuration: " + ", ".join(missing)
+        changed = [p["name"] for p in params if not same_default(p["default"], values[p["name"]])]
+        if changed:
+            return ("Default values differ from the last render for " + ", ".join(changed[:10]) +
+                    ". Check the backend and contract, then rerun the default entry after testing overrides.")
     return ""
 
 
@@ -1619,7 +1642,12 @@ def stage_issue(stage: str, case: Path, result: dict) -> str:
     if stage == "stage1_discovery":
         if not STATUS_PATTERN.search(result.get("final_answer") or ""):
             return "Record the verified source status and list inputs or explicit blockers."
-        if not any(p.is_file() and p.name != "stage_handoff.json" for p in (case / "_work").rglob("*")):
+        work = case / "_work"
+        metadata = {"pipeline.lock", "stage_handoff.json", "progress.json"}
+        if not any(p.name not in metadata and p.suffix.lower() not in {".log", ".part", ".tmp", ".pyc"}
+                   and not set(p.relative_to(work).parts).intersection({".git", "visual_audit", "__pycache__"})
+                   and p.is_file() and not p.is_symlink() and p.stat().st_size
+                   for p in work.rglob("*")):
             return "Save the verified source material in _work."
     elif stage == "stage2_reconstruction":
         for name in ("backend_contract.json", "example_output/preview.png", "example_output/preview.pdf"):

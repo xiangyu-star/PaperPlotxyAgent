@@ -507,7 +507,8 @@ class ReproductionTests(unittest.TestCase):
         from agent.react_tool_agent import parameter_issue
         self.package.mkdir()
         path = self.package / "backend_contract.json"
-        params = [{"name": f"key_{n}", "group": f"group_{n % 5}"} for n in range(80)]
+        params = [{"name": f"key_{n}", "group": f"group_{n % 5}", "type": "number",
+                   "default": 0, "meaning": "Size", "meaning_cn": "尺寸"} for n in range(80)]
         for bad in (params[:7], params + params[:1], params + params):
             path.write_text(json.dumps({"parameters": bad}))
             self.assertTrue(parameter_issue(self.package))
@@ -517,6 +518,25 @@ class ReproductionTests(unittest.TestCase):
         snapshot.parent.mkdir()
         snapshot.write_text(json.dumps({p["name"]: 0 for p in params[:-1]}))
         self.assertIn("key_79", parameter_issue(self.package))
+        values = {p["name"]: 0 for p in params}
+        snapshot.write_text(json.dumps(values))
+        self.assertFalse(parameter_issue(self.package))
+        snapshot.write_text(json.dumps(dict(values, key_2=False)))
+        self.assertIn("key_2", parameter_issue(self.package))
+        params[7].pop("meaning_cn")
+        path.write_text(json.dumps({"parameters": params}))
+        self.assertIn("meaning_cn", parameter_issue(self.package))
+
+    def test_session_metadata_and_partials_are_not_source_material(self):
+        from tools.pipeline_status import pipeline_session
+        ready = {"final_answer": "STATUS: SOURCE_READY"}
+        with pipeline_session(self.work):
+            for name in ("stage_handoff.json", "run.log", "archive.part", "progress.json.tmp"):
+                (self.work / name).write_text("metadata")
+            (self.work / "table.csv").touch()
+            self.assertTrue(stage_issue("stage1_discovery", self.case, ready))
+            (self.work / "table.csv").write_text("group,value\\nexample,1")
+            self.assertFalse(stage_issue("stage1_discovery", self.case, ready))
 
     def test_visual_binding(self):
         review = self.work / "visual_audit/round_1/critique_round_1.json"
