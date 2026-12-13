@@ -76,6 +76,7 @@ def resolve_paper_metadata(query: str) -> dict[str, Any]:
     if not cleaned:
         return {"found": False, "error": "Empty query"}
 
+    cleaned = re.sub(r"^(?:https?://(?:dx\.)?doi\.org/|doi:\s*)", "", cleaned, flags=re.I)
     is_doi = bool(re.match(r"^10\.\d{4,9}/\S+$", cleaned))
     epmc_queries = [f'DOI:"{cleaned}"'] if is_doi else [f'TITLE:"{cleaned}"', cleaned]
 
@@ -191,25 +192,45 @@ def _xml_text(elem: ET.Element) -> str:
 
 def _parse_epmc_xml(xml_text: str, figure_id: str = "") -> dict[str, Any]:
     root = ET.fromstring(xml_text)
+    # JATS can use a default namespace. Preserve namespaced xlink attributes.
+    for node in root.iter():
+        node.tag = node.tag.rsplit("}", 1)[-1]
 
     fig_num_match = re.search(r"(\d+)", figure_id or "")
     target_num = fig_num_match.group(1) if fig_num_match else ""
-    is_supp = any(k in (figure_id or "").lower() for k in ("s", "supp", "extended"))
+    def figure_type(label):
+        if re.search(r"extended[ _.-]*data|\bedfig", label, re.I):
+            return "extended"
+        if re.search(r"supp|(?:fig(?:ure)?[ ._-]*|\b)s\d", label, re.I):
+            return "supplementary"
+        return "main"
+
+    target_type = figure_type(figure_id or "")
 
     figures: list[dict[str, str]] = []
     matched_figures: list[dict[str, str]] = []
+    # A separate Extended Data section may restart numbering at Fig. 1.
+    sections = {}
+    for section in root.iter("sec"):
+        title = section.find("title")
+        if title is not None and re.match(r"(?i)^(extended data|supplementary|supplemental)\b", _xml_text(title)):
+            sections.update((item, figure_type(_xml_text(title))) for item in section.iter("fig"))
     for fig in root.iter("fig"):
         label_el = fig.find("label")
         label = _xml_text(label_el) if label_el is not None else fig.attrib.get("id", "")
         cap_el = fig.find("caption")
         caption = _xml_text(cap_el) if cap_el is not None else _xml_text(fig)
-        entry = {"id": fig.attrib.get("id", ""), "label": label, "caption": caption[:2500]}
+        family = figure_type(label)
+        if family == "main":
+            family = sections.get(fig, family)
+        entry = {"id": fig.attrib.get("id", ""), "label": label, "family": family, "caption": caption}
+        graphic = fig.find(".//graphic")
+        if graphic is not None:
+            entry["graphic"] = graphic.get("{http://www.w3.org/1999/xlink}href") or graphic.get("href", "")
         figures.append(entry)
         if target_num:
-            lbl_low = f"{label} {entry['id']}".lower()
-            has_num = bool(re.search(rf"\b(?:fig(?:ure)?\.?\s*|s)?{target_num}\b", lbl_low))
-            looks_supp = any(k in lbl_low for k in ("s" + target_num, "supp", "extended"))
-            if has_num and (looks_supp == is_supp):
+            number = re.search(r"\d+", label)
+            if number and int(number.group()) == int(target_num) and family == target_type:
                 matched_figures.append(entry)
 
     availability_sections: list[dict[str, str]] = []

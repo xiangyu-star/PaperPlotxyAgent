@@ -1,33 +1,56 @@
 import json
-import os
+import re
 from pathlib import Path
 
 
-# Figure ID variants
 def generate_figure_variants(figure_id: str) -> list[str]:
+    """Keep panel case in labels while matching common figure and filename forms."""
     variants = [figure_id, figure_id.replace(" ", ""), figure_id.replace(" ", "_")]
-    fig_lower = figure_id.lower()
-    variants.append(fig_lower)
-    variants.append(fig_lower.replace(" ", ""))
-    variants.append(fig_lower.replace(" ", "_"))
+    match = re.search(r"(?i)(s?[0-9]+[a-z]?)$", figure_id.strip())
+    if match:
+        panel = match.group(1)
+        prefix = figure_id[:match.start()].lower()
+        if "extended" in prefix or "edfig" in prefix:
+            variants.extend([f"Extended Data Fig. {panel}", f"EDFig{panel}", f"Fig.s{panel}", f"Extended Data Figure {panel}"])
+        elif "supp" in prefix or panel.lower().startswith("s"):
+            panel = panel.lstrip("Ss")
+            variants.extend([f"Supplementary Figure {panel}", f"Fig. S{panel}", f"FigS{panel}"])
+        else:
+            variants.extend([f"Fig. {panel}", f"Fig{panel}", f"Figure {panel}", f"panel_{panel}"])
+    return list(dict.fromkeys(v for item in variants for v in (item, item.lower(), item.upper()) if v))
 
-    fig_upper = figure_id.upper()
-    variants.append(fig_upper)
-    variants.append(fig_upper.replace(" ", ""))
 
-    compact = figure_id.replace("Figure ", "Fig").replace("figure ", "fig")
-    variants.append(compact)
-    variants.append(compact.replace(" ", ""))
-    variants.append(compact.lower())
+_FIGURE = re.compile(
+    r"(?<![a-z0-9])(?:(?P<kind>extended[ ._-]*data|ed|supp(?:lementary|lemental)?)[ ._-]*)?"
+    r"(?:fig(?:ure)?|panel)[ ._-]*(?P<s>s[ ._-]*)?(?P<number>\d+)(?P<panel>[a-z]?)(?![a-z0-9])",
+    re.I,
+)
 
-    if " " in figure_id:
-        parts = figure_id.split()
-        if len(parts) >= 2:
-            panel = parts[-1]
-            variants.append(f"panel_{panel.lower()}")
-            variants.append(f"panel_{panel.upper()}")
 
-    return list(set(v for v in variants if v))
+def figure_key(figure_id: str) -> tuple[str, int, str] | None:
+    match = _FIGURE.search(figure_id) or _FIGURE.fullmatch("Fig " + figure_id.strip())
+    if not match:
+        return None
+    return _figure_match_key(match)
+
+
+def _figure_match_key(match: re.Match) -> tuple[str, int, str]:
+    kind = (match["kind"] or "").lower()
+    if kind.startswith("e"):
+        family = "extended"
+    elif kind or match["s"]:
+        family = "supplement"
+    else:
+        family = "main"
+    return family, int(match["number"]), match["panel"].lower()
+
+
+def find_figure(text: str, target: tuple[str, int, str] | None) -> re.Match | None:
+    for match in _FIGURE.finditer(text):
+        key = _figure_match_key(match)
+        if target is None or (target[:2] == key[:2] and (not target[2] or target[2] == key[2])):
+            return match
+    return None
 
 
 PLOT_EXPORT_FUNCTIONS = [
@@ -42,7 +65,7 @@ PLOT_EXPORT_FUNCTIONS = [
 ]
 
 
-def scan_repository(repo_path: str | Path) -> dict:
+def scan_repository(repo_path: str | Path, figure_id: str = "") -> dict:
     repo_path = Path(repo_path).resolve()
     if not repo_path.exists():
         raise FileNotFoundError(f"Repository path does not exist: {repo_path}")
@@ -59,6 +82,7 @@ def scan_repository(repo_path: str | Path) -> dict:
         "output_files": [],
     }
 
+    target = figure_key(figure_id)
     for file_path in repo_path.rglob("*"):
         if not file_path.is_file():
             continue
@@ -72,7 +96,7 @@ def scan_repository(repo_path: str | Path) -> dict:
                 "size_bytes": file_path.stat().st_size,
             })
 
-        if _is_data_file(ext):
+        if _is_data_file(Path(file_path.stem).suffix.lower() if ext == ".gz" else ext):
             result["data_files"].append({
                 "path": str(rel),
                 "extension": ext,
@@ -86,7 +110,7 @@ def scan_repository(repo_path: str | Path) -> dict:
             })
 
         if _is_code_file(ext):
-            _scan_code_file(file_path, rel, result)
+            _scan_code_file(file_path, rel, result, target)
 
     result["candidate_entry_scripts"] = _find_entry_scripts(result["code_files"])
     return result
@@ -103,14 +127,14 @@ def _is_code_file(ext: str) -> bool:
 
 
 def _is_data_file(ext: str) -> bool:
-    return ext in {".tsv", ".csv", ".txt", ".rds", ".rda", ".gmt", ".json", ".yaml", ".yml", ".xml"}
+    return ext in {".tsv", ".csv", ".txt", ".rds", ".rda", ".rdata", ".xlsx", ".h5ad", ".mtx", ".gmt", ".json", ".yaml", ".yml", ".xml"}
 
 
 def _is_image_file(ext: str) -> bool:
     return ext in {".png", ".pdf", ".svg", ".tiff", ".tif", ".jpg", ".jpeg", ".webp"}
 
 
-def _scan_code_file(file_path: Path, rel: Path, result: dict) -> None:
+def _scan_code_file(file_path: Path, rel: Path, result: dict, target: tuple[str, int, str] | None) -> None:
     try:
         with open(file_path, "r", encoding="utf-8", errors="replace") as f:
             lines = f.readlines()
@@ -119,10 +143,12 @@ def _scan_code_file(file_path: Path, rel: Path, result: dict) -> None:
 
     for i, line in enumerate(lines, 1):
         stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
+        if not stripped:
             continue
 
-        _check_figure_terms(stripped, rel, i, line, result)
+        _check_figure_terms(stripped, rel, i, line, result, target)
+        if stripped.startswith("#"):
+            continue
         _check_plot_exports(stripped, rel, i, line, result)
         _check_function_definition(stripped, rel, i, line, result)
         _check_function_calls(stripped, rel, i, line, result)
@@ -130,21 +156,15 @@ def _scan_code_file(file_path: Path, rel: Path, result: dict) -> None:
 
 
 def _check_figure_terms(
-    text: str, rel: Path, lineno: int, raw_line: str, result: dict
+    text: str, rel: Path, lineno: int, raw_line: str, result: dict, target: tuple[str, int, str] | None
 ) -> None:
-    text_lower = text.lower()
-    for variant in generate_figure_variants("Figure 2A"):
-        v_lower = variant.lower()
-        if v_lower in text_lower:
-            result["figure_term_matches"].append({
-                "file_path": str(rel),
-                "line_number": lineno,
-                "matched_text": text[:120],
-                "context": raw_line.strip()[:200],
-                "match_type": "figure_reference",
-                "variant": variant,
-            })
-            break
+    match = find_figure(text, target)
+    if match:
+        result["figure_term_matches"].append({
+            "file_path": str(rel), "line_number": lineno,
+            "matched_text": text[:120], "context": raw_line.strip()[:200],
+            "match_type": "figure_reference", "variant": match.group(),
+        })
 
 
 def _check_plot_exports(

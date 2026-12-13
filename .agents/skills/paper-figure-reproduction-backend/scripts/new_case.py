@@ -6,6 +6,8 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import tempfile
+import zipfile
 from pathlib import Path
 
 
@@ -304,6 +306,43 @@ def main() -> int:
     parser.add_argument("--reference-package", type=Path)
     args = parser.parse_args()
 
+    if args.reference_package and args.reference_package.is_file():
+        # Only the presentation inputs belong in the scaffold. Never unpack code
+        # or data from the reference alongside the new case.
+        with tempfile.TemporaryDirectory() as directory, zipfile.ZipFile(args.reference_package) as archive:
+            candidates = [n for n in archive.namelist() if Path(n).name == "report_style.css" and "__MACOSX" not in n]
+            if len(candidates) != 1:
+                raise SystemExit("Expected a single reference report_style.css")
+            parent = Path(candidates[0]).parent
+            for item in archive.infolist():
+                name = Path(item.filename)
+                if name.parent == parent and (name.name == "report_style.css" or name.name.endswith(("_cn.Rmd", "_en.Rmd", "_cn.ipynb", "_en.ipynb"))):
+                    (Path(directory) / name.name).write_bytes(archive.read(item))
+            args.reference_package = Path(directory)
+            return create_case(args)
+    return create_case(args)
+
+
+def reference_headings(text: str, python: bool = False) -> list[str]:
+    # Do not transfer code comments or reference-specific inputs and analyses.
+    prose = re.sub(r"(?ms)^(`{3,}|~{3,})[^\n]*\n.*?^\1[ \t]*$", "", text)
+    headings = re.findall(r"^#{1,2} .+$", prose, re.M)
+    if python:
+        headings = [h.replace("main.R", "main.py").replace("plot.R", "plot.py")
+                    .replace("Rmd", "Notebook") for h in headings]
+    return headings
+
+
+def create_case(args: argparse.Namespace) -> int:
+    if args.reference_package:
+        ref = args.reference_package
+        if not (ref / "report_style.css").is_file():
+            raise SystemExit("Reference CSS missing")
+        for locale in ("cn", "en"):
+            rmd = list(ref.glob(f"*_{locale}.Rmd"))
+            notebook = list(ref.glob(f"*_{locale}.ipynb"))
+            if len(rmd) != 1 and not (args.language == "Python" and len(notebook) == 1):
+                raise SystemExit(f"Missing or ambiguous reference for {locale}")
     source = Path(__file__).resolve().parents[1] / "assets" / "protected-template"
     destination = args.destination.resolve()
     if destination.exists():
@@ -414,10 +453,10 @@ def main() -> int:
                     for cell in ref_nb.get("cells", []):
                         if cell.get("cell_type") == "markdown":
                             src = "".join(cell.get("source", []))
-                            headings.extend(re.findall(r"^#{1,2} .+$", src, re.M))
+                            headings.extend(reference_headings(src, python=True))
                 elif len(rmd_candidates) == 1:
                     content = rmd_candidates[0].read_text(encoding="utf-8")
-                    headings = re.findall(r"^#{1,2} .+$", content, re.M)
+                    headings = reference_headings(content, python=args.language == "Python")
                 else:
                     raise SystemExit(f"Expected one reference {language} .ipynb or .Rmd")
                 nb = _build_python_notebook(locale=language, replacements=replacements, custom_headings=headings or None)
@@ -429,11 +468,12 @@ def main() -> int:
                 if len(rmd_candidates) != 1:
                     raise SystemExit(f"Expected one reference {language} Rmd")
                 content = rmd_candidates[0].read_text(encoding="utf-8")
-                headings = re.findall(r"^#{1,2} .+$", content, re.M)
+                headings = reference_headings(content, python=args.language == "Python")
                 # Preserve section hierarchy, not another case's scientific text/code.
                 outline = "\n\n".join(h + "\n\n__CASE_CONTENT__" for h in headings)
                 report = destination / f"{args.plot_family}_{language}.Rmd"
                 header = content.split("---", 2)[1]
+                header = re.sub(r"(?m)^title:.*$", "title: " + json.dumps(args.plot_family), header)
                 baseline = (source / f"Report_{language}.Rmd.template").read_text(encoding="utf-8")
                 theme = baseline[baseline.index('<style id="omicsforge-report-reading-theme">'):]
                 report.write_text("---\n" + header + "---\n\n" + outline + "\n\n" + theme, encoding="utf-8")

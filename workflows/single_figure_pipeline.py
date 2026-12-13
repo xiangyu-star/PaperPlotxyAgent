@@ -373,7 +373,9 @@ class SingleFigurePipeline:
             self.job_manager.update_state(job_dir, {"status": "scan_failed"})
             return
 
-        scan_result = scan_repository(local_path)
+        config_path = job_dir / "input" / "job_config.json"
+        config = json.loads(config_path.read_text(encoding="utf-8")) if config_path.exists() else {}
+        scan_result = scan_repository(local_path, config.get("figure_id", ""))
         save_scan_result(scan_result, job_dir / "discovery" / "repository_scan.json")
         self.job_manager.update_state(job_dir, {"status": "scan_done"})
 

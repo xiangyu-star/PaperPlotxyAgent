@@ -467,8 +467,8 @@ def main() -> int:
             summary_cards = html_text.count('class="summary-card"') + html_text.count("class='summary-card'")
             if 'class="summary-grid"' not in html_text or summary_cards < 4:
                 add(findings, "ERROR", "missing_summary_grid", html_file.name, f"Rendered HTML must include a 4-card .summary-grid inside Section 1 (found {summary_cards} cards)")
-            if not re.search(r'class=["\'][^"\']*\bfigure-preview-panel\b', html_text):
-                add(findings, "ERROR", "missing_figure_preview_panel", html_file.name, "Figure previews must be wrapped in .figure-preview-panel cards matching the GSEA reference style")
+            if not re.search(r'class=["\'][^"\']*\bfigure-preview-(?:inline|panel)\b', html_text):
+                add(findings, "ERROR", "missing_figure_preview_panel", html_file.name, "Missing inline preview container in the output chapter")
             toc_items = len(re.findall(r'class="[^"]*\btocify-item\b', html_text))
             toc_subs = len(re.findall(r'class="[^"]*\btocify-subheader\b', html_text))
             # R Markdown toc_float populates .tocify-item dynamically via JS from .section.level1 / .section.level2
@@ -485,6 +485,13 @@ def main() -> int:
             if "|-- " in html_text or "`-- " in html_text:
                 add(findings, "ERROR", "ascii_directory_tree", html_file.name, "Use Unicode box-drawing characters (├──, └──, │) in directory trees matching GSEA_cn.html, not |-- / `--")
             h1_texts = [re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", m)).strip() for m in re.findall(r"<h1\b(?![^>]*\btitle\b)[^>]*>(.*?)</h1>", html_text, re.S | re.I)]
+            if len(h1_texts) != 14:
+                add(findings, "ERROR", "chapter_count", html_file.name, f"Expected 14 GSEA chapters, found {len(h1_texts)}")
+            chapters = re.split(r"<h1\b(?![^>]*\btitle\b)[^>]*>", html_text, flags=re.I)[1:]
+            if len(chapters) >= 8:
+                chapter = chapters[7]
+                if not re.search(r"""class=["'][^"']*\bfigure-preview-(?:panel|inline)\b""", chapter):
+                    add(findings, "ERROR", "preview_location", html_file.name, "Place the figure preview inside chapter 8")
             joined_h1 = " | ".join(h1_texts)
             if html_file.name.endswith("_cn.html"):
                 required_cn_h1 = [
@@ -497,6 +504,14 @@ def main() -> int:
                     add(findings, "ERROR", "nonstandard_cn_section_titles", html_file.name, f"CN H1 titles must align with PlotXY GSEA 14-chapter blueprint; missing: {missing_h1}")
             elif html_file.name.endswith("_en.html"):
                 joined_low = joined_h1.lower()
+                for source, canonical in (
+                    ("directory layout", "directory structure"),
+                    ("command-line contract", "cli contract"),
+                    ("output artifacts", "output file"),
+                    ("intermediate tables", "intermediate result"),
+                    ("plotting task overview", "task overview"),
+                ):
+                    joined_low = joined_low.replace(source, canonical)
                 required_en_h1 = [
                     "purpose", "task overview", "directory structure", "core input", "parameter",
                     "cli contract", "output file", "intermediate result",
@@ -525,8 +540,14 @@ def main() -> int:
 
         # Rich PlotXY parameter contract check (target 80-100 meaningful parameters)
         params_list = contract.get("parameters")
-        if isinstance(params_list, list):
-            if len(params_list) < 80:
+        if not isinstance(params_list, list):
+            add(findings, "ERROR", "invalid_parameters", "backend_contract.json", "Expected a list of parameter definitions")
+        else:
+            names = [item.get("name", "").strip() for item in params_list
+                     if isinstance(item, dict) and isinstance(item.get("name"), str)]
+            if len(names) != len(params_list) or "" in names or len(names) != len(set(names)):
+                add(findings, "ERROR", "invalid_parameter_names", "backend_contract.json", "Each parameter must have a unique, non-empty name")
+            if not 80 <= len(params_list) <= 100:
                 add(findings, "ERROR", "insufficient_parameter_coverage", "backend_contract.json", f"PlotXY backend must expose 80-100 meaningful user-configurable parameters across path/data/stats/layers/labels/tracks/layout/export (found {len(params_list)})")
             groups = {str(p.get("group") or "").strip() for p in params_list if isinstance(p, dict) and p.get("group")}
             if len(groups) < 5:

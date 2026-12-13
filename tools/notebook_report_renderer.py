@@ -214,7 +214,23 @@ def extract_omicsforge_theme_block(skill_dir: Path, locale: str) -> str:
     idx = text.find(OMICSFORGE_THEME_MARKER)
     if idx < 0:
         raise ValueError(f"OmicsForge theme marker not found in {tpl_path}")
-    return text[idx:].strip()
+    return text[idx:].strip() + """
+<style id="plotxy-preview-layout">
+.figure-preview-panel, .figure-preview-inline,
+:is(.figure-preview-panel,.figure-preview-inline) :is(figure,img,.figure-preview-image) {
+  display: block !important;
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  padding: 0 !important;
+  max-width: 100%;
+}
+:is(.figure-preview-panel,.figure-preview-inline) img {
+  height: auto;
+  margin: 1em auto;
+}
+.figure-preview-header { margin-bottom: 1em; }
+</style>"""
 
 
 def sync_package_report_style_css(package_dir: Path, skill_dir: Path) -> bool:
@@ -288,9 +304,15 @@ def ensure_rmd_has_omicsforge_theme(rmd_path: Path, skill_dir: Path, locale: str
     return True
 
 
+def analysis_environment() -> dict[str, str]:
+    """Avoid passing model and source-control credentials to analysis subprocesses."""
+    return {k: v for k, v in os.environ.items()
+            if not re.search(r"(?i)(?:API_?KEY|TOKEN|PASSWORD|SECRET|GIT_ASKPASS)$", k)}
+
+
 def execute_notebook_inplace(ipynb_path: Path, timeout_seconds: int = 120) -> dict[str, Any]:
     """Execute all code cells of `ipynb_path` in `ipynb_path.parent` using `python -B`."""
-    env = os.environ.copy()
+    env = analysis_environment()
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["MPLBACKEND"] = "Agg"
     env["PYTHONIOENCODING"] = "utf-8"
@@ -713,56 +735,6 @@ html {{ -webkit-text-size-adjust: 100%; }}
 {base_css}
 </style>
 <style id="plotxy-gsea-preview-compat">
-.figure-preview-panel {{
-  margin: 24px 0 28px;
-  padding: 22px 24px 24px;
-  background: linear-gradient(180deg, #fbfefd 0%, #f6fbfa 100%);
-  border: 1px solid #d6e9e7;
-  border-radius: 12px;
-  box-shadow: 0 16px 36px rgba(21, 94, 99, 0.10);
-}}
-.figure-preview-header {{
-  max-width: 760px;
-  margin-bottom: 14px;
-}}
-.figure-preview-eyebrow {{
-  display: inline-flex;
-  align-items: center;
-  margin-bottom: 6px;
-  color: #155e63;
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}}
-.figure-preview-header h2,
-.figure-preview-header h3 {{
-  margin: 0 0 6px !important;
-  padding: 0 !important;
-  border: 0 !important;
-  color: #12383b;
-  font-size: 20px;
-  line-height: 1.3;
-  font-weight: 700;
-}}
-.figure-preview-header p {{
-  margin: 0;
-  color: #52616f;
-  font-size: 14px;
-}}
-.figure-preview-panel img,
-.figure-preview-image {{
-  display: block;
-  width: min(100%, 520px);
-  max-width: 100%;
-  height: auto;
-  margin: 16px auto 4px;
-  padding: 12px;
-  background: #ffffff;
-  border: 1px solid rgba(21, 94, 99, 0.12);
-  border-radius: 10px;
-  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.07);
-}}
 .nb-html-output .dataframe {{ width: 100%; border-collapse: collapse; }}
 .nb-html-output .dataframe th, .nb-html-output .dataframe td {{ text-align: left; }}
 </style>

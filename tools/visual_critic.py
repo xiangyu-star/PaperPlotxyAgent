@@ -17,6 +17,7 @@ Two-stage visual verification architecture:
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -468,21 +469,17 @@ def critique_figure_pair(
 
     # 2. Never PASS if blocking_defects is non-empty or score < 85
     score = critique.get("overall_score")
-    if blocking or (isinstance(score, (int, float)) and score < 85):
+    if blocking or not isinstance(score, (int, float)) or not 85 <= score <= 100:
         critique["verdict"] = "NEEDS_REFINEMENT"
 
     # Anti-oscillation convergence signal for multi-round refinement:
     # NEVER converge if deterministic PDF text collisions, clipping, or high-priority layout/typography defects remain!
-    has_high_blocking = any(
-        isinstance(d, dict) and str(d.get("priority", "")).lower() == "high"
-        for d in blocking
-    )
     dims = critique.get("dimension_scores") or {}
     structural_ok = (
         not has_text_fail
-        and not has_high_blocking
+        and not blocking
         and isinstance(score, (int, float))
-        and score >= 82
+        and 82 <= score <= 100
         and float(dims.get("global_orientation_and_geometry", 0) or 0) >= 88
         and float(dims.get("tracks_and_layers_hierarchy", 0) or 0) >= 88
         and float(dims.get("labels_and_typography", 0) or 0) >= 86
@@ -505,6 +502,14 @@ def critique_figure_pair(
 
     result = {
         "ok": not critique.get("parse_error", False),
+        "reviewed_files": {
+            f"{folder}/{path.name}": hashlib.sha256(path.read_bytes()).hexdigest()
+            for folder, path in [
+                ("example_output", Path(generated_image)),
+                ("example_output", Path(generated_image).with_suffix(".pdf")),
+                ("figure_ref", Path(reference_image)),
+            ] if path.is_file()
+        },
         "round_index": int(round_index),
         "verdict": critique.get("verdict", "NEEDS_REFINEMENT"),
         "convergence_status": convergence_status,

@@ -1,0 +1,186 @@
+"""Offline regression cases for evidence routing, stage gates and release replay."""
+import hashlib
+import io
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock
+import zipfile
+
+from PIL import Image
+from agent.react_tool_agent import (
+    ReActToolAgent, build_default_registry, replay_archive, stage_issue, visual_issue,
+)
+from tools.literature_resolver import _parse_epmc_xml
+from tools.repo_scanner import scan_repository
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = ROOT / ".agents/skills/paper-figure-reproduction-backend/scripts"
+
+
+class ReproductionTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.case = self.root / "jobs/test"
+        self.work = self.case / "_work"
+        self.work.mkdir(parents=True)
+        self.package = self.case / "package"
+
+    def test_same_number_different_families(self):
+        (self.work / "analysis.R").write_text(
+            "# Figure 8B\n# Fig. S8B\n# Extended Data Fig. 8b\n# Fig 8c\n# Fig 18b\n"
+        )
+        (self.work / "matrix.csv.gz").touch()
+        for query, expected in [("Fig8b", [1]), ("Supplementary Figure 8b", [2]),
+                                ("EDFig8b", [3]), ("Figure 8", [1, 4]), ("Figure 2A", [])]:
+            with self.subTest(query):
+                scan = scan_repository(self.work, query)
+                self.assertEqual([x["line_number"] for x in scan["figure_term_matches"]], expected)
+                self.assertEqual(len(scan["data_files"]), 1)
+
+    def test_tool_inherits_figure_and_separates_possible_alias(self):
+        for name in ("Fig8b.R", "Fig.s8b.R", "EDFig8b.R"):
+            (self.work / name).touch()
+        provider = Mock()
+        provider.chat_with_tools.side_effect = [
+            {"role": "assistant", "tool_calls": [{"id": "1", "function": {
+                "name": "scan_local_repo", "arguments": json.dumps({"repo_path": str(self.work)})}}]},
+            {"role": "assistant", "content": "STATUS: BLOCKED"},
+        ]
+        agent = ReActToolAgent(project_root=self.root, provider=provider)
+        result = agent.run_staged_reproduction("paper", "Extended Data Figure 8b", "test", verbose=False)
+        self.assertEqual(result["overall_status"], "BLOCKED")
+        obs = json.loads(next(m["content"] for m in agent.messages if m["role"] == "tool"))
+        self.assertEqual(obs["figure_hint_file_matches"], ["EDFig8b.R"])
+        self.assertEqual(obs["possible_supplement_aliases"], ["Fig.s8b.R"])
+        self.assertEqual(agent._active_figure, "")
+
+    def test_long_namespaced_caption(self):
+        xml = ('<article xmlns="urn:jats"><fig><label>Fig. 8</label><caption>' + "a" * 3600
+               + ' (O) final</caption></fig><fig><label>Fig. S8</label><caption>other</caption></fig>'
+               + '<sec><title>Extended Data</title><fig><label>Fig. 8</label>'
+               + '<caption>extra</caption></fig></sec></article>')
+        for target, ending in [("Figure 8O", "(O) final"), ("Fig S8a", "other"),
+                               ("Extended Data Fig. 8b", "extra")]:
+            hits = _parse_epmc_xml(xml, target)["matched_figures"]
+            self.assertEqual(len(hits), 1)
+            self.assertTrue(hits[0]["caption"].endswith(ending))
+
+    def test_scaffold_from_zip(self):
+        reference = self.root / "reference.zip"
+        def scaffold(lang):
+            return subprocess.run([sys.executable, "-X", "utf8", str(SCRIPTS / "new_case.py"),
+                                   str(self.root / lang), "--paper", "demo", "--doi", "id",
+                                   "--plot-family", "sample", "--panel", "8b", "--language", lang,
+                                   "--delivery-profile", "compact", "--reference-package", str(reference)],
+                                  capture_output=True, text=True, encoding="utf8")
+        with zipfile.ZipFile(reference, "w") as z:
+            z.writestr("ref/main.R", "stop('do not transfer')")
+        self.assertNotEqual(scaffold("R").returncode, 0)
+        self.assertFalse((self.root / "R").exists())
+        with zipfile.ZipFile(reference, "a") as z:
+            z.writestr("ref/report_style.css", "/* css */")
+            for locale in ("en", "cn"):
+                z.writestr(f"ref/demo_{locale}.Rmd", '---\ntitle: old-title\n---\n# main.R\n~~~r\n# comment\n~~~\n')
+        for lang, ext in (("R", "Rmd"), ("Python", "ipynb")):
+            result = scaffold(lang)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            folder = self.root / lang
+            self.assertEqual((folder / "report_style.css").read_text(), "/* css */")
+            doc = (folder / f"sample_cn.{ext}").read_text("utf8")
+            self.assertIn("# main.R" if lang == "R" else "# main.py", doc)
+            self.assertNotIn("old-title", doc)
+            self.assertNotIn("# comment", doc)
+
+    def test_stage_gates_and_restore(self):
+        for status, answer, expected, count in [
+            ("completed", "**STATUS: BLOCKED**", "BLOCKED", 1),
+            ("completed", "done", "INCOMPLETE", 2),
+            ("max_steps_reached", "done", "MAX_STEPS_REACHED", 2),
+        ]:
+            agent = ReActToolAgent(project_root=self.root, provider=Mock(), max_steps=73)
+            agent.chat_turn = Mock(return_value={"status": status, "final_answer": answer, "steps_used": 1})
+            report = agent.run_staged_reproduction("paper", "Fig5", "test", verbose=False)
+            self.assertEqual(agent.chat_turn.call_count, count)
+            self.assertEqual(report["overall_status"], expected)
+            self.assertEqual(agent.max_steps, 73)
+            self.assertTrue(Path(report["handoff_file"]).is_file())
+        result = {"final_answer": "**STATUS: SOURCE_READY**"}
+        self.assertTrue(stage_issue("stage1_discovery", self.case, result))
+        (self.work / "data.tsv").write_text("x\n1")
+        self.assertFalse(stage_issue("stage1_discovery", self.case, result))
+
+    def test_resume_revalidates_scope(self):
+        agent = ReActToolAgent(project_root=self.root, provider=Mock())
+        (self.work / "inputs.tsv").write_text("x")
+        checkpoint = self.work / "stage_handoff.json"
+        checkpoint.write_text(json.dumps({
+            "paper_query": "paper", "figure_id": "Fig 5", "delivery_profile": "compact",
+            "stages": {"stage1_discovery": {"status": "INCOMPLETE", "answer_excerpt": "STATUS: SOURCE_READY"}}
+        }))
+        with self.assertRaises(ValueError):
+            agent.run_staged_reproduction("paper", "Fig 6", "test", verbose=False, resume=True)
+        agent.chat_turn = Mock(return_value={"status": "completed", "steps_used": 2, "final_answer": "STATUS: BLOCKED"})
+        result = agent.run_staged_reproduction("paper", "Fig 5", "test", verbose=False, resume=True)
+        self.assertTrue(result["stages"]["stage1_discovery"]["revalidated"])
+        self.assertIn("stage2_reconstruction", result["stages"])
+        self.assertNotIn("stage3_manuals", result["stages"])
+
+    def test_visual_binding(self):
+        review = self.work / "visual_audit/round_1/critique_round_1.json"
+        review.parent.mkdir(parents=True)
+        self.assertTrue(visual_issue(self.package))
+        files = {}
+        for rel in ["example_output/preview.png", "example_output/preview.pdf", "figure_ref/original_figure.png"]:
+            path = self.package / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"one")
+            files[rel] = hashlib.sha256(path.read_bytes()).hexdigest()
+        review.write_text(json.dumps({"ok": True, "convergence_status": "PASSED", "reviewed_files": files}))
+        self.assertFalse(visual_issue(self.package))
+        path.write_bytes(b"changed")
+        self.assertTrue(visual_issue(self.package))
+
+    def test_release_requires_current_receipt(self):
+        stage = "stage4_audit_release"
+        self.assertTrue(stage_issue(stage, self.case, {}))
+        path = self.case / "release/test.zip"
+        path.parent.mkdir()
+        self.package.mkdir()
+        source = self.package / "main.py"
+        source.write_text("print(1)")
+        with zipfile.ZipFile(path, "w") as z:
+            z.write(source, "test/main.py")
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        path.with_suffix(".zip.sha256").write_text(f"{digest}  test.zip\n")
+        receipt = dict(ok=True, audit_passed=True, replay_passed=True, zip_path=str(path), sha256=digest)
+        result = {"trace": [{"calls": [{"tool": "build_release_zip", "receipt": receipt}]}]}
+        self.assertFalse(stage_issue(stage, self.case, result))
+        source.write_text("print(2)")
+        self.assertTrue(stage_issue(stage, self.case, result))
+        path.write_bytes(b"changed")
+        self.assertTrue(stage_issue(stage, self.case, result))
+
+    def test_clean_zip_replay(self):
+        buf = io.BytesIO()
+        Image.new("RGB", (5, 5), "red").save(buf, format="PNG")
+        path = self.work / "example.zip"
+        registry = build_default_registry(self.root)
+        def execute(script, **kwargs):
+            return json.loads(registry.execute("run_job_script", {"script_path": script, **kwargs}))
+        for bad in (False, True):
+            with zipfile.ZipFile(path, "w") as z:
+                for entry in ["main", "plot"]:
+                    code = ("from pathlib import Path\np=Path('example_output')\nassert not list(p.iterdir())\n"
+                            f"(p/'preview.png').write_bytes({buf.getvalue()!r})\n"
+                            "(p/'preview.pdf').write_bytes(b'%PDF-1.4')\n")
+                    z.writestr(f"demo/{entry}.py", "" if bad and entry == "plot" else code)
+                z.writestr("demo/example_output/preview.png", buf.getvalue())
+                z.writestr("demo/example_output/preview.pdf", b"%PDF-1.4")
+            self.assertEqual(bool(replay_archive(path, execute)), bad)

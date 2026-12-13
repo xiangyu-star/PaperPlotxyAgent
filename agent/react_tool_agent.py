@@ -12,11 +12,14 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import zipfile
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any, Callable
 
@@ -31,13 +34,14 @@ from tools.literature_resolver import (
     search_preprint_and_oa,
 )
 from tools.notebook_report_renderer import (
+    analysis_environment,
     detect_locale,
     ensure_rmd_has_omicsforge_theme,
     inspect_rendered_html_health,
     render_ipynb_to_omicsforge_html,
     sync_package_report_style_css,
 )
-from tools.repo_scanner import scan_repository
+from tools.repo_scanner import figure_key, find_figure, scan_repository
 from tools.visual_critic import critique_figure_pair
 
 
@@ -56,7 +60,7 @@ DEFAULT_SYSTEM_PROMPT = (
     "were NOT published, AUTOMATICALLY explore public upstream GEO/Zenodo/supplementary tables, independently reconstruct the "
     "missing contrasts transparently, proceed end-to-end without pausing for human approval, declare `status='APPROXIMATE_PUBLIC_RECONSTRUCTION'`, "
     "and label EVERY input's exact provenance class (`AUTHOR_DERIVED` vs `PUBLIC_RECONSTRUCTION`). Never claim `COMPLETE` or `AUTHOR_EXACT`.\n"
-    "     (c) Priority 3: Stop early as `BLOCKED` ONLY if the paper is paywalled/unreadable AND zero usable public data exists.\n"
+    "     (c) Priority 3: Report `BLOCKED` when required data cannot be recovered after checking available public sources. Distinguish network/access failures from missing evidence.\n"
     "4. Faithful Author Plotting Primitives (STRICT):\n"
     "   - Whenever an official author plotting script exists, read the ENTIRE script first (`read_local_file` supports up to 500 lines per call).\n"
     "   - Faithfully preserve the author's core plotting engine, primitives, coordinate geometry, track/layer stack, sector ordering, "
@@ -90,7 +94,7 @@ DEFAULT_SYSTEM_PROMPT = (
     "NO loose tables above Section 1; Section 1 contains `<div class=\"hero-note\">` and a 4-card `<div class=\"summary-grid\">`; "
     "Section 3 directory tree uses Unicode box-drawing (`├──`, `└──`, `│   `) inside ```` ```text ````; "
     "Section 6 (`main.R 参数区`) uses `df_print: default` with clean `data.frame(parameter=..., default=..., meaning=...)` (matching `GSEA_cn.Rmd` / OmicsForge `>_ 输出` & interactive parameter styling — NEVER `htmltools::tags` inside `results='asis'`!); "
-    "Section 8 (`输出文件解释`) embeds the `.figure-preview-panel` cards (0-space HTML indentation so Pandoc never escapes them!) showing reproduced preview + reference crop; "
+    "Section 8 (`输出文件解释`) embeds one frameless `.figure-preview-inline` block with two stacked figures (0-space HTML indentation so Pandoc never escapes them!) showing reproduced preview + reference crop; "
     "Section 14 (`最小自查清单`) is a single clean executable `data.frame(check=..., passed=...)` table.\n"
     "   - Clean, idiomatic delivered code (STRICT): Write clean, human-readable `main.R`/`plot.R`/`main.py`/`plot.py` with one statement per line, clear section comments, and consistent indentation. NEVER code-golf or chain multiple statements per line with `;`.\n"
     "   - Publication Artwork & Adobe Illustrator Standards (STRICT, aligned with Nature Portfolio official guidelines — see `references/publication-artwork-standards.md`):\n"
@@ -183,6 +187,9 @@ def _derive_canonical_package_name(pkg: Path, fallback: str) -> str:
         for j_pat, j_name in (
             (r"Nature\s+Communications", "NatCommun"),
             (r"Nature\s+Immunology", "NatImmunol"),
+            (r"Nature\s+Microbiology", "NatureMicrobiology"),
+            (r"Nature\s+Aging", "NatureAging"),
+            (r"Nature\s+Cancer", "NatureCancer"),
             (r"Nature\s+Medicine", "NatMed"),
             (r"Nature\s+Biotechnology", "NatBiotechnol"),
             (r"Nature\s+Genetics", "NatGenet"),
@@ -367,20 +374,27 @@ def build_default_registry(
             p = (root / p).resolve()
         if not p.exists():
             return {"error": f"Repository path not found: {repo_path}"}
-        scan = scan_repository(str(p))
+        scan = scan_repository(str(p), figure_hint)
         all_files = [f["path"] for f in scan.get("code_files", [])]
         hint_matches = []
+        alternate_matches = []
         if figure_hint.strip():
-            tokens = [t.lower() for t in re.findall(r"[A-Za-z0-9]+", figure_hint) if len(t) >= 1]
-            for rel in all_files:
-                low = rel.lower()
-                if any(tok in low for tok in tokens):
-                    hint_matches.append(rel)
+            target = figure_key(figure_hint)
+            if target:
+                hint_matches = [rel for rel in all_files if find_figure(rel, target)]
+                # Some repositories use Fig.sN filenames for Extended Data. Keep
+                # these explicit fallback candidates separate from exact hits.
+                if target[0] == "extended":
+                    alias = ("supplement", target[1], target[2])
+                    alternate_matches = [rel for rel in all_files if find_figure(rel, alias)]
+            else:
+                hint_matches = [rel for rel in all_files if figure_hint.lower() in rel.lower()]
         return {
             "repo_path": str(p.resolve()),
             "code_file_count": len(all_files),
             "code_files_sample": all_files[:40],
             "figure_hint_file_matches": hint_matches[:25],
+            "possible_supplement_aliases": alternate_matches[:15],
             "candidate_entry_scripts": scan.get("candidate_entry_scripts", [])[:20],
             "figure_term_matches": scan.get("figure_term_matches", [])[:25],
             "plot_export_matches": scan.get("plot_export_matches", [])[:20],
@@ -699,7 +713,7 @@ def build_default_registry(
         import os
 
         lang = language.strip().lower()
-        env = os.environ.copy()
+        env = analysis_environment()
         env["PYTHONDONTWRITEBYTECODE"] = "1"
         if lang == "r":
             rscript = _find_rscript()
@@ -874,7 +888,7 @@ def build_default_registry(
         if not rmds:
             return {"ok": False, "error": f"No *_cn.Rmd or *_en.Rmd found in {pkg}"}
 
-        env = os.environ.copy()
+        env = analysis_environment()
         env["RSTUDIO_PANDOC"] = pandoc_dir
         env["PYTHONDONTWRITEBYTECODE"] = "1"
 
@@ -960,6 +974,10 @@ def build_default_registry(
             }
 
         case_dir = pkg.parent
+        if (case_dir / "_work" / "stage_handoff.json").exists():
+            issue = visual_issue(pkg)
+            if issue:
+                return {"ok": False, "error": issue}
         release_dir = (case_dir / "release").resolve()
         release_dir.mkdir(parents=True, exist_ok=True)
         stem = _safe_slug(zip_name) if zip_name.strip() else _derive_canonical_package_name(pkg, f"{case_dir.name}_package")
@@ -969,12 +987,18 @@ def build_default_registry(
         root_folder = stem
 
         file_count = 0
-        with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-            for item in sorted(pkg.rglob("*")):
-                if item.is_file():
-                    rel = item.relative_to(pkg).as_posix()
-                    zf.write(item, arcname=f"{root_folder}/{rel}")
-                    file_count += 1
+        with tempfile.TemporaryDirectory(dir=case_dir) as tmp:
+            pending = Path(tmp) / zip_path.name
+            with zipfile.ZipFile(pending, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                for item in sorted(pkg.rglob("*")):
+                    if item.is_file():
+                        rel = item.relative_to(pkg).as_posix()
+                        zf.write(item, arcname=f"{root_folder}/{rel}")
+                        file_count += 1
+            problem = replay_archive(pending, _run_job_script)
+            if problem:
+                return {"ok": False, "error": problem}
+            pending.replace(zip_path)
 
         sha256 = hashlib.sha256(zip_path.read_bytes()).hexdigest()
         sha_path = release_dir / f"{stem}.zip.sha256"
@@ -987,6 +1011,7 @@ def build_default_registry(
             "size_bytes": zip_path.stat().st_size,
             "file_count": file_count,
             "audit_passed": True,
+            "replay_passed": True,
         }
 
     def _visual_compare_figures(generated_image: str, reference_image: str, output_dir: str) -> dict:
@@ -1314,7 +1339,7 @@ def build_default_registry(
                 "plot_family": {"type": "string", "description": "Concise plot family slug (e.g., 'rank_scatter_gsea')."},
                 "language": {"type": "string", "enum": ["R", "Python"], "description": "Backend implementation language."},
                 "delivery_profile": {"type": "string", "enum": ["compact", "evidence"], "description": "Delivery profile (default 'compact')."},
-                "reference_package": {"type": "string", "description": "Optional path to a reference PlotXY package directory for manual/CSS alignment."},
+                "reference_package": {"type": "string", "description": "Optional path to a reference PlotXY ZIP or package directory for manual/CSS alignment."},
             },
             "required": ["case_name", "paper", "doi", "panel", "plot_family", "language"],
         },
@@ -1419,6 +1444,136 @@ def build_default_registry(
     return registry
 
 
+
+def replay_archive(archive: Path, execute: Callable) -> str:
+    """Replay both public interfaces from separate clean copies, with no saved outputs."""
+    from PIL import Image, ImageChops
+
+    with zipfile.ZipFile(archive) as zf:
+        names = zf.namelist()
+        if not names or any(Path(name).is_absolute() or ".." in Path(name).parts for name in names):
+            return "Invalid archive path."
+        prefix = names[0].split("/")[0] + "/"
+        if not all(name.startswith(prefix) for name in names):
+            return "Expected one release folder."
+        extensions = [ext for ext in (".py", ".R") if prefix + "main" + ext in names]
+        if len(extensions) != 1:
+            return "Expected one main entry point."
+        ext = extensions[0]
+        out = prefix + "example_output/"
+        expected = [name for name in names if name.startswith(out) and name.lower().endswith((".tsv", ".csv"))]
+        for entry in ("main", "plot"):
+            with tempfile.TemporaryDirectory(dir=archive.parent) as temp:
+                for name in names:
+                    if not name.startswith(out):
+                        zf.extract(name, temp)
+                cwd = Path(temp) / prefix
+                (cwd / "example_output").mkdir(exist_ok=True)
+                args = []
+                if entry == "plot":
+                    config = Path(temp) / "defaults.json"
+                    config.write_text("{}", encoding="utf-8")
+                    args = ["--config", str(config)]
+                result = execute(str(cwd / (entry + ext)), language="python" if ext == ".py" else "r",
+                                 args=args, workdir=str(cwd), timeout_seconds=300)
+                if not result.get("ok"):
+                    detail = result.get("error") or result.get("stderr") or "non-zero exit"
+                    return f"Clean replay failed for {entry}{ext}: {detail[-1200:]}"
+                for name in [out + "preview.png", out + "preview.pdf", *expected]:
+                    path = Path(temp) / name
+                    if name not in names or not path.is_file() or not path.stat().st_size:
+                        return f"{entry}{ext} missing packaged or regenerated {name}"
+                    if name.endswith(".png"):
+                        with zf.open(name) as source, Image.open(source) as saved, Image.open(path) as fresh:
+                            if (saved.size != fresh.size or
+                                    ImageChops.difference(saved.convert("RGBA"), fresh.convert("RGBA")).getbbox(alpha_only=False)):
+                                return f"{entry}{ext} changed preview pixels. Verify defaults, fonts and seeds."
+                    elif name.endswith(".pdf"):
+                        # PDF byte streams can contain generation timestamps.
+                        if not path.read_bytes().startswith(b"%PDF-"):
+                            return f"{entry}{ext} did not generate a PDF."
+                    elif path.read_bytes().replace(b"\r\n", b"\n") != zf.read(name).replace(b"\r\n", b"\n"):
+                        return f"{entry}{ext} changed table {name}"
+    return ""
+
+
+STATUS_PATTERN = re.compile(r"(?im)^[ \t>*#`-]*STATUS[*` \t]*[:：][*` \t]*(?:SOURCE_READY|APPROXIMATE_PUBLIC_RECONSTRUCTION)\b")
+BLOCKED_PATTERN = re.compile(r"(?im)^[ \t>*#`-]*(?:(?:STATUS|(?:阶段)?状态)[*` \t]*[:：][*` \t]*)?BLOCKED\b")
+
+
+def stage_issue(stage: str, case: Path, result: dict) -> str:
+    """Require observable outputs from the requested case, including a fresh release receipt."""
+    package = case / "package"
+    if stage == "stage1_discovery":
+        if not STATUS_PATTERN.search(result.get("final_answer") or ""):
+            return "Record the verified source status and list inputs or explicit blockers."
+        if not any(p.is_file() and p.name != "stage_handoff.json" for p in (case / "_work").rglob("*")):
+            return "Save the verified source material in _work."
+    elif stage == "stage2_reconstruction":
+        for name in ("backend_contract.json", "example_output/preview.png", "example_output/preview.pdf"):
+            path = package / name
+            if not path.is_file() or not path.stat().st_size:
+                return f"Missing or empty {name}"
+        if not any((package / ("main" + ext)).is_file()
+                   and (package / ("plot" + ext)).is_file() for ext in (".py", ".R")):
+            return "Create a matching main and plot pair."
+        return visual_issue(package)
+    elif stage == "stage3_manuals":
+        for locale in ("cn", "en"):
+            pages = list(package.glob(f"*_{locale}.html"))
+            if len(pages) != 1 or not pages[0].stat().st_size:
+                return f"Render a single non-empty {locale} report."
+    elif stage == "stage4_audit_release":
+        for step in reversed(result.get("trace", [])):
+            for call in reversed(step["calls"]):
+                if call["tool"] != "build_release_zip":
+                    continue
+                receipt = call.get("receipt", {})
+                if not all(receipt.get(k) for k in ("ok", "audit_passed", "replay_passed")):
+                    return "Correct the release audit and rerun build_release_zip."
+                archive = Path(receipt["zip_path"]).resolve()
+                if archive.parent != (case / "release").resolve() or not archive.is_file():
+                    return "Release ZIP missing for this case."
+                digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+                checksum = archive.with_suffix(".zip.sha256")
+                if (digest != receipt["sha256"] or not checksum.is_file()
+                        or checksum.read_text().split() != [digest, archive.name]):
+                    return "ZIP or checksum changed after release."
+                with zipfile.ZipFile(archive) as zf:
+                    files = {f"{archive.stem}/{p.relative_to(package).as_posix()}": p
+                             for p in package.rglob("*") if p.is_file()}
+                    if set(files) != set(zf.namelist()) or any(
+                            file.read_bytes() != zf.read(name) for name, file in files.items()):
+                        return "Package changed since release. Rebuild the ZIP."
+                return ""
+        return "Run build_release_zip for this case and verify its checksum."
+    return ""
+
+
+def visual_issue(package: Path) -> str:
+    folder = package.parent / "_work" / "visual_audit"
+    reviews = list(folder.glob("round_*/critique_round_*.json"))
+    if not reviews:
+        return "Run visual_critique_figures on the current default preview."
+    try:
+        review = json.loads(max(reviews, key=lambda path: path.stat().st_mtime_ns).read_bytes())
+    except (OSError, ValueError):
+        return "Unreadable review. Repeat visual_critique_figures."
+    if not isinstance(review, dict) or review.get("blocking_defects"):
+        return "Resolve the blocking defects and repeat visual review."
+    if not review.get("ok") or review.get("convergence_status") not in ("PASSED", "CONVERGED_READY_FOR_RELEASE"):
+        return "Resolve the visual review findings and rerun visual_critique_figures."
+    files = review.get("reviewed_files")
+    expected = {"example_output/preview.png", "example_output/preview.pdf", "figure_ref/original_figure.png"}
+    if not isinstance(files, dict) or set(files) != expected:
+        return "Repeat visual review with the default PNG, PDF and original figure."
+    for rel, digest in files.items():
+        path = package / rel
+        if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            return "The preview or reference has changed. Repeat the visual review."
+    return ""
+
+
 class ReActToolAgent:
     """Iterative ReAct agent driven by OpenAI Function Calling (single-shot or multi-turn)."""
 
@@ -1437,6 +1592,7 @@ class ReActToolAgent:
         self.max_steps = max_steps
         self.messages: list[dict] = [{"role": "system", "content": self.system_prompt}]
         self.trace: list[dict] = []
+        self._active_figure = ""
 
     def reset(self) -> None:
         self.messages = [{"role": "system", "content": self.system_prompt}]
@@ -1477,6 +1633,12 @@ class ReActToolAgent:
                 except json.JSONDecodeError:
                     parsed_args = {}
 
+                if self._active_figure and isinstance(parsed_args, dict):
+                    if fn_name == "scan_local_repo" and not parsed_args.get("figure_hint"):
+                        parsed_args["figure_hint"] = self._active_figure
+                    if fn_name == "extract_paper_sources" and not parsed_args.get("figure_id"):
+                        parsed_args["figure_id"] = self._active_figure
+
                 if verbose:
                     print(f"[Step {step} | TOOL CALL] {fn_name}({json.dumps(parsed_args, ensure_ascii=False)})", flush=True)
 
@@ -1493,11 +1655,15 @@ class ReActToolAgent:
                         "content": observation,
                     }
                 )
+                receipt = {}
+                if fn_name == "build_release_zip":
+                    receipt = json.loads(observation)
                 step_record["calls"].append(
                     {
                         "tool": fn_name,
                         "arguments": parsed_args,
                         "observation_preview": observation[:1000],
+                        **({"receipt": receipt} if receipt else {}),
                     }
                 )
             turn_trace.append(step_record)
@@ -1508,7 +1674,7 @@ class ReActToolAgent:
                 "role": "user",
                 "content": (
                     "本轮工具调用已达到步数上限。请不再调用任何工具，直接基于上方已获取的真实工具结果输出简洁、结构化的阶段汇报："
-                    "1) 已核实的论文元数据、仓库或数据线索；2) 当前未解决的阻塞项；3) 建议用户下一步做什么。"
+                    "1) 已核实的论文元数据、仓库或数据线索；2) 当前未解决的阻塞项；3) 可继续执行的步骤。保留当前阶段要求的 STATUS 首行。"
                 ),
             }
         )
@@ -1543,6 +1709,7 @@ class ReActToolAgent:
         delivery_profile: str = "compact",
         reference_package: str = "",
         verbose: bool = True,
+        resume: bool = False,
     ) -> dict:
         """Run a 4-stage auto-handoff pipeline with isolated context per stage and fast-stop on BLOCKED."""
         slug = _safe_slug(case_name)
@@ -1550,6 +1717,13 @@ class ReActToolAgent:
         work_dir.mkdir(parents=True, exist_ok=True)
         handoff_path = work_dir / "stage_handoff.json"
         stages_summary: dict[str, dict] = {}
+        previous = {}
+        if resume and handoff_path.is_file():
+            saved = json.loads(handoff_path.read_bytes())
+            if (saved.get("paper_query"), saved.get("figure_id"), saved.get("delivery_profile")) != (
+                    paper_query, figure_id, delivery_profile):
+                raise ValueError("Checkpoint belongs to a different paper, figure or profile.")
+            previous = saved.get("stages", {})
 
         stage_specs = [
             (
@@ -1563,7 +1737,7 @@ class ReActToolAgent:
                     "4) **自主决定数据路径（严禁停下来让用户选方案）**：\n"
                     "   - 若官方 Source Data / 附表齐全，直接整理并输出 `STATUS: SOURCE_READY`；\n"
                     "   - 若作者官方绘图脚本存在，但部分私有中间结果未公开、而上游 GEO/公开附表可用，请直接下载公开数据完成透明独立重建，在第一行写出 `STATUS: APPROXIMATE_PUBLIC_RECONSTRUCTION` 并列出每组数据的对象级溯源（`AUTHOR_DERIVED` vs `PUBLIC_RECONSTRUCTION`）；\n"
-                    "   - 仅当论文受付费墙完全无法读取且无任何可用公开数据时，才在第一行写出 `STATUS: BLOCKED`。"
+                    "   - 若缺少决定科学结论的关键输入且已核实无法独立重建时，才在第一行写出 `STATUS: BLOCKED`。"
                 ),
             ),
             (
@@ -1573,9 +1747,9 @@ class ReActToolAgent:
                     f"【Stage 2 忠实沿用作者绘图原语 + 80–100 参数实现 + 多模态视觉自检闭环】基于 Stage 1 在 jobs/{slug}/_work/ 留下的真实数据、作者脚本与参考图继续执行：\n"
                     f"1) 调用 scaffold_backend_case 在 jobs/{slug}/package 创建 `{delivery_profile}` 规范骨架"
                     + (f"（reference_package='{reference_package}'）" if reference_package else "")
-                    + "；统一内部文件名：`example_input/default_params.json`、`figure_ref/original_figure.png`、`example_output/preview.<role>.<ext>`；\n"
+                    + "；统一内部文件名：`figure_ref/original_figure.png`、`example_output/preview.<role>.<ext>`；\n"
                     "2) **忠实沿用作者官方脚本的核心绘图原语、轨道层次、扇区/面板顺序与统计逻辑**，在此基础上设计并真实接入 **80–100 个有意义的 PlotXY 参数**（分 >=5 组），默认不画论文子图角标（`panel_tag=''`），轴线与边框保持纤细统一（0.5–0.8 pt）；\n"
-                    "3) 跑通默认入口与 `--config example_input/default_params.json` 回放，并在 `_work/` 做代表性参数改动实测；\n"
+                    "3) 确保 plot 的 --config 支持外部空 JSON 对象 {} 使用默认值，两个入口均能在空 example_output 中独立复现。将测试覆盖值写入工作目录 _work/overrides.json，跑通默认入口与 `--config ../_work/overrides.json` 回放，并在 `_work/` 做代表性参数改动实测，最后恢复默认出图并核对关键数据表；\n"
                     "4) **强制执行多模态视觉自检闭环**：调用 `visual_critique_figures(generated_image='jobs/" + slug + "/package/example_output/preview.png', reference_image='jobs/" + slug + "/package/figure_ref/original_figure.png', output_dir='jobs/" + slug + "/_work/visual_audit', round_index=1, ...)`；"
                     "仔细阅读自动裁切的 `H1`–`H4` 差异热点与 `blocking_defects`，逐条修改 `plot.R`/`plot.py` 重画，再次调用 `visual_critique_figures(..., round_index=2)`（若仍为 `NEEDS_REFINEMENT` 继续 `round_index=3`），直至 `verdict=='PASS'` 或所有可修视觉缺陷全部清零！切勿编造数据迎合视觉。"
                 ),
@@ -1584,9 +1758,9 @@ class ReActToolAgent:
                 "stage3_manuals",
                 18,
                 (
-                    f"【Stage 3 GSEA 对齐 15 章双语手册编写与离线 OmicsForge HTML 渲染】针对 jobs/{slug}/package：\n"
-                    "1) 按后端语言编写严格对齐 PlotXY GSEA 15 章蓝图的双语手册：Python 包编写 `*_cn.ipynb`/`*_en.ipynb`（禁留 `.Rmd`），R 包编写 `*_cn.Rmd`/`*_en.Rmd`（在 `report_style.css` 补齐 `.figure-preview-panel` 卡片样式）；\n"
-                    "2) 必须满足全部排版门禁：Section 1 内含 `.hero-note` + 4 卡片 `.summary-grid`（禁止 Section 1 上方堆表）、15 章精确中英文 H1 标题与分层 H2 子节、第 3 章标准 Unicode `├──`/`└──` 目录树、第 6 章完整列出全部 80–100 参数、第 9 章用 `.figure-preview-panel` 上下展示复现图与原图裁片、如实标注最终状态与对象级溯源；\n"
+                    f"【Stage 3 GSEA 对齐 14 章双语手册编写与离线 OmicsForge HTML 渲染】针对 jobs/{slug}/package：\n"
+                    "1) 按后端语言编写严格对齐 PlotXY GSEA 14 章蓝图的双语手册：Python 包编写 `*_cn.ipynb`/`*_en.ipynb`（禁留 `.Rmd`），R 包编写 `*_cn.Rmd`/`*_en.Rmd`。末两章用表格，预览和来源不添加外链；\n"
+                    "2) 必须满足全部排版门禁：Section 1 内含 `.hero-note` + 4 卡片 `.summary-grid`（禁止 Section 1 上方堆表）、14 章精确中英文 H1 标题与分层 H2 子节、第 3 章标准 Unicode `├──`/`└──` 目录树、第 6 章完整列出全部 80–100 参数、第 8 章内用 `.figure-preview-inline` 无外框单列展示复现图与原图裁片、如实标注最终状态与对象级溯源；\n"
                     "3) 调用 render_bilingual_reports 执行并渲染带最新 OmicsForge 阅读主题的离线 `*_cn.html` 与 `*_en.html`。"
                 ),
             ),
@@ -1601,45 +1775,86 @@ class ReActToolAgent:
             ),
         ]
 
+        case = work_dir.parent
+        original_budget = self.max_steps
+        self._active_figure = figure_id
+        overall_status = "INCOMPLETE"
         prior_handoff = ""
-        overall_status = "COMPLETED"
-        for stage_name, step_budget, prompt in stage_specs:
-            if verbose:
-                print(f"\n{'=' * 66}\n[PIPELINE] Starting {stage_name} (budget={step_budget} steps)\n{'=' * 66}", flush=True)
-            self.max_steps = step_budget
-            self.reset()
-            full_prompt = prompt if not prior_handoff else f"上一阶段交接摘要：\n{prior_handoff}\n\n{prompt}"
-            res = self.chat_turn(full_prompt, verbose=verbose)
-            answer = res.get("final_answer", "")
-            stages_summary[stage_name] = {
-                "status": res["status"],
-                "steps_used": res["steps_used"],
-                "answer_excerpt": answer[:2500],
-            }
-            prior_handoff = f"[{stage_name}]\n{answer[:2000]}"
-            handoff_path.write_text(
-                json.dumps(
-                    {
-                        "case_name": slug,
-                        "paper_query": paper_query,
-                        "figure_id": figure_id,
-                        "delivery_profile": delivery_profile,
-                        "stages": stages_summary,
-                    },
-                    ensure_ascii=False,
-                    indent=2,
-                ),
-                encoding="utf-8",
-            )
-            if stage_name == "stage1_discovery" and "STATUS: BLOCKED" in answer.upper():
-                overall_status = "BLOCKED_AT_STAGE1"
-                if verbose:
-                    print("\n[PIPELINE] Fast-stop triggered at Stage 1 (BLOCKED). Awaiting human decision.", flush=True)
-                break
+        try:
+            for stage_name, step_budget, prompt in stage_specs:
+                earlier = previous.get(stage_name, {})
+                if earlier and stage_name != "stage4_audit_release":
+                    answer = earlier.get("answer_excerpt", "")
+                    if earlier.get("status") in {"completed", "INCOMPLETE"} and not stage_issue(
+                            stage_name, case, {"final_answer": answer}):
+                        stages_summary[stage_name] = {**earlier, "status": "completed", "issue": "", "revalidated": True}
+                        prior_handoff += f"\n[{stage_name}]\n{answer}"
+                        if verbose:
+                            print(f"[PIPELINE] {stage_name}, revalidated", flush=True)
+                        continue
+                previous = {}
+                self.reset()
+                history = []
+                stage_trace = []
+                goal = f"Paper: {paper_query} / {figure_id}. Case: jobs/{slug}/"
+                task = f"{goal}\n{prior_handoff}\n{prompt}"
+                for attempt in range(2):
+                    self.max_steps = step_budget if not attempt else 10
+                    if verbose:
+                        print(f"[PIPELINE] {stage_name}, attempt {attempt + 1}", flush=True)
+                    try:
+                        result = self.chat_turn(task, verbose=verbose)
+                    except Exception as exc:
+                        history.append({"status": "ERROR", "error_type": type(exc).__name__})
+                        retryable = re.search(r"(?i)timeout|timed out|after retries|\b(?:429|5\d\d)\b", str(exc))
+                        if not attempt and retryable:
+                            self.reset()
+                            task = f"{goal}\n{prior_handoff}\n检查已有文件，继续未完成的工作。\n{prompt}"
+                            continue
+                        overall_status = "ERROR"
+                        break
+                    answer = result.get("final_answer") or ""
+                    stage_trace.extend(result.get("trace", []))
+                    status = result["status"]
+                    issue = ""
+                    if BLOCKED_PATTERN.search(answer):
+                        status = "BLOCKED"
+                    elif status in ("completed", "max_steps_reached"):
+                        issue = stage_issue(stage_name, case, {**result, "trace": stage_trace})
+                        if not issue:
+                            status = "completed"
+                        elif status == "completed":
+                            status = "INCOMPLETE"
+                    history.append({"status": status, "steps_used": result["steps_used"],
+                                    "answer_excerpt": answer[:2500], "issue": issue})
+                    if status == "completed":
+                        prior_handoff += f"\n[{stage_name}]\n{answer[:4000]}"
+                        break
+                    if status == "BLOCKED":
+                        break
+                    task = f"{goal}\n继续本阶段，保留已完成工作，不重复初始化已有骨架。补齐以下缺项再结束：{issue or status}。\n{prompt}"
 
-        return {
-            "overall_status": overall_status,
-            "case_name": slug,
-            "handoff_file": str(handoff_path),
-            "stages": stages_summary,
-        }
+                last = history[-1]
+                stages_summary[stage_name] = {**last, "attempts": history}
+                if last["status"] != "completed":
+                    overall_status = last["status"].upper()
+                elif stage_name == "stage4_audit_release":
+                    overall_status = "COMPLETED"
+                report = {
+                    "overall_status": overall_status,
+                    "case_name": slug,
+                    "paper_query": paper_query,
+                    "figure_id": figure_id,
+                    "delivery_profile": delivery_profile,
+                    "handoff_file": str(handoff_path),
+                    "stages": stages_summary,
+                }
+                pending = handoff_path.with_suffix(".tmp")
+                pending.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+                pending.replace(handoff_path)
+                if last["status"] != "completed":
+                    break
+        finally:
+            self._active_figure = ""
+            self.max_steps = original_budget
+        return report
