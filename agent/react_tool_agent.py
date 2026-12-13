@@ -1015,6 +1015,8 @@ def build_default_registry(
                 "label_sizes_pt": result.get("label_sizes_pt", [])[:12],
                 "pairs": [[x["label_a"], x["label_b"]] for x in result.get("top_collisions", [])[:5]],
                 "clipped": [x["text"] for x in result.get("clipped_labels", [])[:5]],
+                "clipped_ink": [{"label": x["text"], "edge": x["edge"], "pt": x["ink_beyond_pt"]}
+                                for x in result.get("clipped_labels", []) if "ink_beyond_pt" in x][:5],
                 "candidate_moves_right_down_pt": result.get("candidate_moves", [])[:5],
                 "note": "Diagnostic only. First and final visual reviews remain mandatory.",
             }

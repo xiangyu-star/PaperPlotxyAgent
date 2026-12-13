@@ -17,6 +17,7 @@ GSEA, multi-panel tracks, etc.) without figure-specific hardcoding:
 from __future__ import annotations
 
 import math
+import re
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -386,6 +387,61 @@ def _stroke_label_hints(labels, strokes):
     return hits
 
 
+def _edge_ink(page, raw, fitz) -> dict:
+    """Test just the glyph outlines that can cross an edge within box tolerance.
+
+    Text boxes include blank bearings. Rendering a narrow strip of only the
+    suspect glyph avoids counting a nearby axis, photo or full-bleed background.
+    No document scripts, images or external references are copied to the strip.
+    """
+    w, h = page.rect.width, page.rect.height
+    candidates = {}
+    for block in raw.get("blocks", []):
+        for line in block.get("lines", []):
+            for span in line.get("spans", []):
+                for ch in span.get("chars", []):
+                    x0, y0, x1, y1 = ch["bbox"]
+                    if not ch["c"].strip() or min(x0, y0, w-x1, h-y1) > .1:
+                        continue
+                    origin = tuple(round(v, 2) for v in ch["origin"])
+                    candidates[origin] = (x0, y0, x1, y1)
+    if not candidates:
+        return {}
+    svg = page.get_svg_image(text_as_path=True)
+    outlines = dict(re.findall(r'<path id="(font_\w+)" d="([MmLlHhVvCcSsQqTtAaZz0-9eE.,+ \n-]+)"', svg))
+    hits = {}
+    for key, matrix in re.findall(
+            r'<use data-text="[^"]*" xlink:href="#(font_\w+)" transform="matrix\(([0-9eE.,+ -]+)\)"', svg):
+        values = matrix.replace(",", " ").split()
+        if len(values) != 6 or key not in outlines:
+            continue
+        origin = tuple(round(float(v), 2) for v in values[-2:])
+        if origin not in candidates:
+            continue
+        x0, y0, x1, y1 = candidates[origin]
+        width, height = min(64., x1-x0+2), min(64., y1-y0+2)
+        for edge, gap, x, y, dx, dy in (
+            ("left", x0, -1, y0-1, 1, height), ("right", w-x1, w, y0-1, 1, height),
+            ("top", y0, x0-1, -1, width, 1), ("bottom", h-y1, x0-1, h, width, 1)
+        ):
+            if gap > .1:
+                continue
+            strip = (f'<svg xmlns="http://www.w3.org/2000/svg" width="{dx}" height="{dy}" '
+                     f'viewBox="{x} {y} {dx} {dy}"><path d="{outlines[key]}" '
+                     f'transform="matrix({matrix})"/></svg>')
+            scale = 32
+            with fitz.open(stream=strip.encode(), filetype="svg") as doc:
+                pix = doc[0].get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=True)
+            alpha = Image.frombytes("RGBA", (pix.width, pix.height), pix.samples).getchannel("A")
+            box = alpha.point(lambda v: 255 if v >= 128 else 0).getbbox()
+            if box:
+                depth = {"left": pix.width-box[0], "right": box[2],
+                         "top": pix.height-box[1], "bottom": box[3]}[edge]
+                if depth >= 2:
+                    hits[origin] = {"edge": edge, "ink_beyond_pt": round(depth / scale, 3)}
+    return hits
+
+
 def audit_pdf_text_collisions(
     pdf_path: str | Path,
     min_penetration_pt: float = 0.45,
@@ -410,6 +466,10 @@ def audit_pdf_text_collisions(
         page = doc[0]
         pw, ph = float(page.rect.width), float(page.rect.height)
         raw = page.get_text("rawdict", flags=fitz.TEXTFLAGS_TEXT)
+        try:
+            edge_ink = _edge_ink(page, raw, fitz)
+        except (RuntimeError, ValueError, AttributeError):
+            edge_ink = {}
         try:
             strokes = _stroke_candidates(page)
         except (RuntimeError, ValueError):
@@ -450,8 +510,10 @@ def audit_pdf_text_collisions(
     clipped: list[dict[str, Any]] = []
     for item in labels:
         x0, y0, x1, y1 = item["bbox"]
+        outside = next((edge_ink[k] for char in item["chars"]
+                        if (k := tuple(round(v, 2) for v in char["origin"])) in edge_ink), None)
         if (
-            x0 < -clip_tolerance_pt
+            outside or x0 < -clip_tolerance_pt
             or y0 < -clip_tolerance_pt
             or x1 > pw + clip_tolerance_pt
             or y1 > ph + clip_tolerance_pt
@@ -461,6 +523,7 @@ def audit_pdf_text_collisions(
                 {
                     "text": item["text"],
                     "font_size": item["font_size"],
+                    **(outside or {}),
                     "bbox_norm": [round(x0 / pw, 4), round(y0 / ph, 4), round(x1 / pw, 4), round(y1 / ph, 4)],
                 }
             )

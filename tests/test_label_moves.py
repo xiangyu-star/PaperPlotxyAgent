@@ -14,6 +14,24 @@ def box(x, y, w=5, h=5, vertical=False):
 
 
 class LabelMoves(unittest.TestCase):
+    def test_glyph_crossing_inside_box_tolerance_excludes_bearings_and_full_bleed_lines(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "edge.pdf"
+            with pymupdf.open() as doc:
+                page = doc.new_page(width=100, height=100)
+                for text, y in (("Y", 25), ("I", 50), ("M", 75)):
+                    width = pymupdf.get_text_length(text, fontsize=10)
+                    page.insert_text((100 - width + .33, y), text, fontsize=10)
+                page.draw_line((99.8, 0), (99.8, 100), width=2)
+                doc.save(path)
+            result = audit_pdf_text_collisions(path)
+            self.assertEqual(result["total_labels"], 3)
+            self.assertEqual(result["clipped_count"], 1)
+            crossing, = result["clipped_labels"]
+            self.assertEqual((crossing["text"], crossing["edge"]), ("Y", "right"))
+            self.assertGreater(crossing["ink_beyond_pt"], .1)
+            self.assertLess(crossing["ink_beyond_pt"], .5)
+
     def test_exported_font_sizes_are_measured_from_pdf_labels(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "text.pdf"
