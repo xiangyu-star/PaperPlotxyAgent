@@ -319,6 +319,40 @@ class ReproductionTests(unittest.TestCase):
         self.assertLess(len(sent[2]["content"]), 3000)
         self.assertEqual(len(history[2]["content"]), 9000)
 
+    def test_compaction_headroom_preserves_prefix_and_full_history(self):
+        agent = ReActToolAgent(provider=Mock(), registry=Mock(), system_prompt="task")
+        for i in range(5):
+            agent.messages.extend([{"role": "assistant", "tool_calls": [{"id": str(i)}]},
+                                   {"role": "tool", "tool_call_id": str(i), "content": "x" * 2600}])
+        sent = agent._model_messages(13000)
+        self.assertLess(len(sent[2]["content"]), 2600)
+        self.assertEqual(len(agent.messages[2]["content"]), 2600)
+        agent.messages.append({"role": "user", "content": "a" * 2200})
+        self.assertEqual(agent._model_messages(13000)[:-1], sent)
+        agent.reset()
+        self.assertEqual(agent._model_messages(), [{"role": "system", "content": "task"}])
+
+    def test_discovery_grants_progress_for_new_sources_not_copies_or_metadata(self):
+        from agent.react_tool_agent import repair_snapshot
+        from agent.step_budget import StepBudget
+        budget = StepBudget()
+        budget.start_stage("stage1_discovery")
+        def snapshot():
+            return repair_snapshot(self.case, budget.stage)
+        (self.work / "progress.json").write_text("state")
+        (self.work / "missing.jpg.part").write_bytes(b"unfinished")
+        self.assertFalse(snapshot())
+        for suffix in ("jpg", "tar", "html"):
+            path = self.work / ("original." + suffix)
+            path.write_bytes(suffix.encode() * 40000)
+            self.assertGreater(budget.extension(snapshot(), []), 0)
+            (self.work / ("copy." + suffix)).write_bytes(path.read_bytes())
+            self.assertEqual(budget.extension(snapshot(), []), 0)
+            with path.open("r+b") as file:
+                file.seek(path.stat().st_size // 2)
+                file.write(b"!")
+            self.assertGreater(budget.extension(snapshot(), []), 0)
+
     def test_long_namespaced_caption(self):
         xml = ('<article xmlns="urn:jats"><fig><label>Fig. 8</label><caption>' + "a" * 3600
                + ' (O) final</caption></fig><fig><label>Fig. S8</label><caption>other</caption></fig>'

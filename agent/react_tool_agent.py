@@ -1749,12 +1749,33 @@ def repair_snapshot(case: Path, stage: str) -> dict[str, str]:
             "example_output/preview.resolved_parameters.json"))
     elif stage == "stage1_discovery":
         work = case / "_work"
-        # No full reads of large downloads. Only finished source assets count.
-        return {p.relative_to(work).as_posix(): f"{p.name}:{p.stat().st_size}"
-                for p in work.rglob("*") if p.suffix.lower() in
-                {".xml", ".pdf", ".csv", ".tsv", ".xlsx", ".zip", ".gz", ".png", ".rds", ".h5ad"}
-                and not set(p.relative_to(work).parts).intersection({".git", "visual_audit"})
-                and p.is_file() and not p.is_symlink() and p.stat().st_size}
+        # Fingerprint finished sources without loading large downloads. A new
+        # filename alone is not progress. This is not a provenance checksum.
+        extensions = {".xml", ".pdf", ".csv", ".tsv", ".xlsx", ".xls", ".zip", ".gz",
+                      ".tar", ".tgz", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".svg",
+                      ".html", ".htm", ".rds", ".rdata", ".h5ad", ".h5", ".parquet"}
+        sources = {}
+        for path in work.rglob("*"):
+            name = path.relative_to(work)
+            if (path.suffix.lower() not in extensions or not path.is_file() or path.is_symlink()
+                    or set(name.parts).intersection({".git", "visual_audit", "__pycache__"})):
+                continue
+            try:
+                size = path.stat().st_size
+                if not size:
+                    continue
+                digest = hashlib.sha256(str(size).encode())
+                with path.open("rb") as stream:
+                    if size <= 49152:
+                        digest.update(stream.read())
+                    else:
+                        for offset in (0, size // 2 - 8192, size - 16384):
+                            stream.seek(offset)
+                            digest.update(stream.read(16384))
+                sources[name.as_posix()] = digest.hexdigest()
+            except OSError:
+                continue
+        return sources
     elif stage in ("stage3_manuals", "stage4_audit_release"):
         for ext in ("html", "Rmd", "ipynb"):
             paths.extend(package.glob(f"*_??.{ext}"))
@@ -1904,7 +1925,13 @@ def bounded_context(messages: list[dict], limit: int = 200000) -> list[dict]:
     # invalidate another earlier prefix on every single request.
     excess += limit // 4
     view = list(messages)
+    # Preserve a complete new batch on its first trip to the provider whenever
+    # possible. A trailing planner reminder must not hide new tool output.
+    latest = next((i for i in range(len(messages) - 1, -1, -1)
+                   if messages[i].get("role") == "assistant"), len(messages))
     for idx, message in enumerate(messages[:-1]):
+        if idx >= latest and excess <= limit // 4:
+            break
         if excess <= 0:
             break
         body = message.get("content")
@@ -2005,6 +2032,7 @@ class ReActToolAgent:
         self.system_prompt = system_prompt
         self.max_steps = max_steps
         self.messages: list[dict] = [{"role": "system", "content": self.system_prompt}]
+        self._provider_view: list[dict] = []
         self.trace: list[dict] = []
         self._active_figure = ""
         self.progress_callback = None
@@ -2020,6 +2048,16 @@ class ReActToolAgent:
     def reset(self) -> None:
         self.messages = [{"role": "system", "content": self.system_prompt}]
         self.trace = []
+        self._provider_view = []
+
+    def _model_messages(self, limit: int = 200000) -> list[dict]:
+        # Start from the last compacted view so the reserved headroom is
+        # actually used. Recomputing from the full history changes the
+        # provider's cached prefix on every step after the first compaction.
+        previous = self._provider_view
+        pending = previous + self.messages[len(previous):]
+        self._provider_view = bounded_context(pending, limit)
+        return list(self._provider_view)
 
     def _try_release(self, case: Path) -> tuple[dict | None, str]:
         """Run the existing release gates once. Only failures need a planner."""
@@ -2092,7 +2130,7 @@ class ReActToolAgent:
             if guidance:
                 self.messages.append({"role": "user", "content": "[流程提示] " + guidance})
                 guidance = ""
-            messages = bounded_context(self.messages)
+            messages = self._model_messages()
             assistant_msg = self.provider.chat_with_tools(
                 messages=messages,
                 tools=self._planner_tools(),
@@ -2231,7 +2269,7 @@ class ReActToolAgent:
             }
         )
         summary_msg = self.provider.chat_with_tools(
-            messages=bounded_context(self.messages),
+            messages=self._model_messages(),
             tools=None,
             tool_choice="none",
         )
