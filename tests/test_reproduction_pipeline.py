@@ -1194,6 +1194,32 @@ class ReproductionTests(unittest.TestCase):
             self.assertEqual(search(), expected)
             self.assertEqual(search(), expected)
 
+    def test_pdf_panel_lookup_includes_neighboring_artwork_and_respects_series(self):
+        import pymupdf
+        pdf = self.work / "captions.pdf"
+        with pymupdf.open() as doc:
+            for text in ("Figure 8. Main text (C) overview", "Extended Data Fig. 8 (C) overview",
+                         "artwork", "Fig. S8. Detailed results\n(C) Observed distribution"):
+                doc.new_page().insert_text((40, 40), text)
+            pdf.write_bytes(doc.tobytes())
+        registry = build_default_registry(self.root)
+        result = json.loads(registry.execute("read_local_pdf", {
+            "file_path": str(pdf), "search_query": "Figure S8C"}))
+        self.assertEqual(result["hit_count"], 0)
+        candidate, = result["figure_page_candidates"]
+        self.assertEqual(candidate["inspect_pages"], [3, 4])
+        self.assertEqual(candidate["panel_marker"], "(C)")
+
+    def test_explicit_run_log_search_does_not_include_unrelated_jobs(self):
+        registry = build_default_registry(self.root)
+        registry.active_work = self.work
+        (self.work / "replay_cli.log").write_text("wrote PNG and PDF", encoding="utf-8")
+        args = {"rel_dir": str(self.work), "query": "wrote PNG", "file_glob": "replay_*.log"}
+        result = json.loads(registry.execute("search_workspace_text", args))
+        self.assertEqual(result["hit_count"], 1)
+        self.assertFalse(json.loads(registry.execute("search_workspace_text", {**args, "file_glob": "*"}))["hits"])
+        self.assertFalse(json.loads(registry.execute("search_workspace_text", {**args, "rel_dir": str(self.root)}))["hits"])
+
     def test_manual_image_order_and_freshness(self):
         from tools.notebook_report_renderer import _inline_local_images
         sources = ["example_output/preview.png", "figure_ref/original_figure.png"]
@@ -1589,6 +1615,12 @@ class ReproductionTests(unittest.TestCase):
             self.assertEqual(result["r_library_locks"], ["00LOCK-example"])
             self.assertTrue(lock.exists())
             self.assertEqual(os.environ["R_LIBS"], "existing")
+            script = self.work / "prepare.py"
+            script.write_text("import subprocess\nsubprocess.run(['Rscript', 'plot.R'], check=True)")
+            registry.execute("run_job_script", {"script_path": str(script), "language": "python"})
+            child_env = run.call_args.kwargs["env"]
+            self.assertEqual(child_env["R_LIBS"], env["R_LIBS"])
+            self.assertEqual(child_env["PAPERPLOT_R_LIB"], env["PAPERPLOT_R_LIB"])
 
     def test_orientation_is_diagnostic_and_tolerates_ambiguity(self):
         from tools.visual_critic import orientation_check

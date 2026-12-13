@@ -636,6 +636,9 @@ def build_default_registry(
                  "Verify any lead against a complete record."} if prefix else {}
         limit = max(1, min(int(max_hits), 100))
         pat = file_glob or "*"
+        if (registry.active_work and target.is_relative_to(registry.active_work.resolve())
+                and (target.is_file() or pat.lower().endswith(".log"))):
+            text_exts.add(".log")
         hits: list[dict] = []
 
         def _iter_files():
@@ -821,22 +824,39 @@ def build_default_registry(
 
         if search_query.strip():
             q = " ".join(search_query.lower().split())
+            target = figure_key(q)
+            nearby = []
             hits = []
             for idx, page in enumerate(pages, start=1):
                 txt = " ".join(page.split())
                 pos = txt.lower().find(q)
-                if pos != -1:
+                if target:
+                    # A caption often names only the figure, with a separate
+                    # (panel) paragraph and artwork on the facing page.
+                    group = (target[0], target[1], "")
+                    match = find_figure(txt, target) or find_figure(txt, group)
+                    if match:
+                        panel = re.search(r"\(" + re.escape(target[2]) + r"\)\s", txt, re.I) if target[2] else None
+                        nearby.append({"page": idx, "figure_mention": match.group(),
+                                       "panel_marker": panel.group().strip() if panel else "",
+                                       "inspect_pages": list(range(max(1, idx - 1), min(idx + 1, total_pages) + 1)),
+                                       "excerpt": txt[match.start():match.start() + 230]})
+                if pos != -1 and len(hits) < 8:
                     s = max(0, pos - 300)
                     e = min(len(txt), pos + 900)
                     hits.append({"page": idx, "excerpt": txt[s:e]})
-                if len(hits) >= 8:
+                if len(hits) >= 8 and not target:
                     break
+            nearby.sort(key=lambda item: (not item["panel_marker"], figure_key(item["figure_mention"]) != target))
             return {
                 "file_path": str(p),
                 "total_pages": total_pages,
                 "search_query": search_query,
                 "hit_count": len(hits),
                 "hits": hits,
+                **({"figure_page_candidates": nearby[:6],
+                    "page_hint": "Check the caption and neighboring artwork with layout_page. Mentions alone "
+                                 "do not verify a panel."} if nearby else {}),
             }
 
         sp = max(1, int(start_page))
@@ -1094,9 +1114,9 @@ def build_default_registry(
 
     def _analysis_env(*, r: bool):
         env = analysis_environment(r=r)
-        if registry.r_library and r:
-            # The R process picks this up before reading the script. Keep
-            # host libraries available without installing into them.
+        if registry.r_library:
+            # A Python preparation script can spawn Rscript. Its child needs
+            # the same job-local library as a direct R invocation.
             folder = str(registry.r_library)
             env["R_LIBS"] = os.pathsep.join(filter(None, [folder, env.get("R_LIBS")]))
             env["PAPERPLOT_R_LIB"] = folder
