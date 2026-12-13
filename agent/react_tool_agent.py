@@ -176,6 +176,27 @@ class ToolRegistry:
             )
 
 
+def _compression_hint(header: bytes) -> dict:
+    """Inspect bounded prefixes only. Don't extract whole files or deserialize objects."""
+    import zlib
+    layers = 0
+    while layers < 3 and header.startswith(b"\x1f\x8b"):
+        try:
+            header = zlib.decompressobj(wbits=31).decompress(header[:65536], max_length=65536)
+        except zlib.error:
+            return {}
+        layers += 1
+    if not layers:
+        return {}
+    info = {"gzip_layers_detected": layers}
+    if re.match(rb"(?:X|B)\n(?:\x00\x00\x00[\x02\x03]|[\x02\x03]\x00\x00\x00)", header):
+        info["payload_hint"] = "R serialization header"
+    if layers > 1:
+        info["read_hint"] = ("Nested gzip. Remove the outer compression into a separate _work file "
+                             "before using a reader with automatic decompression. Keep the original intact.")
+    return info
+
+
 def _safe_slug(name: str) -> str:
     slug = re.sub(r"[^A-Za-z0-9._-]+", "_", name.strip()).strip("._-")
     return slug or "unnamed_job"
@@ -846,9 +867,11 @@ def build_default_registry(
                         return {"ok": False, **issue}
                 digest = hashlib.sha256()
                 with partial.open("rb") as stream:
+                    header = stream.read(65536)
+                    digest.update(header)
                     for block in iter(lambda: stream.read(1024 * 1024), b""):
                         digest.update(block)
-                inventory = {}
+                inventory = _compression_hint(header)
                 if target.suffix.lower() == ".zip":
                     try:
                         with zipfile.ZipFile(partial) as archive:

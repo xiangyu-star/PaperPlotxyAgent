@@ -301,6 +301,19 @@ class ReproductionTests(unittest.TestCase):
             self.assertFalse((self.work/"nested").exists())
             self.assertEqual((self.work/"attachments.zip").read_bytes(), buf.getvalue())
 
+    def test_nested_compression_hints_are_bounded_and_do_not_deserialize(self):
+        import gzip
+        from agent.react_tool_agent import _compression_hint
+        raw = b"X\n\x00\x00\x00\x03" + b"\0" * 200000
+        data = gzip.compress(gzip.compress(raw))
+        result = _compression_hint(data)
+        self.assertEqual(result["gzip_layers_detected"], 2)
+        self.assertEqual(result["payload_hint"], "R serialization header")
+        self.assertIn("Nested gzip", result["read_hint"])
+        self.assertEqual(_compression_hint(gzip.compress(b"id,a,b\n")), {"gzip_layers_detected": 1})
+        self.assertFalse(_compression_hint(b"plain text"))
+        self.assertFalse(_compression_hint(b"\x1f\x8bnot gzip"))
+
     def test_interrupted_download_is_atomic_and_resumable(self):
         from contextlib import nullcontext
         registry = build_default_registry(self.root)
