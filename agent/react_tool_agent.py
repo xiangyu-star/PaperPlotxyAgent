@@ -1638,6 +1638,16 @@ def repair_context(case: Path, stage: str) -> str:
         tasks.append("当前默认图已通过复核。只修复缺失字段与接口，不要更改已核准的画面。")
     else:
         tasks.append(feedback)
+        pdf = package / "example_output" / "preview.pdf"
+        if pdf.is_file():
+            from tools.pdf_text_audit import audit_pdf_text_collisions
+            try:
+                moves = audit_pdf_text_collisions(pdf).get("candidate_moves", [])
+            except (OSError, RuntimeError, ValueError):
+                moves = []
+            if moves:
+                tasks.append("文字框避让候选值，单位 pt，右和下为正。每个候选单独计算，优先移动注释并保留刻度锚点。"
+                             "不要同时套用，须重画核对非文字图层与其他标注。" + json.dumps(moves, ensure_ascii=False))
         folder = case / "_work" / "visual_audit"
         reviews = list(folder.glob("round_*/critique_round_*.json"))
         if reviews:

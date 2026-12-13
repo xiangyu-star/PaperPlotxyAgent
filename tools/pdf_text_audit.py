@@ -288,6 +288,45 @@ def _merge_inline_superscript_lines(labels: list[dict[str, Any]]) -> list[dict[s
     return merged
 
 
+def suggest_text_move(label: dict, labels: list[dict], width: float, height: float) -> dict | None:
+    """Find a short individual move clear of all other text boxes and page edges.
+
+    This is guidance only. It cannot account for non-text artwork or replace a
+    rendered comparison. Coordinates are points from the upper-left PDF corner.
+    """
+    x0, y0, x1, y1 = label["bbox"]
+    radius = min(24.0, max(4.0, label["font_size"] * 2))
+    margin = 0.25
+    reach = radius + math.sqrt(2) * margin + 0.01
+    nearby = [other for other in labels if other is not label and
+              other["bbox"][0] <= x1 + reach and other["bbox"][2] >= x0 - reach and
+              other["bbox"][1] <= y1 + reach and other["bbox"][3] >= y0 - reach]
+    ux, uy = label["dir"]
+    directions = [(ux, uy), (-uy, ux), (1, 0), (0, 1)]
+    directions += [(math.cos(i * math.pi / 12), math.sin(i * math.pi / 12)) for i in range(1, 12)]
+    # Inflate the candidate rectangle slightly to keep ink from touching.
+    corners = label["corners"]
+    center = ((x0 + x1) / 2, (y0 + y1) / 2)
+    expanded = []
+    for x, y in corners:
+        a, b = x - center[0], y - center[1]
+        forward = math.copysign(margin, a * ux + b * uy)
+        normal = math.copysign(margin, -a * uy + b * ux)
+        expanded.append((x + forward * ux - normal * uy, y + forward * uy + normal * ux))
+    for step in range(1, int(radius * 4) + 1):
+        for vx, vy in directions:
+            for distance in (step / 4, -step / 4):
+                dx, dy = round(vx * distance, 2), round(vy * distance, 2)
+                moved = [(x + dx, y + dy) for x, y in expanded]
+                if not all(0 <= x <= width and 0 <= y <= height for x, y in moved):
+                    continue
+                if any(_sat_overlap_depth(moved, other["corners"]) > 0 for other in nearby):
+                    continue
+                return {"label": label["text"], "dx_pt": dx, "dy_pt": dy,
+                        "anchor_pt": [round(v, 2) for v in center]}
+    return None
+
+
 def audit_pdf_text_collisions(
     pdf_path: str | Path,
     min_penetration_pt: float = 0.45,
@@ -344,6 +383,7 @@ def audit_pdf_text_collisions(
 
     labels = _merge_inline_superscript_lines(raw_labels)
 
+    affected = {}
     clipped: list[dict[str, Any]] = []
     for item in labels:
         x0, y0, x1, y1 = item["bbox"]
@@ -353,6 +393,7 @@ def audit_pdf_text_collisions(
             or x1 > pw + clip_tolerance_pt
             or y1 > ph + clip_tolerance_pt
         ):
+            affected[id(item)] = item
             clipped.append(
                 {
                     "text": item["text"],
@@ -373,6 +414,8 @@ def audit_pdf_text_collisions(
                 continue
             pen = _sat_overlap_depth(a["corners"], b["corners"])
             if pen >= min_penetration_pt:
+                affected[id(a)] = a
+                affected[id(b)] = b
                 ux0 = min(ab[0], bb[0])
                 uy0 = min(ab[1], bb[1])
                 ux1 = max(ab[2], bb[2])
@@ -405,6 +448,8 @@ def audit_pdf_text_collisions(
         "clipped_labels": clipped[:15],
         "top_collisions": collisions[:25],
         "all_collisions": collisions,
+        "candidate_moves": [move for item in list(affected.values())[:8]
+                            if (move := suggest_text_move(item, labels, pw, ph))],
     }
 
 

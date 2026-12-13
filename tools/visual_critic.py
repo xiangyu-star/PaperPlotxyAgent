@@ -400,6 +400,7 @@ def critique_figure_pair(
             f"{c['label_a']} <-> {c['label_b']} (pen={c['penetration_pt']}pt, sizes={c['size_a_pt']}/{c['size_b_pt']}pt)"
             for c in (text_audit.get("top_collisions") or [])[:12]
         ],
+        "individual_move_candidates_right_down_pt": text_audit.get("candidate_moves", []),
         "clipped_labels": [c["text"] for c in (text_audit.get("clipped_labels") or [])[:8]],
     }
 
