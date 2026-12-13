@@ -27,6 +27,26 @@ class BudgetTests(unittest.TestCase):
         self.work.mkdir(parents=True)
         self.agent = ReActToolAgent(project_root=self.root, provider=Mock())
 
+    def test_unresolved_typography_triggers_scale_check_without_borrowing_steps(self):
+        budget = StepBudget()
+        budget.start_stage("stage2_reconstruction")
+        def review(index, score, blocked=True):
+            return budget.observe_layout({
+                "ok": True, "reviewed_files": {"example_output/preview.png": str(index)},
+                "text_collision_audit": {"available": True, "collision_count": 0, "clipped_count": 0},
+                "blocking_defects": [{"category": "labels_and_typography"}] if blocked else [],
+                "dimension_scores": {"labels_and_typography": score}})
+        self.assertEqual(review(1, 70), "")
+        self.assertEqual(review(1, 69), "")
+        self.assertEqual(review(2, 72), "")
+        self.assertEqual(review(3, 73), "typography_pivot")
+        self.assertEqual(review(4, 81, False), "")
+        self.assertEqual(review(5, 73), "")
+        self.assertEqual(review(6, 70), "typography_pivot")
+        self.assertEqual(budget.used, 0)
+        budget.used = 80
+        self.assertEqual(budget.extension({"example_output/preview.png": "6"}, []), 0)
+
     def test_only_new_content_earns_time_within_limits(self):
         for stage, expected in (("stage1_discovery", 5), ("stage2_reconstruction", 10),
                                 ("stage3_manuals", 8), ("stage4_audit_release", 6)):

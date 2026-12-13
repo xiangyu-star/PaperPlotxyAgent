@@ -28,6 +28,7 @@ class StepBudget:
     _recent: set[str] = field(default_factory=set)
     _idle: int = 0
     _labels: list[tuple[int, int]] = field(default_factory=list)
+    _type_scores: list[float] = field(default_factory=list)
     _reviewed_digest: str = ""
     _borrowed: bool = False
     _baselines: set[str] = field(default_factory=set)
@@ -43,6 +44,7 @@ class StepBudget:
         self._recent.clear()
         self._idle = 0
         self._labels.clear()
+        self._type_scores.clear()
         self._reviewed_digest = ""
         self._borrowed = False
         self._baselines.clear()
@@ -113,10 +115,23 @@ class StepBudget:
         audit = review.get("text_collision_audit") or {}
         if not audit.get("available"):
             self._labels.clear()
+            self._type_scores.clear()
             return ""
         current = (audit.get("collision_count", 0), audit.get("clipped_count", 0))
         previous = self._labels[-1] if self._labels else None
         self._labels.append(current)
+        score = (review.get("dimension_scores") or {}).get("labels_and_typography")
+        repeated_type = any(isinstance(item, dict) and item.get("category") == "labels_and_typography"
+                            for item in (review.get("blocking_defects") or []))
+        if sum(current) or not repeated_type or not isinstance(score, (float, int)):
+            self._type_scores.clear()
+        else:
+            self._type_scores.append(score)
+            if len(self._type_scores) >= 3 or (len(self._type_scores) == 2 and score <= self._type_scores[0]):
+                self.events.append({"stage": self.stage, "step": self.used, "event": "typography_pivot",
+                                    "scores": list(self._type_scores)})
+                self._type_scores.clear()
+                return "typography_pivot"
         if not sum(current) or previous is None or sum(current) < sum(previous):
             return ""
         self.events.append({"stage": self.stage, "step": self.used, "event": "layout_pivot",

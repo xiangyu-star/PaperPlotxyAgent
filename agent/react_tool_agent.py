@@ -2388,8 +2388,15 @@ class ReActToolAgent:
                         elif budget and budget.stage == "stage2_reconstruction":
                             guidance = ("视觉评审执行完毕，图仍未通过。优先解决 blocking_defects 后重画并复核。"
                                         "不要开始编写手册或交付审计。")
-                        if (budget and fn_name == "visual_critique_figures"
-                                and budget.observe_layout(outcome) == "layout_pivot"):
+                        pivot = (budget.observe_layout(outcome)
+                                 if budget and fn_name == "visual_critique_figures" else "")
+                        if pivot == "typography_pivot":
+                            guidance += ("无文字碰撞或裁切，但字体问题持续。先核对字形、字重、单位与裁图边界。"
+                                         "等宽对照量取同一刻度的实际字高。若全部文字同方向偏小或偏大，"
+                                         "先复核原始 PDF 中的面板宽度。物理尺寸未知且字号固定时，"
+                                         "可以按当前宽度乘以生成字高与参考字高的比值试排，同步调整高度。"
+                                         "尺寸示例不设下限。保持图体占比，复核描边和标签边界后再提交评审。")
+                        if pivot == "layout_pivot":
                             guidance += ("文字碰撞和裁切总数没有下降。暂停重复视觉请求，先对具体冲突的文字测量边界，"
                                          "在 _work 内用同一输入比较少量局部位置、朝向和间距组合。"
                                          "用 compare_label_layouts 一次比较各候选 PDF，按实际字宽和字号计算间距，"
