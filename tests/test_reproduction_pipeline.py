@@ -203,6 +203,31 @@ class ReproductionTests(unittest.TestCase):
             self.assertTrue(result["truncated"])
             self.assertEqual(len(result["content"]), 500)
 
+    def test_workbook_preview_reads_selected_cells_inside_job_zip_only(self):
+        from openpyxl import Workbook
+        registry = build_default_registry(self.root)
+        registry.active_work = self.work
+        book = Workbook()
+        book.active.append(["heading"])
+        second = book.create_sheet("Supplement S4")
+        second["C7"] = "=1+2"
+        second["D7"] = 0
+        source = self.work / "sample.xlsx"
+        book.save(source)
+        archive = self.work / "fixture.zip"
+        with zipfile.ZipFile(archive, "w") as z:
+            z.write(source, "dir/sample.xlsx")
+        args = {"file_path": str(archive), "member": "dir/sample.xlsx"}
+        output = json.loads(registry.execute("inspect_workbook", args))
+        self.assertEqual(output["names"], ["Sheet", "Supplement S4"])
+        self.assertFalse((self.work / "dir").exists())
+        for payload in (args, {"file_path":str(source)}):
+            result = json.loads(registry.execute("inspect_workbook",
+                dict(payload, sheet="Supplement S4", start_row=7, start_column=3)))
+            self.assertEqual(result["previews"][0]["sample"][0][:2], ["=1+2", "0"])
+        registry.active_work = self.root / "jobs/other/_work"
+        self.assertIn("error", json.loads(registry.execute("inspect_workbook", args)))
+
     def test_attachment_list_without_unpacking_or_clobbering(self):
         from contextlib import nullcontext
         buf = io.BytesIO()

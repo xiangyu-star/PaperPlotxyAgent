@@ -782,6 +782,15 @@ def build_default_registry(
         except (OSError, requests.RequestException) as exc:
             return interrupted(f"Download interrupted ({type(exc).__name__}). Retry the same URL and path.")
 
+    def _inspect_workbook(file_path: str, member: str = "", sheet: str = "",
+                          start_row: int = 1, start_column: int = 1) -> dict:
+        from tools.workbook_preview import workbook_preview
+        path = _resolve_path(file_path, job=True)
+        path.relative_to(jobs_root)
+        if registry.active_work is not None:
+            path.relative_to(registry.active_work.resolve())
+        return workbook_preview(path, member, sheet, start_row, start_column)
+
     def _run_job_script(
         script_path: str,
         language: str = "python",
@@ -1372,6 +1381,22 @@ def build_default_registry(
         handler=_delete_job_file,
     )
 
+
+    registry.register(
+        name="inspect_workbook",
+        description="Inspect a downloaded XLSX or an exact XLSX member inside a ZIP without unpacking it. "
+                    "Returns worksheet names, reported dimensions and bounded cell samples. Use to locate source sheets.",
+        parameters={
+            "type": "object", "properties": {
+                "file_path": {"type": "string", "description": "Local workbook or archive in the current job work directory."},
+                "member": {"type": "string", "description": "Exact ZIP member path, omit for standalone XLSX."},
+                "sheet": {"type": "string", "description": "Exact sheet name, omit for overview."},
+                "start_row": {"type": "integer", "minimum": 1},
+                "start_column": {"type": "integer", "minimum": 1},
+            }, "required": ["file_path"],
+        },
+        handler=_inspect_workbook,
+    )
 
     registry.register(
         name="download_to_job",
@@ -2157,7 +2182,7 @@ class ReActToolAgent:
                     f"【Stage 1 自主来源发现与数据方案决策】目标论文：{paper_query}；目标图号：{figure_id}；任务目录：jobs/{slug}/。\n"
                     f"请严格把所有下载的源数据、参考图、克隆仓库和预处理脚本放在 jobs/{slug}/_work/ 下。\n"
                     "自主完成：1) 锁定 DOI/PMCID 与图注；2) 查找并下载官方参考图与 Source Data / 附表；"
-                    "已保存的 saved_xml 直接读取，先核对附件包的成员清单再单独下载缺失项；3) 查找并克隆官方代码仓库，完整阅读目标绘图脚本，记录其核心绘图 API、输入要求与统计逻辑；\n"
+                    "已保存的 saved_xml 直接读取，先核对附件包的成员清单，用 inspect_workbook 直接查看包内表格，再单独下载缺失项；3) 查找并克隆官方代码仓库，完整阅读目标绘图脚本，记录其核心绘图 API、输入要求与统计逻辑；\n"
                     "4) **自主决定数据路径（严禁停下来让用户选方案）**：\n"
                     "   - 若官方 Source Data / 附表齐全，直接整理并输出 `STATUS: SOURCE_READY`；\n"
                     "   - 若作者官方绘图脚本存在，但部分私有中间结果未公开、而上游 GEO/公开附表可用，请直接下载公开数据完成透明独立重建，在第一行写出 `STATUS: APPROXIMATE_PUBLIC_RECONSTRUCTION` 并列出每组数据的对象级溯源（`AUTHOR_DERIVED` vs `PUBLIC_RECONSTRUCTION`）；\n"
