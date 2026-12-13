@@ -1112,6 +1112,41 @@ class ReproductionTests(unittest.TestCase):
         path.write_text(json.dumps({"parameters": params}))
         self.assertIn("meaning_cn", parameter_issue(self.package))
 
+    def test_r_ambiguous_prefix_blocks_manuals_but_unique_prefix_only_warns(self):
+        from agent.react_tool_agent import parameter_issue
+        from tools.parameter_bindings import r_lookup_hints
+        self.package.mkdir()
+        keys = ["shade_fill", "shade_edge", "axis_width"] + [f"key_{i}" for i in range(77)]
+        params = [{"name": k, "group": f"g{i % 5}", "type": "number", "default": 1,
+                   "meaning": "Size", "meaning_cn": "尺寸"} for i, k in enumerate(keys)]
+        (self.package / "backend_contract.json").write_text(json.dumps({"parameters": params}))
+        script = self.package / "plot.R"
+        prefix = "f <- function(cfg) {\n" + "\n".join(f"cfg$" + k for k in keys[3:12])
+        script.write_text(prefix + "\ncfg $ shade\ncfg$axis\n}")
+        error, hint = r_lookup_hints(self.package, set(keys))
+        self.assertIn("cfg$shade", error)
+        self.assertIn("shade_edge", parameter_issue(self.package))
+        self.assertIn("axis_width", hint)
+        script.write_text(prefix + "\ncfg$shade_fill\ncfg$axis\n}")
+        self.assertFalse(parameter_issue(self.package))
+        script.write_text(prefix + "\ncfg$shade\n}")
+        self.assertFalse(any(r_lookup_hints(self.package, set(keys + ["shade"]))))
+
+    def test_r_lookup_ignores_comments_strings_assignments_and_other_lists(self):
+        from tools.parameter_bindings import r_lookup_hints
+        self.package.mkdir()
+        keys = {"shade_edge", "shade_fill", "x", "y", "width", "height", "alpha"}
+        script = self.package / "plot.R"
+        script.write_text("""draw(cfg$x, cfg$y, cfg$width, cfg$height, cfg$alpha)
+        message("cfg$shade") # cfg$shade
+        x <- 'cfg$shade'
+        df$shade + other $ cfg $ shade
+        cfg$shade_e <- 1
+        use(cfg$shade_e)
+        cfg[["shade_fill"]]
+        """)
+        self.assertFalse(any(r_lookup_hints(self.package, keys)))
+
     def test_compact_outputs_checked_before_writing_manuals(self):
         from agent.react_tool_agent import compact_output_issue
         target = self.package / "example_output"
@@ -1170,7 +1205,10 @@ class ReproductionTests(unittest.TestCase):
         registry.active_work = self.work
         path = self.package / "example_output/preview.pdf"
         path.parent.mkdir(parents=True)
-        spec = {"delivery_profile": "compact", "expected_outputs": ["example_output/preview.pdf"]}
+        fields = ["size", "fill", "color", "width", "font", "box_edge", "box_fill"]
+        (self.package / "plot.R").write_text("draw(p$size, p$fill, p$color, p$width, p$font, p$box)")
+        spec = {"delivery_profile": "compact", "expected_outputs": ["example_output/preview.pdf"],
+                "parameters": [{"name": k} for k in fields]}
         (self.package / "backend_contract.json").write_text(json.dumps(spec))
         script = self.work / "draw.py"
         script.touch()
@@ -1187,6 +1225,7 @@ class ReproductionTests(unittest.TestCase):
             response = draw()
             self.assertTrue(response["ok"])
             self.assertIn("expected_outputs", response["output_contract_hint"])
+            self.assertIn("p$box", response["parameter_lookup_hint"])
             self.assertIn("required_outputs", response["output_contract_hint"])
             info = response["pdf_preflight"]
             self.assertEqual(info["pairs"], [["x", "y"]])

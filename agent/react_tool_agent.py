@@ -49,6 +49,7 @@ from tools.notebook_report_renderer import (
 from tools.repo_checkout import checkout, checkout_info
 from tools.repo_scanner import figure_key, find_figure, scan_repository
 from tools.planner_view import preview_message
+from tools.parameter_bindings import r_lookup_hints
 from tools.reference_outline import outline_issues, parameter_table_issues, reference_outline
 from tools.visual_critic import critique_figure_pair, orientation_check
 from tools.pdf_text_audit import audit_pdf_text_collisions, compare_label_layouts
@@ -1086,6 +1087,13 @@ def build_default_registry(
                         warning = compact_output_issue(package, spec) if isinstance(spec, dict) else ""
                         if warning:
                             diagnostics["output_contract_hint"] = warning
+                        params = spec.get("parameters") if isinstance(spec, dict) else None
+                        if isinstance(params, list):
+                            keys = {item["name"] for item in params
+                                    if isinstance(item, dict) and isinstance(item.get("name"), str)}
+                            binding = " ".join(filter(None, r_lookup_hints(package, keys)))
+                            if binding:
+                                diagnostics["parameter_lookup_hint"] = binding
                     except (OSError, ValueError, RecursionError):
                         pass
             if proc.returncode:
@@ -2048,7 +2056,8 @@ def parameter_issue(package: Path) -> str:
         if changed:
             return ("Default values differ from the last render for " + ", ".join(changed[:10]) +
                     ". Check the backend and contract, then rerun the default entry after testing overrides.")
-    return compact_output_issue(package, contract)
+    lookup_error, _ = r_lookup_hints(package, names)
+    return lookup_error or compact_output_issue(package, contract)
 
 
 def repair_snapshot(case: Path, stage: str) -> dict[str, str]:
