@@ -437,6 +437,36 @@ class ReproductionTests(unittest.TestCase):
         (self.work / "data.tsv").write_text("x\n1")
         self.assertFalse(stage_issue("stage1_discovery", self.case, result))
 
+    def test_extra_repair_turn_requires_changed_artifacts(self):
+        from agent.react_tool_agent import repair_context
+        self.package.mkdir()
+        (self.work / "source.tsv").write_text("data")
+        review = self.work / "visual_audit/round_8/critique_round_8.json"
+        review.parent.mkdir(parents=True)
+        review.write_text(json.dumps({"blocking_defects": [{"region": "left", "fix_instruction": "Adjust offset"}]}))
+        details = repair_context(self.case, "stage2_reconstruction")
+        self.assertIn("round_index=9", details)
+        self.assertIn("Adjust offset", details)
+        for change in (False, True):
+            agent = ReActToolAgent(project_root=self.root, provider=Mock())
+            calls = []
+            def answer(task, verbose):
+                calls.append(task)
+                if len(calls) == 1:
+                    return {"status": "completed", "final_answer": "STATUS: SOURCE_READY", "steps_used": 1}
+                if len(calls) == 3:
+                    (self.work / "progress.log").write_text("activity")
+                    if change:
+                        (self.package / "plot.py").write_text("print(1)")
+                return {"status": "max_steps_reached", "final_answer": "pending", "steps_used": 1}
+            agent.chat_turn = answer
+            report = agent.run_staged_reproduction("paper", "Fig5", "test", verbose=False)
+            history = report["stages"]["stage2_reconstruction"]["attempts"]
+            self.assertEqual(len(history), 3 if change else 2)
+            self.assertEqual(report["overall_status"], "MAX_STEPS_REACHED")
+            if change:
+                self.assertEqual(history[1]["progress_files"], ["plot.py"])
+
     def test_resume_revalidates_scope(self):
         agent = ReActToolAgent(project_root=self.root, provider=Mock())
         (self.work / "inputs.tsv").write_text("x")

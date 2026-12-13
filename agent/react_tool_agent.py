@@ -1551,6 +1551,68 @@ def parameter_issue(package: Path) -> str:
     return ""
 
 
+def repair_snapshot(case: Path, stage: str) -> dict[str, str]:
+    """Fingerprint meaningful stage output, excluding logs, timestamps and model prose."""
+    package = case / "package"
+    paths = [package / "backend_contract.json"]
+    if stage == "stage2_reconstruction":
+        paths.extend(package / name for name in (
+            "main.py", "plot.py", "main.R", "plot.R", "example_output/preview.png",
+            "example_output/preview.resolved_parameters.json"))
+    elif stage == "stage3_manuals":
+        for ext in ("html", "Rmd", "ipynb"):
+            paths.extend(package.glob(f"*_??.{ext}"))
+    else:
+        return {}
+    snapshot = {path.relative_to(package).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+                for path in paths if path.is_file() and path.stat().st_size}
+    # Staged source generators and bilingual drafts can precede a render.
+    for path in (case / "_work").glob("*"):
+        if (path.suffix.lower() in {".r", ".py", ".rmd", ".ipynb", ".md", ".txt"}
+                and path.is_file() and not path.is_symlink() and 0 < path.stat().st_size <= 2_000_000):
+            snapshot[path.relative_to(case).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return snapshot
+
+
+def repair_context(case: Path, stage: str) -> str:
+    """Tell the next turn what can be reused and which default artifacts need attention."""
+    package = case / "package"
+    if stage == "stage3_manuals":
+        reports = [p.name for p in package.glob("*_??.*") if p.suffix in (".ipynb", ".Rmd", ".html")]
+        return ("已有手册文件 " + ", ".join(sorted(reports))
+                + "。保留脚手架第 6 章动态参数代码和第 8 章预览结构，优先补齐未完成的正文与表格，再渲染和检查。")
+    if stage != "stage2_reconstruction":
+        return ""
+    tasks = []
+    missing = parameter_issue(package)
+    if missing:
+        tasks.append(missing)
+    feedback = visual_issue(package)
+    if not feedback:
+        tasks.append("当前默认图已通过复核。只修复缺失字段与接口，不要更改已核准的画面。")
+    else:
+        tasks.append(feedback)
+        folder = case / "_work" / "visual_audit"
+        reviews = list(folder.glob("round_*/critique_round_*.json"))
+        if reviews:
+            latest = max(reviews, key=lambda path: path.stat().st_mtime_ns)
+            ids = [int(p.parent.name[6:]) for p in reviews if p.parent.name[6:].isdigit()]
+            tasks.append(f"上轮检查 {latest.relative_to(case).as_posix()}，下轮 round_index={max(ids, default=0)+1}。")
+            try:
+                review = json.loads(latest.read_bytes())
+            except (OSError, ValueError):
+                review = {}
+            if isinstance(review, dict):
+                tasks.append(str(review.get("summary_zh", ""))[:500])
+                defects = review.get("blocking_defects")
+                for defect in (defects[:3] if isinstance(defects, list) else []):
+                    if isinstance(defect, dict):
+                        tasks.append(str(defect.get("region", ""))[:100] + " " +
+                                     str(defect.get("fix_instruction", ""))[:350])
+        tasks.append("先核对当前代码是否已修正上轮问题。重跑默认入口后复核当前图，勿按旧意见重复改动或调整科学数据。")
+    return "\n".join(tasks)
+
+
 def stage_issue(stage: str, case: Path, result: dict) -> str:
     """Require observable outputs from the requested case, including a fresh release receipt."""
     package = case / "package"
@@ -1727,8 +1789,14 @@ class ReActToolAgent:
         for step in range(1, self.max_steps + 1):
             if self.progress_callback:
                 self.progress_callback(step=step, tool=None)
+            messages = bounded_context(self.messages)
+            remaining = self.max_steps - step + 1
+            if self._active_figure and remaining <= 4:
+                notice = (f"本轮剩余 {remaining} 步。优先运行本阶段已写的脚本并验证结果。"
+                          "已通过复核的图无需重画。若来不及，明确剩余工作，勿声明通过。")
+                messages = [{**messages[0], "content": messages[0]["content"] + "\n" + notice}, *messages[1:]]
             assistant_msg = self.provider.chat_with_tools(
-                messages=bounded_context(self.messages),
+                messages=messages,
                 tools=self.registry.openai_tools(),
                 tool_choice="auto",
             )
@@ -1880,7 +1948,7 @@ class ReActToolAgent:
                     f"1) 调用 scaffold_backend_case 在 jobs/{slug}/package 创建 `{delivery_profile}` 规范骨架"
                     + (f"（reference_package='{reference_package}'）" if reference_package else "")
                     + "；统一内部文件名：`figure_ref/original_figure.png`、`example_output/preview.<role>.<ext>`；\n"
-                    "2) **忠实沿用作者官方脚本的核心绘图原语、轨道层次、扇区/面板顺序与统计逻辑**，在此基础上设计并真实接入 **80–100 个有意义的 PlotXY 参数**，将实际参数逐项写到 backend_contract.json 的 parameters 数组（name、group、default、type），移除模板占位参数（分 >=5 组），默认不画论文子图角标（`panel_tag=''`），轴线与边框保持纤细统一（0.5–0.8 pt）；\n"
+                    "2) **忠实沿用作者官方脚本的核心绘图原语、轨道层次、扇区/面板顺序与统计逻辑**，在此基础上设计并真实接入 **80–100 个有意义的 PlotXY 参数**，将实际参数逐项写到 backend_contract.json 的 parameters 数组（name、group、default、type、meaning、meaning_cn），移除模板占位参数（分 >=5 组），默认不画论文子图角标（`panel_tag=''`），轴线与边框保持纤细统一（0.5–0.8 pt）；\n"
                     "3) 确保 plot 的 --config 支持外部空 JSON 对象 {} 使用默认值，两个入口均能在空 example_output 中独立复现。将测试覆盖值写入工作目录 _work/overrides.json，跑通默认入口与 `--config ../_work/overrides.json` 回放，并在 `_work/` 做代表性参数改动实测，最后恢复默认出图并核对关键数据表；\n"
                     "4) **强制执行多模态视觉自检闭环**：调用 `visual_critique_figures(generated_image='jobs/" + slug + "/package/example_output/preview.png', reference_image='jobs/" + slug + "/package/figure_ref/original_figure.png', output_dir='jobs/" + slug + "/_work/visual_audit', round_index=1, ...)`；"
                     "仔细阅读自动裁切的 `H1`–`H4` 差异热点与 `blocking_defects`，逐条修改 `plot.R`/`plot.py` 重画，再次调用 `visual_critique_figures(..., round_index=2)`（若仍为 `NEEDS_REFINEMENT` 继续 `round_index=3`），直至 `verdict=='PASS'` 或所有可修视觉缺陷全部清零！切勿编造数据迎合视觉。"
@@ -1940,7 +2008,10 @@ class ReActToolAgent:
                 stage_trace = []
                 goal = f"Paper: {paper_query} / {figure_id}. Case: jobs/{slug}/"
                 task = f"{goal}\n{prior_handoff}\n{prompt}"
-                for attempt in range(2):
+                if (case / "package").is_dir():
+                    task += "\n" + repair_context(case, stage_name)
+                for attempt in range(3):
+                    before = repair_snapshot(case, stage_name)
                     self.max_steps = step_budget if not attempt else (16 if stage_name == "stage2_reconstruction" else 10)
                     if self.progress_callback:
                         self.progress_callback(stage=stage_name, attempt=attempt + 1, step=0, tool=None)
@@ -1982,7 +2053,18 @@ class ReActToolAgent:
                         break
                     if status == "BLOCKED":
                         break
-                    task = f"{goal}\n继续本阶段，保留已完成工作，不重复初始化已有骨架。补齐以下缺项再结束：{issue or status}。\n{prompt}"
+                    if attempt == 2:
+                        break
+                    if attempt == 1:
+                        # One final repair window, only if the preceding turn
+                        # actually produced or changed something in this stage.
+                        after = repair_snapshot(case, stage_name)
+                        changed = sorted(key for key, digest in after.items() if before.get(key) != digest)
+                        if not changed:
+                            break
+                        history[-1]["progress_files"] = changed
+                    task = (f"{goal}\n继续本阶段，保留已完成工作，不重复初始化已有骨架。补齐以下缺项再结束：{issue or status}。"
+                            f"\n{prompt}\n{repair_context(case, stage_name)}")
 
                 last = history[-1]
                 stages_summary[stage_name] = {**last, "attempts": history}
