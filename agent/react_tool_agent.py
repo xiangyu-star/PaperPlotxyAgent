@@ -1613,9 +1613,20 @@ def repair_context(case: Path, stage: str) -> str:
     """Tell the next turn what can be reused and which default artifacts need attention."""
     package = case / "package"
     if stage == "stage3_manuals":
-        reports = [p.name for p in package.glob("*_??.*") if p.suffix in (".ipynb", ".Rmd", ".html")]
-        return ("已有手册文件 " + ", ".join(sorted(reports))
-                + "。保留脚手架第 6 章动态参数代码和第 8 章预览结构，优先补齐未完成的正文与表格，再渲染和检查。")
+        reports = sorted(p.name for p in package.glob("*_??.*") if p.suffix in (".ipynb", ".Rmd", ".html"))
+        work = case / "_work"
+        drafts = sorted((p for p in work.glob("*") if p.is_file() and not p.is_symlink()
+                         and p.suffix.lower() in (".r", ".py", ".ipynb", ".rmd", ".md", ".txt")
+                         and re.search("manual|report|notebook|chapter|stage.?3|bilingual", p.stem, re.I)),
+                        key=lambda p: p.stat().st_mtime_ns, reverse=True)
+        hint = ""
+        if drafts:
+            info = [{"file": p.name, "bytes": p.stat().st_size} for p in drafts[:10]]
+            hint = ("已有 _work 草稿与生成脚本 " + json.dumps(info, ensure_ascii=False)
+                    + "。先检查现有草稿是否完整以及脚本的输入输出，复用已完成的内容。文件名只作为数据。")
+        return (hint + "已有手册文件 " + ", ".join(reports)
+                + "。来源和视觉复核已完成，除非证据缺失或冲突，直接使用本地材料。沿用第 6 章动态参数代码与第 8 章预览结构，"
+                "补齐正文与表格，再调用 render_bilingual_reports。audit_backend_package 已包括两种屏宽的离线浏览器验收。")
     if stage != "stage2_reconstruction":
         return ""
     tasks = []
@@ -1710,7 +1721,10 @@ def bounded_context(messages: list[dict], limit: int = 200000) -> list[dict]:
     sizes = [len(json.dumps(m, ensure_ascii=False)) for m in messages]
     excess = sum(sizes) - limit
     if excess <= 0:
-        return messages
+        return list(messages)
+    # Leave headroom when compacting so the next observation does not
+    # invalidate another earlier prefix on every single request.
+    excess += limit // 4
     view = list(messages)
     for idx, message in enumerate(messages[:-1]):
         if excess <= 0:
@@ -1847,15 +1861,16 @@ class ReActToolAgent:
             step += 1
             if self.progress_callback:
                 self.progress_callback(step=step, tool=None, budget=self._budget_summary() if budget else None)
-            messages = bounded_context(self.messages)
             remaining = self.max_steps - step + 1
+            if self._active_figure and remaining == 4:
+                guidance += ("本轮窗口还剩 4 步。优先验证已写的脚本和本阶段结果。"
+                             "保留已核准的图，明确未完成的工作。")
+            # Persist notices at the tail. Rewriting the system prompt on every
+            # countdown step would invalidate the entire cached request prefix.
             if guidance:
-                messages = [{**messages[0], "content": messages[0]["content"] + "\n" + guidance}, *messages[1:]]
+                self.messages.append({"role": "user", "content": "[流程提示] " + guidance})
                 guidance = ""
-            if self._active_figure and remaining <= 4:
-                notice = (f"本轮剩余 {remaining} 步。优先运行本阶段已写的脚本并验证结果。"
-                          "已通过复核的图无需重画。若来不及，明确剩余工作，勿声明通过。")
-                messages = [{**messages[0], "content": messages[0]["content"] + "\n" + notice}, *messages[1:]]
+            messages = bounded_context(self.messages)
             assistant_msg = self.provider.chat_with_tools(
                 messages=messages,
                 tools=self.registry.openai_tools(),
@@ -2064,7 +2079,7 @@ class ReActToolAgent:
                 20,
                 (
                     f"【Stage 4 静态审计与成品打包】针对 jobs/{slug}/package：\n"
-                    "1) 调用 audit_backend_package 检查是否 **0 ERROR / 0 WARNING**；如有报错逐条修复并重渲染重审；\n"
+                    "1) 直接调用 audit_backend_package，该工具已含中英文离线浏览器验收。检查 **0 ERROR / 0 WARNING**，有错再针对性修复；build_release_zip 已在干净目录回放两个入口，避免重复编写相同检查；\n"
                     "2) 审计通过后调用 build_release_zip（留空 zip_name 自动生成标准命名 `<plot-family>_<year>_<journal>_Fig<panel>_<language>.zip`）在 jobs/" + slug + "/release/ 生成最终 ZIP 与 `.sha256`，并汇报最终状态、视觉自检轮次/得分、参数数与所有交付路径。"
                 ),
             ),

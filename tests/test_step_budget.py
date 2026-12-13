@@ -60,7 +60,9 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual(self.agent._budget.events[0]["steps"], 8)
         self.assertEqual(self.agent._budget.events[0]["changed"], ["_work/manual_en.txt"])
         calls = self.agent.provider.chat_with_tools.call_args_list
-        self.assertEqual(calls[1].kwargs["messages"][-1]["tool_call_id"], "1")
+        self.assertEqual(calls[1].kwargs["messages"][-2]["tool_call_id"], "1")
+        self.assertIn("追加", calls[1].kwargs["messages"][-1]["content"])
+        self.assertEqual(calls[0].kwargs["messages"][0], calls[1].kwargs["messages"][0])
 
     def test_whole_run_limit_includes_summary(self):
         self.agent.provider.chat_with_tools.side_effect = [
@@ -131,3 +133,14 @@ class BudgetTests(unittest.TestCase):
         p._record_usage({})
         self.assertEqual(p.usage["total"], 21)
         self.assertEqual(p.usage["unreported_responses"], 1)
+
+    def test_resume_points_to_drafts_without_copying_their_contents(self):
+        from agent.react_tool_agent import repair_context
+        (self.work / "create_reports.py").write_text("private working draft")
+        (self.work / "manual_cn.txt").write_text("long chapter")
+        (self.work / "unrelated.txt").write_text("not a report")
+        hint = repair_context(self.work.parent, "stage3_manuals")
+        self.assertIn("create_reports.py", hint)
+        self.assertIn("manual_cn.txt", hint)
+        self.assertNotIn("unrelated", hint)
+        self.assertNotIn("private working draft", hint)
