@@ -7,7 +7,7 @@ from unittest.mock import Mock
 
 from PIL import Image, ImageDraw
 
-from tools.crop_context import source_context
+from tools.crop_context import source_context, print_scale
 from tools.visual_critic import critique_figure_pair
 
 
@@ -26,6 +26,10 @@ class CropChecks(unittest.TestCase):
         ink.ellipse((110, 63, 180, 138), fill="blue")
         self.sheet.save(self.work / "full.png")
         self.sheet.crop((61, 15, 197, 180)).save(self.reference)
+
+    def test_narrow_panel_is_not_rounded_up_to_a_minimum_canvas(self):
+        self.assertEqual(print_scale(240, 1200), {"width_fraction": 0.2,
+                         "if_full_width_89_mm": 17.8, "if_full_width_183_mm": 36.6})
 
     def test_verified_crop_and_ambiguous_matches(self):
         path = self.root / "context.png"

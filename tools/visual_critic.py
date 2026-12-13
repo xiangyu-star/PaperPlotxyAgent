@@ -501,7 +501,12 @@ def critique_figure_pair(
             "neighboring panels, panel letters or elements explicitly excluded by the user. If relevant content is cut off, set reference_extent "
             "to incomplete and describe the missing items in blocking_defects. Require recropping from "
             "the source, updating the drawing and repeating review. For ambiguous boundaries return "
-            "uncertain. If complete return complete."
+            "uncertain. If complete return complete. "
+            f"Conditional print widths for this crop: {context['scale_estimates']}. "
+            "These apply only if the source is the entire figure at the stated width. "
+            "Use actual PDF placement where known. If fonts look small despite reaching the "
+            "point-size target, examine physical canvas width before changing point size. "
+            "Evaluate equal-size letter height relative to the plot body."
         )
     else:
         user_prompt += "\nNo wider source available. Set reference_extent to unavailable."

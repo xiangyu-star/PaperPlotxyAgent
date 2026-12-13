@@ -4,6 +4,14 @@ from pathlib import Path
 from PIL import Image, ImageChops, ImageDraw
 
 
+def print_scale(panel_width: int, full_width: int) -> dict:
+    """Conditional estimates only. The actual page placement takes precedence."""
+    ratio = panel_width / full_width
+    return {"width_fraction": round(ratio, 5),
+            "if_full_width_89_mm": round(89 * ratio, 2),
+            "if_full_width_183_mm": round(183 * ratio, 2)}
+
+
 def _match(parent: Image.Image, panel: Image.Image):
     """Anchor on a non-blank row, then require a unique full pixel match."""
     w, h = panel.size
@@ -89,7 +97,8 @@ def source_context(work: Path, reference: Path, dest: Path) -> dict:
             dest.parent.mkdir(parents=True, exist_ok=True)
             canvas.save(dest)
             return {"source": path.relative_to(work).as_posix(), "crop_xyxy": list(box),
-                    "source_size": list(parent.size), "context": str(dest)}
+                    "source_size": list(parent.size), "context": str(dest),
+                    "scale_estimates": print_scale(panel.width, parent.width)}
         except (OSError, ValueError, Image.DecompressionBombError):
             continue
     return {}

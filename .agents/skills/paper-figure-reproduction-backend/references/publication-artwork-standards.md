@@ -8,8 +8,11 @@ This reference defines universal, journal-grade vector artwork, typography, phys
 
 Therefore, distinguish **Whole Figure vs Sub-panel footprint** before choosing `figure_width` and `figure_height`, so researchers can place `example_output/preview.pdf` directly into **Adobe Illustrator at 100% scale (no global shrinking)**:
 
+Use measured dimensions whenever available. The table gives examples, with **no minimum canvas width**. A narrow panel occupying one fifth of a 180 mm figure has a native width near 36 mm. Check the entire source figure for rotated axis titles, panel-local legends, annotations and group headings before measuring the crop. Exclude only the requested panel letters and unrelated content.
+
 | Panel Footprint in Original Paper | Target Native PDF Width (1:1 Print Scale) | Typical Examples |
 | :--- | :--- | :--- |
+| **Narrow panel** (less than 1/3 of a figure) | Use the measured fraction, which can be below 60 mm | Narrow facets and small multiples |
 | **Compact sub-panel** (1/3–1/2 of a multi-panel figure, e.g. 3-across row) | **60–89 mm** (`2.36–3.50 in`) | Single scatter/rank/bar/box/violin subpanel (e.g., *Nature* Fig. 4d) |
 | **Medium sub-panel** (1/2–2/3 of a multi-panel figure, e.g. 2×2 layout) | **90–136 mm** (`3.54–5.35 in`) | Multi-track GSEA, medium heatmap, dual-axis subpanel |
 | **Full-width / ultra-dense panel** (spans most/all of page width) | **150–183 mm** (`5.90–7.20 in`) | Dense Circos with >150 radial labels (e.g., Extended Data Fig. 3a), genome-wide Manhattan/track plots, large clustered heatmaps |
@@ -19,7 +22,8 @@ Therefore, distinguish **Whole Figure vs Sub-panel footprint** before choosing `
 > 1. Inspect the full published multi-panel figure (or journal PDF page) to measure the target panel's horizontal share of the page width (e.g., `panel_px_width / full_figure_px_width` × `183 mm` for a double-column figure, or × `89 mm` for a single-column figure).
 > 2. Measure the cropped target panel's aspect ratio (`crop_width / crop_height`), then set `figure_width` (in inches = `target_mm / 25.4`) and `figure_height = figure_width / aspect_ratio` to match that real published proportion at **1:1 scale**!
 > 3. Calibrate all text (`5–7 pt`, floor `>= 5 pt`) and strokes (`0.5–0.75 pt` axes/ticks, `>= 0.25 pt` fine curves) directly at that 1:1 physical canvas.
-> 4. **Illustrator Multi-Panel Assembly Rule**: If a user later combines a reproduced panel with panels `b`, `c`, `d` at a narrower width (for example placing a 180 mm Circos into a 130 mm slot), they should change `figure_width` / `figure_height` and **re-run `plot.R`/`plot.py` at the exact target slot size** rather than scaling the PDF down inside Illustrator (which would shrink all font sizes and line weights proportionally).
+> 4. At equal display width measure tick glyph height relative to the plot area. If all glyphs look too small at the point-size target, check the canvas width before changing fonts again. For fixed point sizes, an initial width estimate is current width × rendered glyph height / reference glyph height. Scale height by the same factor and preserve the plot area as a fraction of the canvas. Check line weights, margins, crowded labels and clipping again. Actual PDF placement and explicit user dimensions take precedence over inferred dimensions.
+> 5. **Illustrator Multi-Panel Assembly Rule**: If a user later combines a reproduced panel with panels `b`, `c`, `d` at a narrower width (for example placing a 180 mm Circos into a 130 mm slot), they should change `figure_width` / `figure_height` and **re-run `plot.R`/`plot.py` at the exact target slot size** rather than scaling the PDF down inside Illustrator (which would shrink all font sizes and line weights proportionally).
 
 | Typography & Stroke Property | Official Nature Specification | PlotXY Backend Default Rule |
 | :--- | :--- | :--- |
