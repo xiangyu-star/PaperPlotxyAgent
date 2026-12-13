@@ -34,8 +34,10 @@
 | `audit_backend_package` | 调用 Skill `scripts/audit_package.py` 执行静态合规、参数覆盖、GSEA 排版门禁与防泄漏检查 |
 | `build_release_zip` | 清理缓存、强制执行 0-ERROR 静态审计门禁并打包输出 `jobs/<case>/release/*.zip` 及 `.sha256` |
 | `visual_compare_figures` | 调用 Skill `scripts/visual_compare.py` 生成等尺寸并排对照图与差异诊断指标 |
-| `visual_critique_figures` | 两阶段多模态视觉自审：自动裁切 Top-4 空间差异热点（`H1`–`H4`）+ 差异热力图 + 多模态视觉 Rubric 审查，输出结构化 `PASS/NEEDS_REFINEMENT` 与代码级修改建议 |
+| `visual_critique_figures` | 两阶段多模态视觉自审：自动裁切 四处差异区域，覆盖整体、页边和细线（`H1`–`H4`）+ 差异热力图 + 多模态视觉 Rubric 审查，输出结构化 `PASS/NEEDS_REFINEMENT` 与代码级修改建议 |
 | `list_jobs` | 查看 `jobs/` 下已有任务状态 |
+
+视觉对比沿用一次独立评审。四个放大区域同时考虑大面积差异、边缘文字与稀疏笔画，按原图分辨率取样。放大框边缘截断不算作图形裁切，需回看完整画面确认。
 
 绘图阶段会把当次预览和参考图拼成一张临时对照图，随下一次规划请求发送。每组图像只发送一次，每个任务最多六组。图片不写入对话历史或交付包。接口拒绝图片或限流时，规划请求回退到文字，限流仍按原规则等待。可在用量统计中查看成功请求数 `planner_previews` 和回退次数 `preview_fallbacks`。自检不计入正式视觉评分，也不能替代验收。
 

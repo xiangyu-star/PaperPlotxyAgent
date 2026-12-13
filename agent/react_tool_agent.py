@@ -83,7 +83,7 @@ DEFAULT_SYSTEM_PROMPT = (
     "use those local collision and clipping hints to refine labels before spending another vision round. "
     "Never treat a clean preflight as approval.\n"
     "   - Immediately after rendering your first `preview.png`/`preview.pdf`, call `visual_critique_figures(generated_image, reference_image, output_dir='jobs/<case>/_work/visual_audit', round_index=1, figure_context=...)`.\n"
-    "   - `visual_critique_figures` automatically crops Top-4 spatial discrepancy hotspots (`H1`–`H4`) AND runs a rotated-OBB PDF text-collision audit (`T1`–`T4` `text_collision_grid.png`). Any overlapping or clipped text label is a HARD blocking defect (`verdict='NEEDS_REFINEMENT'`, convergence blocked).\n"
+    "   - `visual_critique_figures` automatically crops four broad and fine-detail discrepancy regions (`H1`–`H4`) AND runs a rotated-OBB PDF text-collision audit (`T1`–`T4` `text_collision_grid.png`). Any overlapping or clipped text label is a HARD blocking defect (`verdict='NEEDS_REFINEMENT'`, convergence blocked).\n"
     "   - Whenever `verdict == 'NEEDS_REFINEMENT'` (especially ANY text overlap/clipping or fixable structural/layout/orientation/track/color-family/star/line-weight defect), "
     "edit `plot.R`/`plot.py`, re-run `main` + `--config`, and call `visual_critique_figures(..., round_index=2)` (up to 3–4 rounds) until `collision_count == 0`, `clipped_count == 0`, and `verdict == 'PASS'` (or `convergence_status == 'CONVERGED_READY_FOR_RELEASE'`).\n"
     "   - Keep the scientific data/statistics frozen during visual refinement; NEVER fabricate data to chase visual similarity.\n"

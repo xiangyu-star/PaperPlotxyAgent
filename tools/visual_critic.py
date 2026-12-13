@@ -5,7 +5,7 @@ Two-stage visual verification architecture:
    - Aligns Generated (LEFT) and Published Reference (RIGHT) onto equal-size canvases
      (`equal_size_side_by_side.png`).
    - Computes spatial RGB discrepancy map + annotated heatmap (`abs_diff_heatmap.png`).
-   - Automatically detects Top-4 non-overlapping discrepancy hotspot regions (`H1..H4`),
+   - Automatically detects four spatially diverse discrepancy regions (`H1..H4`),
      crops zoomed side-by-side pairs (`hotspot_H1.png`..`hotspot_H4.png`), and stitches
      a high-resolution 2x2 inspection sheet (`hotspot_grid.png`).
 2. Multimodal Vision Critic Stage (`OpenAIProvider.analyze_images_prompt`):
@@ -65,7 +65,7 @@ def score_issues(critique):
 VISUAL_CRITIC_SYSTEM_PROMPT = """You are an exacting Scientific Figure Visual QA Reviewer for top-tier biomedical journals (Nature / Cell / Science).
 You will be given three diagnostic images comparing a reproduced figure (LEFT) against the published reference panel (RIGHT):
 1. `equal_size_side_by_side`: Full figure comparison (LEFT = Generated, RIGHT = Reference).
-2. `hotspot_grid`: 2x2 zoomed side-by-side crops (`H1`..`H4`) of the top spatial discrepancy regions (each sub-panel has Generated on LEFT, Reference on RIGHT).
+2. `hotspot_grid`: 2x2 zoomed side-by-side crops (`H1`..`H4`) of the selected broad, margin and fine-detail regions (each sub-panel has Generated on LEFT, Reference on RIGHT).
 3. `abs_diff_heatmap`: Pixel discrepancy map highlighting regions `H1`..`H4`.
 
 Your job is to give the plotting agent crystal-clear, brutally honest, spatially grounded visual feedback so it can fix every rendering, layout, geometry, color, track-order, label, annotation, and line-weight defect autonomously in code.
@@ -220,13 +220,96 @@ def orientation_check(generated: Image.Image, reference: Image.Image) -> dict:
             "note": "Inspect axis origins, layer and legend ordering. Never mirror rendered text or change data."}
 
 
+def _opaque_rgb(path: Path) -> Image.Image:
+    """Match the white page even when an export has transparent black pixels."""
+    with Image.open(path) as source:
+        if "A" in source.getbands() or "transparency" in source.info:
+            rgba = source.convert("RGBA")
+            white = Image.new("RGB", source.size, "white")
+            white.paste(rgba, mask=rgba.getchannel("A"))
+            return white
+        return source.convert("RGB")
+
+
+def _native_crop(raw, canvas_size, box):
+    """Invert the comparison transform and sample the full-resolution source just once."""
+    cw, ch = canvas_size
+    scale = min(cw / raw.width, ch / raw.height)
+    width, height = max(1, round(raw.width * scale)), max(1, round(raw.height * scale))
+    dx, dy = (cw - width) // 2, (ch - height) // 2
+    x0, y0, x1, y1 = box
+    # Preserve white letterboxing, including at different aspect ratios.
+    out = Image.new("RGB", (460, 460), "white")
+    zoom = min(out.width / (x1 - x0), out.height / (y1 - y0))
+    left, top = max(x0, dx), max(y0, dy)
+    right, bottom = min(x1, dx + width), min(y1, dy + height)
+    if right <= left or bottom <= top:
+        return out
+    region = ((left - dx) * raw.width / width, (top - dy) * raw.height / height,
+              (right - dx) * raw.width / width, (bottom - dy) * raw.height / height)
+    size = (max(1, round((right - left) * zoom)), max(1, round((bottom - top) * zoom)))
+    crop = raw.resize(size, Image.Resampling.LANCZOS, box=region)
+    out.paste(crop, (round(230 + (left - (x0 + x1) / 2) * zoom),
+                     round(230 + (top - (y0 + y1) / 2) * zoom)))
+    return out
+
+
+def _thin_ink(rgb):
+    """Local two-sided contrast emphasizes strokes over solid data regions."""
+    gray = rgb.mean(axis=2)
+    pad = np.pad(gray, 2, mode="edge")
+    horizontal = np.minimum(pad[2:-2, :-4], pad[2:-2, 4:])
+    vertical = np.minimum(pad[:-4, 2:-2], pad[4:, 2:-2])
+    return np.maximum(np.maximum(horizontal, vertical) - gray - 18, 0)
+
+
+def _select_windows(gen, ref, diff, non_white, count):
+    """Keep broad differences and reserve room for sparse marks under the same image budget."""
+    h, w = diff.shape
+    ww, wh = max(120, round(w * .34)), max(120, round(h * .34))
+    stroke_delta = np.abs(_thin_ink(gen) - _thin_ink(ref))
+    y, x = np.ogrid[:h, :w]
+    rim = (x < w * .14) | (x >= w * .86) | (y < h * .14) | (y >= h * .86)
+    candidates = []
+    for y0 in np.linspace(0, h - wh, 8, dtype=int):
+        for x0 in np.linspace(0, w - ww, 8, dtype=int):
+            box = (int(x0), int(y0), int(x0 + ww), int(y0 + wh))
+            area = np.s_[y0:y0+wh, x0:x0+ww]
+            coverage = float(non_white[area].mean())
+            if coverage == 0:
+                continue
+            mean = float(diff[area].mean())
+            fine = stroke_delta[area]
+            # Sparse glyphs and narrow rules can occupy far less than 5% of a crop.
+            # Normalise by occupied area, with a floor to suppress isolated noise.
+            narrow = float(fine.mean()) / max(.025, coverage) ** .65
+            edge = float((fine * rim[area]).mean()) / max(.025, coverage) ** .65
+            candidates.append((box, mean, mean * (.65 + .35 * min(1, coverage * 3)), edge, narrow))
+    selected = []
+    for index in range(count):
+        rank = {1: 3, 2: 4}.get(index, 2) if count >= 4 else 2
+        viable = [c for c in candidates if all(_box_iou(c[0], b) < .22 for _, b, _ in selected)]
+        if not viable:
+            break
+        best = max(viable, key=lambda c: c[rank])
+        if rank != 2 and best[rank] < .25:
+            rank = 2
+            best = max(viable, key=lambda c: c[rank])
+        selected.append((best[1], best[0], {2: "overall", 3: "margin", 4: "fine_detail"}[rank]))
+    if not selected:
+        return [(0.0, box, "overview") for box in (
+            (0, 0, w//2, h//2), (w//2, 0, w, h//2),
+            (0, h//2, w//2, h), (w//2, h//2, w, h))][:count]
+    return selected
+
+
 def build_visual_diff_artifacts(
     generated_image: str | Path,
     reference_image: str | Path,
     output_dir: str | Path,
     num_hotspots: int = 4,
 ) -> dict[str, Any]:
-    """Build equal-size side-by-side, annotated diff heatmap, and Top-4 zoomed hotspot crops."""
+    """Build equal-size side-by-side, annotated diff heatmap, and detail crops sampled at native resolution."""
     gen_p = Path(generated_image).resolve()
     ref_p = Path(reference_image).resolve()
     out_dir = Path(output_dir).resolve()
@@ -237,8 +320,8 @@ def build_visual_diff_artifacts(
     if not ref_p.is_file():
         raise FileNotFoundError(f"Reference image not found: {ref_p}")
 
-    gen_raw = Image.open(gen_p).convert("RGB")
-    ref_raw = Image.open(ref_p).convert("RGB")
+    gen_raw = _opaque_rgb(gen_p)
+    ref_raw = _opaque_rgb(ref_p)
 
     # Normalize both onto an equal comparison canvas anchored to the reference aspect (max side 1100px)
     max_side = 1100
@@ -275,47 +358,7 @@ def build_visual_diff_artifacts(
     sbs_path = out_dir / "equal_size_side_by_side.png"
     sbs.save(sbs_path)
 
-    # 2. Detect Top-4 non-overlapping spatial discrepancy hotspots (sliding ~34% x 34% windows)
-    win_w = max(120, int(round(cw * 0.34)))
-    win_h = max(120, int(round(ch * 0.34)))
-    step_x = max(24, int(round((cw - win_w) / 5.0))) if cw > win_w else 1
-    step_y = max(24, int(round((ch - win_h) / 5.0))) if ch > win_h else 1
-
-    candidates: list[tuple[float, tuple[int, int, int, int]]] = []
-    xs = list(range(0, max(1, cw - win_w + 1), step_x))
-    if xs[-1] != max(0, cw - win_w):
-        xs.append(max(0, cw - win_w))
-    ys = list(range(0, max(1, ch - win_h + 1), step_y))
-    if ys[-1] != max(0, ch - win_h):
-        ys.append(max(0, ch - win_h))
-
-    for y0 in ys:
-        y1 = min(ch, y0 + win_h)
-        for x0 in xs:
-            x1 = min(cw, x0 + win_w)
-            patch_mask = non_white[y0:y1, x0:x1]
-            coverage = float(np.mean(patch_mask))
-            if coverage < 0.05:
-                continue
-            score = float(np.mean(diff_map[y0:y1, x0:x1])) * (0.65 + 0.35 * min(1.0, coverage * 3.0))
-            candidates.append((score, (x0, y0, x1, y1)))
-
-    candidates.sort(key=lambda item: item[0], reverse=True)
-    selected: list[tuple[float, tuple[int, int, int, int]]] = []
-    for score, box in candidates:
-        if all(_box_iou(box, prev_box) < 0.22 for _, prev_box in selected):
-            selected.append((score, box))
-        if len(selected) >= num_hotspots:
-            break
-
-    # Fallback quadrant boxes if image was nearly blank
-    if not selected:
-        selected = [
-            (0.0, (0, 0, cw // 2, ch // 2)),
-            (0.0, (cw // 2, 0, cw, ch // 2)),
-            (0.0, (0, ch // 2, cw // 2, ch)),
-            (0.0, (cw // 2, ch // 2, cw, ch)),
-        ][:num_hotspots]
+    selected = _select_windows(gen_arr, ref_arr, diff_map, non_white, max(1, num_hotspots))
 
     # 3. Annotated difference heatmap
     ref_gray = np.mean(ref_arr, axis=2, keepdims=True)
@@ -332,7 +375,7 @@ def build_visual_diff_artifacts(
     crop_paths: list[str] = []
     tile_w, tile_h = 460, 460
 
-    for idx, (score, (x0, y0, x1, y1)) in enumerate(selected, 1):
+    for idx, (score, (x0, y0, x1, y1), focus) in enumerate(selected, 1):
         hid = f"H{idx}"
         cx = (x0 + x1) / (2.0 * cw)
         cy = (y0 + y1) / (2.0 * ch)
@@ -344,8 +387,8 @@ def build_visual_diff_artifacts(
         draw_heat.text((x0 + 6, y0 + 4), f"{hid} {loc_name[:6]}", fill=(255, 255, 255), font=_load_font(14))
 
         # Build individual zoomed side-by-side pair
-        gen_crop = _fit_on_white_canvas(gen_img.crop((x0, y0, x1, y1)), tile_w, tile_h)
-        ref_crop = _fit_on_white_canvas(ref_img.crop((x0, y0, x1, y1)), tile_w, tile_h)
+        gen_crop = _native_crop(gen_raw, (cw, ch), (x0, y0, x1, y1))
+        ref_crop = _native_crop(ref_raw, (cw, ch), (x0, y0, x1, y1))
         banner_h = 34
         pair = Image.new("RGB", (tile_w * 2 + 8, tile_h + banner_h), (255, 255, 255))
         dp = ImageDraw.Draw(pair)
@@ -368,6 +411,7 @@ def build_visual_diff_artifacts(
             {
                 "id": hid,
                 "location": loc_name,
+                "focus": focus,
                 "bbox_norm": [round(x0 / cw, 3), round(y0 / ch, 3), round(x1 / cw, 3), round(y1 / ch, 3)],
                 "mean_diff": round(score, 2),
                 "crop_path": str(crop_p),
@@ -530,7 +574,7 @@ def critique_figure_pair(
     }
 
     hotspots_desc = "\n".join(
-        f"- {h['id']} ({h['location']}, norm_box={h['bbox_norm']}, diff={h['mean_diff']})"
+        f"- {h['id']} ({h['location']}, focus={h['focus']}, norm_box={h['bbox_norm']}, diff={h['mean_diff']})"
         for h in diff_info["hotspots"]
     )
     label_hint = label_guidance(text_audit_summary["collision_count"], text_audit_summary["clipped_count"])
@@ -544,11 +588,14 @@ def critique_figure_pair(
         f"{label_hint}\n"
         f"Quantitative Alignment Metrics: {json.dumps(diff_info['metrics'], ensure_ascii=False)}\n"
         f"Deterministic PDF Text Collision & Clipping Audit: {json.dumps(text_audit_summary, ensure_ascii=False)}\n"
-        f"Auto-Detected Top-4 Color/Spatial Discrepancy Hotspots:\n{hotspots_desc}\n\n"
+        f"Selected inspection windows:\n{hotspots_desc}\n\n"
         "Carefully compare the Generated figure (LEFT) against the Published Reference (RIGHT) across the global "
         "side-by-side, all four zoomed hotspot crops (H1–H4), the discrepancy heatmap, AND the zoomed text-collision "
         "crops (T1–T4, if provided). If ANY text labels overlap or clip, you MUST flag them as high-priority blocking_defects "
         "and NEVER return PASS. Separate legitimate data differences from rendering bugs. "
+        "Margin and fine-detail crops deliberately include sparse regions. Verify actual letter "
+        "height, weight, orientation, missing ticks and thin lines there. Selection is not evidence "
+        "of a defect. Ignore cuts at zoom window edges. Confirm at whole-plot scale before requesting an edit. "
         "Check leader lines against letterforms, italic vs upright text, and relative divider weight. "
         "Stroke hints flag possible intrusions, not automatic failures. Confirm them visually, accounting for masks. "
         "Return ONLY the structured JSON object specified in the system prompt."
