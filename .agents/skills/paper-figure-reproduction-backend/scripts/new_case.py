@@ -293,6 +293,12 @@ def create_case(args: argparse.Namespace) -> int:
             header = re.sub(r"(?m)^(?:author|subtitle):[^\n]*\n", "", header)
             header = header.replace('"__PLOT_FAMILY__"', json.dumps(args.plot_family, ensure_ascii=False))
             theme = template[template.index('<style id="omicsforge-report-reading-theme">'):]
+            scripts = Path(__file__).resolve().parent
+            behavior = (scripts / "parameter_rows.js").read_text(encoding="utf-8")
+            css = (scripts / "compact_report.css").read_text(encoding="utf-8")
+            theme = theme.replace("const raw = pre.textContent, data = omicsforgeParseParameterTable(raw);",
+                                  behavior.strip())
+            theme += '\n<style id="plotxy-preview-layout">\n' + css + "</style>"
             body = "\n\n".join(manual_sections(locale, False, replacements))
             report = destination / f"{args.plot_family}_{locale}.Rmd"
             report.write_text(header + body + "\n\n```{=html}\n" + theme.rstrip() + "\n```\n", encoding="utf-8")

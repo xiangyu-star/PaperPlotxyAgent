@@ -299,6 +299,11 @@ class ReproductionTests(unittest.TestCase):
                            check=True, capture_output=True)
             for locale in ("cn", "en"):
                 raw = (dest / f"sample_{locale}.{ext}").read_text("utf8")
+                if ext == "Rmd":
+                    from tools.notebook_report_renderer import ensure_rmd_has_omicsforge_theme
+                    self.assertIn("data-parameter-rows", raw)
+                    self.assertIn("plotxy-preview-layout", raw)
+                    self.assertFalse(ensure_rmd_has_omicsforge_theme(dest / f"sample_{locale}.{ext}", SCRIPTS.parent))
                 if ext == "ipynb":
                     raw = "\n".join("".join(c["source"]) for c in json.loads(raw)["cells"]
                                     if c["cell_type"] == "markdown")

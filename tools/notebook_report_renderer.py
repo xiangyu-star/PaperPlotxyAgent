@@ -205,7 +205,7 @@ def detect_locale(path: Path) -> str:
 
 
 def extract_omicsforge_theme_block(skill_dir: Path, locale: str) -> str:
-    """Read the verbatim OmicsForge `<style id="omicsforge-report-reading-theme">...</script>` block."""
+    """Read the OmicsForge `<style id="omicsforge-report-reading-theme">...</script>` block."""
     loc = "cn" if locale.lower().startswith(("cn", "zh")) else "en"
     tpl_path = skill_dir / "assets" / "protected-template" / f"Report_{loc}.Rmd.template"
     if not tpl_path.is_file():
@@ -214,31 +214,15 @@ def extract_omicsforge_theme_block(skill_dir: Path, locale: str) -> str:
     idx = text.find(OMICSFORGE_THEME_MARKER)
     if idx < 0:
         raise ValueError(f"OmicsForge theme marker not found in {tpl_path}")
-    return _parameter_behavior(text[idx:].strip()) + "\n" + PREVIEW_LAYOUT
+    css = (skill_dir / "scripts/compact_report.css").read_text(encoding="utf-8")
+    layout = '<style id="plotxy-preview-layout">\n' + css + "</style>"
+    return _parameter_behavior(text[idx:].strip(), skill_dir) + "\n" + layout
 
 
-def _parameter_behavior(theme: str) -> str:
-    # Structured rows retain localized meanings and long values. Keep the
-    # original parser for plain R data.frame output.
-    return theme.replace(
-        "const raw = pre.textContent, data = omicsforgeParseParameterTable(raw);",
-        """const raw = pre.textContent, data = pre.hasAttribute('data-parameter-rows')
-        ? {columns: zh ? ['参数','默认值','说明'] : ['parameter','default','meaning'],rows: JSON.parse(pre.dataset.parameterRows)}
-        : omicsforgeParseParameterTable(raw);""")
-
-
-PREVIEW_LAYOUT = """<style id="plotxy-preview-layout">
-.figure-preview-inline, .figure-preview-inline figure, .figure-preview-inline img {
-  border:0!important; border-radius:0!important; box-shadow:none!important;
-  background:transparent!important; padding:0!important; max-width:100%;
-}
-.figure-preview-inline .figure-comparison {display:grid;grid-template-columns:minmax(0,1fr);gap:1.25rem;align-items:start}
-.figure-preview-inline figure {display:block;margin:0;min-width:0}
-.figure-preview-inline figcaption {margin:0 0 .65rem;font-weight:600}
-.figure-preview-inline img {display:block;width:100%!important;height:auto}
-.figure-preview-inline .figure-comparison p {margin:0}
-.of-parameter-table th,.of-parameter-table td {white-space:normal;word-break:normal;overflow-wrap:anywhere}
-</style>"""
+def _parameter_behavior(theme: str, skill_dir: Path) -> str:
+    behavior = (skill_dir / "scripts/parameter_rows.js").read_text(encoding="utf-8")
+    return theme.replace("const raw = pre.textContent, data = omicsforgeParseParameterTable(raw);",
+                         behavior.strip())
 
 
 def sync_package_report_style_css(package_dir: Path, skill_dir: Path) -> bool:
@@ -300,12 +284,12 @@ def inspect_rendered_html_health(html_path: Path) -> dict[str, Any]:
 
 
 def ensure_rmd_has_omicsforge_theme(rmd_path: Path, skill_dir: Path, locale: str | None = None) -> bool:
-    """Ensure an Rmd carries the verbatim OmicsForge reading theme block from the protected template."""
+    """Ensure an Rmd carries the compact reading theme without losing local content."""
     text = rmd_path.read_text(encoding="utf-8")
     loc = locale or detect_locale(rmd_path)
     theme_block = extract_omicsforge_theme_block(skill_dir, loc)
     # Never cut off user-authored trailing sections, closing fences or CSS.
-    updated = _parameter_behavior(text)
+    updated = _parameter_behavior(text, skill_dir)
     for tag, identifier in [("style", "omicsforge-report-reading-theme"),
                             ("script", "omicsforge-report-reading-behavior"),
                             ("style", "plotxy-preview-layout")]:

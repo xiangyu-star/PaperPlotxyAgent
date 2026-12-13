@@ -41,7 +41,9 @@
 ## 复核命令
 
 ```text
-python scripts/audit_gsea_report.py <已解压的绘图包目录> <用户指定的GSEA示例ZIP>
+python scripts/audit_gsea_report.py <已解压的绘图包目录> [GSEA示例ZIP]
 ```
+
+省略 ZIP 时，直接使用本技能内置的 GSEA 目录和样式。脚手架和渲染器共用 `scripts/parameter_rows.js` 与 `scripts/compact_report.css`，两者在渲染时嵌入报告，交付包无需增加这两个文件。
 
 检查依赖为 Python、Beautiful Soup、Playwright 与 Chromium。可用 `--browser` 指定浏览器可执行文件。脚本核对章节、样式表、渲染后的全部参数、视图切换、文件链接和两种宽度下的预览。科学数值、逐项参数的后端作用与论文原图的视觉核对另行记录。

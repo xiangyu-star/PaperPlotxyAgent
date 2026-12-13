@@ -1,0 +1,10 @@
+.figure-preview-inline, .figure-preview-inline figure, .figure-preview-inline img {
+  border:0!important; border-radius:0!important; box-shadow:none!important;
+  background:transparent!important; padding:0!important; max-width:100%;
+}
+.figure-preview-inline .figure-comparison {display:grid;grid-template-columns:minmax(0,1fr);gap:1.25rem;align-items:start}
+.figure-preview-inline figure {display:block;margin:0;min-width:0}
+.figure-preview-inline figcaption {margin:0 0 .65rem;font-weight:600}
+.figure-preview-inline img {display:block;width:100%!important;height:auto}
+.figure-preview-inline .figure-comparison p {margin:0}
+.of-parameter-table th,.of-parameter-table td {white-space:normal;word-break:normal;overflow-wrap:anywhere}
