@@ -21,6 +21,9 @@ class SourceRecoveryTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
+        skill = self.root / ".agents/skills/paper-figure-reproduction-backend"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").touch()
         self.work = self.root / "jobs/demo/_work"
         self.work.mkdir(parents=True)
 

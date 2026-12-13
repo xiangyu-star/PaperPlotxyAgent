@@ -43,6 +43,9 @@ class SupplementarySourcesTests(unittest.TestCase):
         with TemporaryDirectory() as tmp, patch("tools.literature_resolver.requests.get", side_effect=[
             response(CELL_ARTICLE, paper), response(CELL_INDEX, listing),
         ]) as get:
+            skill = Path(tmp) / ".agents/skills/paper-figure-reproduction-backend"
+            skill.mkdir(parents=True)
+            (skill / "SKILL.md").touch()
             registry = build_default_registry(Path(tmp))
             result = json.loads(registry.execute("extract_paper_sources", {"url": CELL_ARTICLE, "figure_id": "Figure 4B"}))
         self.assertEqual([call.args[0] for call in get.call_args_list], [CELL_ARTICLE, CELL_INDEX])
