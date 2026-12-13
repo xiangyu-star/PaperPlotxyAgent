@@ -2865,6 +2865,9 @@ class ReActToolAgent:
             if self._active_figure and remaining == 4:
                 guidance += ("本轮窗口还剩 4 步。优先验证已写的脚本和本阶段结果。"
                              "保留已核准的图，明确未完成的工作。")
+            if budget and budget.stage == "stage2_reconstruction" and remaining == 1:
+                guidance += ("本窗口最后一步。优先运行已有修复并核实当前画面。若还需写脚本，"
+                             "请在本轮按顺序提交写入和执行请求，并检查实际结果。")
             # Persist notices at the tail. Rewriting the system prompt on every
             # countdown step would invalidate the entire cached request prefix.
             if guidance:
@@ -3049,7 +3052,21 @@ class ReActToolAgent:
                     stalled = True
                     break
                 if step == self.max_steps:
-                    extra = budget.extension(repair_snapshot(self._case, budget.stage), checks)
+                    snapshot = repair_snapshot(self._case, budget.stage)
+                    extra = budget.extension(snapshot, checks)
+                    if not extra and fn_name == "write_job_file" and budget.stage == "stage2_reconstruction":
+                        try:
+                            written = json.loads(observation)
+                            script = Path(written["file_path"]).resolve()
+                            if (written.get("ok") and written.get("bytes_written", 0) > 0
+                                    and script.is_relative_to((self._case / "_work").resolve())
+                                    and script.suffix.lower() in {".py", ".r"} and script.is_file()):
+                                extra = budget.finish_script_window(snapshot)
+                                if extra:
+                                    guidance += ("刚写入的脚本尚未运行。先确认脚本完整且适用于当前任务，"
+                                                 "再运行并检查默认输出，画面更新后立即复核。")
+                        except (KeyError, TypeError, ValueError, OSError):
+                            pass
                     if extra:
                         self.max_steps += extra
                         guidance += (f"已记录本阶段的新成果，追加 {extra} 步完成验证。"

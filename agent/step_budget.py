@@ -262,6 +262,22 @@ class StepBudget:
                             "steps": grant, "reason": reason})
         return grant
 
+    def finish_script_window(self, files: dict[str, str]) -> int:
+        """Let the planner run and check a final repair script against a reviewed render."""
+        if (self.stage != "stage2_reconstruction" or self._borrowed or self.review_unavailable
+                or not self._last_review or not self._last_review[2] or self._idle >= 3):
+            return 0
+        current = tuple(files.get(name) for name in (PREVIEW_PNG, PREVIEW_PDF, REFERENCE_PNG))
+        if not all(current) or current != self._reviewed_candidate:
+            return 0
+        _, ceiling, reserve = WINDOWS[self.stage]
+        if self.used - self.stage_start < ceiling or self.remaining < reserve + 4:
+            return 0
+        self._borrowed = True
+        self.events.append({"stage": self.stage, "step": self.used, "event": "extend",
+                            "steps": 3, "reason": "pending_script"})
+        return 3
+
     def extension(self, files: dict[str, str], milestones: list[str]) -> int:
         """Give new evidence time to reach verification, within a shared ceiling."""
         new_files = sorted(k for k, v in files.items() if v not in self._baselines)

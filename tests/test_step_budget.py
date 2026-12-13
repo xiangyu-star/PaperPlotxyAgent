@@ -197,6 +197,44 @@ class BudgetTests(unittest.TestCase):
         self.assertTrue(result["trace"][-1]["automatic"])
         self.assertEqual(budget.events[-1]["round"], 5)
 
+    def test_last_repair_script_keeps_the_planner_for_execution_and_review(self):
+        from agent.step_budget import PREVIEW_PDF
+
+        current, digests = self._pending_render()
+        budget = self.agent._budget
+        budget.observe_layout({
+            "ok": True, "overall_score": 87, "blocking_defects": [{"id": "layer"}],
+            "reviewed_files": digests, "reviewed_pdf_content": current[PREVIEW_PDF],
+            "text_collision_audit": {"available": True},
+        })
+        budget.used -= 1
+        self.agent.max_steps = 1
+        self.agent.provider.chat_with_tools.side_effect = [
+            tool_turn(1, "write_job_file", rel_path="demo/_work/revise.py", content="print('saved')"),
+            {"role": "assistant", "content": "Check the script before running."},
+        ]
+        result = self.agent.chat_turn("repair", verbose=False)
+        self.assertEqual(result["steps_used"], 2)
+        self.assertEqual(budget.events[-1]["reason"], "pending_script")
+        self.assertEqual(budget.events[-1]["steps"], 3)
+        self.assertEqual(budget.finish_script_window(current), 0)
+        self.assertIn("脚本尚未运行", self.agent.messages[-2]["content"])
+        self.assertEqual([c["tool"] for row in result["trace"] for c in row["calls"]], ["write_job_file"])
+
+    def test_script_window_protects_downstream_budget_and_requires_current_review(self):
+        from agent.step_budget import PREVIEW_PDF
+
+        current, digests = self._pending_render()
+        budget = self.agent._budget
+        self.assertEqual(budget.finish_script_window(current), 0)
+        budget.observe_layout({"ok": True, "overall_score": 89, "blocking_defects": [{"id": "layer"}],
+                               "reviewed_files": digests, "reviewed_pdf_content": current[PREVIEW_PDF]})
+        budget.used = budget.limit - 37
+        self.assertEqual(budget.finish_script_window(current), 0)
+        budget.used -= 1
+        self.assertEqual(budget.finish_script_window(current), 3)
+        self.assertEqual(budget.visual_repair_window(current), 0)
+
     def test_handoff_review_never_approves_by_score_and_can_repair_once(self):
         from agent.react_tool_agent import stage_issue
         from agent.step_budget import PREVIEW_PDF
