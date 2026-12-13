@@ -228,6 +228,21 @@ class ReproductionTests(unittest.TestCase):
         registry.active_work = self.root / "jobs/other/_work"
         self.assertIn("error", json.loads(registry.execute("inspect_workbook", args)))
 
+    def test_long_script_output_keeps_final_error_and_summary(self):
+        registry = build_default_registry(self.root)
+        script = self.work / "failing.py"
+        script.write_text("import sys\nprint('a'*5000, 'final marker')\n"
+                          "print('warning'*1000, file=sys.stderr)\nraise ValueError('bad option')\n")
+        raw = registry.execute("run_job_script", {"script_path": str(script)})
+        result = json.loads(raw)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["last_frame_line"], 4)
+        self.assertEqual(result["failure_kind"], "ValueError")
+        self.assertIn("final marker", result["stdout"])
+        self.assertIn("ValueError: bad option", result["stderr"])
+        self.assertLessEqual(len(result["stderr"]), 4000)
+        self.assertNotIn("bad option", raw[:220])
+
     def test_attachment_list_without_unpacking_or_clobbering(self):
         from contextlib import nullcontext
         buf = io.BytesIO()

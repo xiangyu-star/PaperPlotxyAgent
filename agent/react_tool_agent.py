@@ -881,13 +881,29 @@ def build_default_registry(
                 errors="replace",
                 timeout=min(max(int(timeout_seconds), 5), 300),
             )
+            diagnostics = {}
+            if proc.returncode:
+                # Keep the exception category and source line visible in short
+                # observation logs without echoing raw stderr to the console.
+                classes = re.findall(r"(?m)^([A-Za-z_][.\w]*(?:Error|Exception|Interrupt))(?::|$)", proc.stderr)
+                lines = re.findall(r'File "[^"]+", line (\d+)', proc.stderr)
+                diagnostics["failure_kind"] = classes[-1] if classes else "script_exit"
+                if lines:
+                    diagnostics["last_frame_line"] = int(lines[-1])
+
+            def excerpt(text: str) -> str:
+                if len(text) <= 4000:
+                    return text
+                return text[:1450] + "\n[output shortened]\n" + text[-2500:]
+
             return {
                 "ok": proc.returncode == 0,
                 "exit_code": proc.returncode,
+                **diagnostics,
                 "command": cmd,
                 "workdir": str(wd),
-                "stdout": proc.stdout[:4000],
-                "stderr": proc.stderr[:4000],
+                "stdout": excerpt(proc.stdout),
+                "stderr": excerpt(proc.stderr),
             }
         except subprocess.TimeoutExpired:
             return {"ok": False, "error": f"Execution timed out after {timeout_seconds}s"}
