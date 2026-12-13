@@ -28,6 +28,7 @@ from typing import Any, Callable
 
 from tools.script_process import run_script
 from tools.parameter_probe import probe_parameters
+from tools.text_search import text_hits
 from providers.openai_provider import OpenAIProvider, request_failure
 from skills_runtime.backend_skill_bridge import BackendSkillBridge
 from tools.job_manager import JobManager
@@ -617,7 +618,7 @@ def build_default_registry(
             rx = re.compile(re.escape(query), re.IGNORECASE)
 
         skip_parts = {".git", "__pycache__", ".venv", "venv", "node_modules"}
-        text_exts = {".r", ".py", ".rmd", ".md", ".txt", ".json", ".tsv", ".csv", ".html", ".css", ".yml", ".yaml", ".ipynb", ".sh", ".xml", ".nxml", ".jats"}
+        text_exts = {".r", ".py", ".rmd", ".md", ".txt", ".json", ".tsv", ".csv", ".html", ".htm", ".css", ".yml", ".yaml", ".ipynb", ".sh", ".xml", ".nxml", ".jats"}
         # A caller may explicitly inspect a truncated catalogue, but recursive
         # searches must never treat it as a complete source.
         prefix = bool(target.is_file() and target.is_relative_to(_active_case()) and
@@ -649,33 +650,23 @@ def build_default_registry(
                     skipped.append({"file": p.relative_to(root).as_posix(), "reason": "unsupported or symbolic link"})
                 continue
             try:
-                if p.stat().st_size > 16_000_000:
+                if not target.is_file() and p.stat().st_size > 256_000_000:
                     if len(skipped) < 10:
-                        skipped.append({"file": p.relative_to(root).as_posix(), "reason": "file exceeds 16 MB"})
+                        skipped.append({"file": p.relative_to(root).as_posix(),
+                                        "reason": "Large file. Pass its path as rel_dir to search directly."})
+                    scope["skipped_large_files"] = True
                     continue
-                lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+                with p.open(encoding="utf-8", errors="replace") as stream:
+                    for item in text_hits(stream, rx, scope):
+                        hits.append({"file": p.relative_to(root).as_posix(), **item})
+                        if len(hits) >= limit:
+                            return {"ok": True, **scope, "query": query, "hit_count": len(hits),
+                                    "truncated": True, "hits": hits}
             except OSError:
                 if len(skipped) < 10:
                     skipped.append({"file": p.relative_to(root).as_posix(), "reason": "read error"})
-                continue
-            for idx, line in enumerate(lines, 1):
-                shown_until = -1
-                for match in rx.finditer(line):
-                    if match.start() < shown_until:
-                        continue
-                    left = max(0, min(match.start() - 90, len(line) - 260))
-                    shown_until = left + 260
-                    hits.append(
-                        {
-                            "file": p.relative_to(root).as_posix(),
-                            "line": idx,
-                            "column": match.start() + 1,
-                            "text": line[left:shown_until],
-                        }
-                    )
-                    if len(hits) >= limit:
-                        return {"ok": True, **scope, "query": query, "hit_count": len(hits), "truncated": True, "hits": hits}
-        return {"ok": True, **scope, "query": query, "hit_count": len(hits), "truncated": prefix, "hits": hits, "skipped_examples": skipped}
+        return {"ok": True, **scope, "query": query, "hit_count": len(hits),
+                "truncated": prefix or scope.get("skipped_large_files", False), "hits": hits, "skipped_examples": skipped}
 
     def _read_local_file(file_path: str, start_line: int = 1, end_line: int = 350, start_column: int = 1) -> dict:
         p = _resolve_path(file_path)
@@ -890,7 +881,7 @@ def build_default_registry(
             size = partial.stat().st_size if partial.exists() else 0
             result = {"ok": False, "error": reason, "partial_bytes": size,
                       "resumable": bool(size and validator.is_file() and validator.stat().st_size)}
-            if received_text and 0 < size <= 16_000_000:
+            if received_text and size:
                 result.update(partial_text_path=str(partial), incomplete_source=True,
                               note="Search this exact partial_text_path with search_workspace_text before restarting "
                                    "a large catalogue. Use hits as leads only. No hit cannot rule out a match.")

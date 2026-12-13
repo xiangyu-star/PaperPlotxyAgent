@@ -553,6 +553,28 @@ class ReproductionTests(unittest.TestCase):
             self.assertEqual(len(hits), 1)
             self.assertTrue(hits[0]["caption"].endswith(ending))
 
+    def test_catalogue_beyond_16mb_and_across_unicode_windows(self):
+        registry = build_default_registry(self.root)
+        source = self.work / "catalogue.htm"
+        with source.open("wb") as f:
+            for _ in range(17000):
+                f.write(b"A" * 1000 + b"\r\n")
+            f.write(("甲" * 262140 + "CrossBoundary" + "乙" * 270000 + "\r\nLast").encode())
+        args = {"rel_dir": str(self.work), "query": "CrossBoundary|^Last$"}
+        result = json.loads(registry.execute("search_workspace_text", args))
+        self.assertFalse(result["truncated"])
+        self.assertEqual([(h["line"], h["column"]) for h in result["hits"]], [(17001, 262141), (17002, 1)])
+        self.assertIn("CrossBoundary", result["hits"][0]["text"])
+        self.assertIn("long_line_note", result)
+        self.assertFalse(result["skipped_examples"])
+
+    def test_window_boundaries_do_not_introduce_line_anchors(self):
+        import re
+        from tools.text_search import text_hits
+        line = "x" * 262144 + "x" * 262144
+        hits = list(text_hits(io.StringIO(line), re.compile("^x|x$"), {}))
+        self.assertEqual([hit["column"] for hit in hits], [1, len(line)])
+
     def test_xml_hits_and_continuation_on_long_unwrapped_lines(self):
         registry = build_default_registry(self.root)
         source = self.work / "article.nxml"
