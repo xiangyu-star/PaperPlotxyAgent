@@ -720,6 +720,23 @@ class ReproductionTests(unittest.TestCase):
             self.assertIn("toggle", release["audit_stderr"])
             self.assertFalse((self.case / "release").exists())
 
+    def test_planner_defers_release_before_reports(self):
+        from agent.step_budget import StepBudget
+        agent = ReActToolAgent(project_root=self.root, provider=Mock())
+        def names():
+            return {item["function"]["name"] for item in agent._planner_tools()}
+        original = names()
+        self.assertIn("build_release_zip", original)
+        agent._budget = StepBudget()
+        for stage in ("stage1_discovery", "stage2_reconstruction"):
+            agent._budget.start_stage(stage)
+            self.assertFalse(names() & {"build_release_zip", "audit_backend_package", "render_bilingual_reports"})
+            self.assertIn("visual_critique_figures", names())
+        agent._budget.start_stage("stage3_manuals")
+        self.assertEqual(names(), original - {"build_release_zip"})
+        agent._budget.start_stage("stage4_audit_release")
+        self.assertEqual(names(), original)
+
     def test_manual_handoff_only_after_current_package_render(self):
         from agent.step_budget import StepBudget
         for current, passed, expected in [(True, True, 1), (False, True, 2), (True, False, 2)]:

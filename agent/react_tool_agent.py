@@ -111,7 +111,7 @@ DEFAULT_SYSTEM_PROMPT = (
     "NEVER push annotations out to a distant outer halo, and NEVER invent leader lines/connector ticks that do not exist in the published reference! "
     "NEVER finalize or build the release ZIP while `visual_critique_figures` returns `verdict == 'NEEDS_REFINEMENT'` and `convergence_status == 'REFINING'`. "
     "Omit corner letters (`a`/`b`/`c`/`d`) by default (`panel_tag = \"\"`).\n"
-    "     * Line weights at 1:1 native PDF scale: uniform crisp **0.5–0.75 pt** for axis spines, ticks, borders, and track dividers; >= **0.25 pt** for fine interior curves/ribbons.\n"
+    "     * Line weights at 1:1 native PDF scale: default **0.5–0.75 pt** for ordinary spines, ticks and borders. Measure intentionally distinct dividers against the reference, preserving their relative weight at the same plot scale. Check for half-covered strokes at shared axes; >= **0.25 pt** for fine interior curves/ribbons.\n"
     "     * Adobe Illustrator live-editable vector PDF: in Python ALWAYS set `matplotlib.rcParams['pdf.fonttype'] = 42`, `ps.fonttype = 42`, `svg.fonttype = 'none'` (NEVER Type 3!). In R prefer `grDevices::pdf(..., family='Helvetica', useDingbats=FALSE)` (pure vector, live editable text, no `q`-glyph circles) or `cairo_pdf()` when UTF-8/system fonts are required. Export PNG preview at **300 DPI** (RGB).\n"
     "   - Always render offline HTML via `render_bilingual_reports` (which verifies zero leaked raw HTML and synced GSEA CSS), pass `audit_backend_package` with 0 ERROR / 0 WARNING, and package with `build_release_zip`.\n"
     "8. Be disciplined with tool budget: never scrape Google/Bing/DuckDuckGo or repeat 403 URLs; use scholarly APIs (`resolve_paper_metadata`, "
@@ -2030,6 +2030,18 @@ class ReActToolAgent:
         self.trace.extend(trace)
         return {"status": "completed", "steps_used": 0, "trace": trace, "final_answer": answer}, ""
 
+    def _planner_tools(self) -> list[dict]:
+        """Expose whole-package checks only when the manuals can actually exist."""
+        tools = self.registry.openai_tools()
+        if not self._budget:
+            return tools
+        deferred = {
+            "stage1_discovery": {"render_bilingual_reports", "audit_backend_package", "build_release_zip"},
+            "stage2_reconstruction": {"render_bilingual_reports", "audit_backend_package", "build_release_zip"},
+            "stage3_manuals": {"build_release_zip"},
+        }.get(self._budget.stage, set())
+        return [tool for tool in tools if tool["function"]["name"] not in deferred]
+
     def chat_turn(self, user_message: str, verbose: bool = True) -> dict:
         """Append a user turn to the ongoing conversation and run the ReAct tool loop."""
         self.messages.append({"role": "user", "content": user_message})
@@ -2060,7 +2072,7 @@ class ReActToolAgent:
             messages = bounded_context(self.messages)
             assistant_msg = self.provider.chat_with_tools(
                 messages=messages,
-                tools=self.registry.openai_tools(),
+                tools=self._planner_tools(),
                 tool_choice="auto",
             )
             self.messages.append(assistant_msg)
@@ -2261,10 +2273,10 @@ class ReActToolAgent:
                     f"1) 调用 scaffold_backend_case 在 jobs/{slug}/package 创建 `{delivery_profile}` 规范骨架"
                     + (f"（reference_package='{reference_package}'）" if reference_package else "")
                     + "；统一内部文件名：`figure_ref/original_figure.png`、`example_output/preview.<role>.<ext>`；\n"
-                    "2) **忠实沿用作者官方脚本的核心绘图原语、轨道层次、扇区/面板顺序与统计逻辑**，在此基础上设计并真实接入 **80–100 个有意义的 PlotXY 参数**，将实际参数逐项写到 backend_contract.json 的 parameters 数组（name、group、default、type、meaning、meaning_cn），移除模板占位参数（分 >=5 组），默认不画论文子图角标（`panel_tag=''`），轴线与边框保持纤细统一（0.5–0.8 pt）；\n"
+                    "2) **忠实沿用作者官方脚本的核心绘图原语、轨道层次、扇区/面板顺序与统计逻辑**，在此基础上设计并真实接入 **80–100 个有意义的 PlotXY 参数**，将实际参数逐项写到 backend_contract.json 的 parameters 数组（name、group、default、type、meaning、meaning_cn），移除模板占位参数（分 >=5 组），默认不画论文子图角标（`panel_tag=''`），普通轴线和边框默认 0.5–0.75 pt，按原图独立校准强调分隔线的可见粗细，核对相邻图层是否遮住边界的一半；\n"
                     "3) 确保 plot 的 --config 支持外部空 JSON 对象 {} 使用默认值，两个入口均能在空 example_output 中独立复现。将测试覆盖值写入工作目录 _work/overrides.json，跑通默认入口与 `--config ../_work/overrides.json` 回放，并在 `_work/` 做代表性参数改动实测，最后恢复默认出图并核对关键数据表；\n"
                     "4) **强制执行多模态视觉自检闭环**：调用 `visual_critique_figures(generated_image='jobs/" + slug + "/package/example_output/preview.png', reference_image='jobs/" + slug + "/package/figure_ref/original_figure.png', output_dir='jobs/" + slug + "/_work/visual_audit', round_index=1, ...)`；"
-                    "仔细阅读自动裁切的 `H1`–`H4` 差异热点与 `blocking_defects`，逐条修改 `plot.R`/`plot.py` 重画，再次调用 `visual_critique_figures(..., round_index=2)`（若仍为 `NEEDS_REFINEMENT` 继续 `round_index=3`），直至 `verdict=='PASS'` 或所有可修视觉缺陷全部清零！切勿编造数据迎合视觉。"
+                    "仔细阅读自动裁切的 `H1`–`H4` 差异热点与 `blocking_defects`，逐条修改 `plot.R`/`plot.py` 重画，再次调用 `visual_critique_figures(..., round_index=2)`（若仍为 `NEEDS_REFINEMENT` 继续 `round_index=3`），直至 `verdict=='PASS'` 或所有可修视觉缺陷全部清零！切勿编造数据迎合视觉。当前阶段只处理数据、绘图、参数和回放。双语手册与完整交付审计由后续阶段执行。验证后列出产物、视觉结论及数据边界并结束本阶段。"
                 ),
             ),
             (
