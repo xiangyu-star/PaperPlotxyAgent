@@ -58,6 +58,10 @@ class BlindTrialTests(unittest.TestCase):
             page = render(root)
             self.assertIn("需复测", page)
             self.assertIn("已确认", page)
+            (case / "host_review.json").write_text(json.dumps({
+                **stamp, "outcome": "RETEST", "visual": "CONFIRMED", "reviewed_files": {}}))
+            self.assertNotIn("已确认", render(root))
+            self.assertIn("图已更新，待复核", render(root))
             (case / "inputs.json").write_text(json.dumps({**stamp, "image_id": "sha256:new"}))
             self.assertNotIn("需复测", render(root))
             self.assertNotIn("已确认", render(root))

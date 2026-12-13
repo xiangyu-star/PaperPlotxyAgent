@@ -81,6 +81,14 @@ def visual_status(job, review):
             ("PASSED", "CONVERGED_READY_FOR_RELEASE") or any(counts)):
         return "待修正", text
     reviewed = review.get("reviewed_files") or {}
+    if not matches_render(job, reviewed):
+        return "需重新评审", text
+    return "视觉通过", text
+
+
+def matches_render(job, reviewed):
+    if not isinstance(reviewed, dict):
+        return False
     for name in ("example_output/preview.png", "example_output/preview.pdf", "figure_ref/original_figure.png"):
         try:
             with (job / "package" / name).open("rb") as handle:
@@ -88,10 +96,10 @@ def visual_status(job, review):
                 for chunk in iter(lambda: handle.read(1024 * 1024), b""):
                     digest.update(chunk)
                 if digest.hexdigest() != reviewed.get(name):
-                    return "需重新评审", text
+                    return False
         except OSError:
-            return "需重新评审", text
-    return "视觉通过", text
+            return False
+    return True
 
 
 def reviews(work):
@@ -175,6 +183,9 @@ def summarize(case):
         review_label = {"RETEST": "需复测", "CONSISTENT": "输入核对一致",
                         "PARTIAL": "部分核实"}.get(review.get("outcome"), "待核实")
         host_visual = {"RETEST": "需复测", "CONFIRMED": "已确认"}.get(review.get("visual"), "未复核")
+        if (host_visual == "已确认" and "reviewed_files" in review
+                and not matches_render(job, review["reviewed_files"])):
+            host_visual = "图已更新，待复核"
     rounds = [read(p) for p in reviews(work)]
     visual, typography = visual_status(job, rounds[-1] if rounds else {})
     scores = [item.get("overall_score", "—") for item in sorted(rounds, key=lambda item: item.get("round_index", 0))]
