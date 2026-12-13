@@ -26,6 +26,7 @@ from typing import Any
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
+from tools.crop_context import source_context
 from tools.pdf_text_audit import audit_pdf_text_collisions, render_text_collision_grid
 
 
@@ -62,6 +63,7 @@ STRICT RULES:
 Return ONLY a valid JSON object (no markdown prose outside JSON) with this exact schema:
 {
   "verdict": "NEEDS_REFINEMENT" | "PASS",
+  "reference_extent": "complete" | "incomplete" | "uncertain" | "unavailable",
   "overall_score": 0-100,
   "dimension_scores": {
     "global_orientation_and_geometry": 0-100,
@@ -409,6 +411,7 @@ def critique_figure_pair(
     output_dir: str | Path,
     round_index: int = 1,
     figure_context: str = "",
+    source_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Run deterministic diff cropping + multimodal LLM visual QA critique and persist report."""
     out_dir = Path(output_dir).resolve()
@@ -482,6 +485,27 @@ def critique_figure_pair(
             ("text_collision_grid (2x2 zoomed T1-T4 PDF text-overlap/clipping crops with red boxes)", collision_grid_path)
         )
 
+    context = {}
+    if source_dir:
+        try:
+            context = source_context(source_dir, Path(reference_image), round_dir / "source_context.png")
+        except (OSError, ValueError, Image.DecompressionBombError):
+            context = {}
+    if context:
+        image_inputs.append(("Original source context (magenta edge ticks mark crop limits)", context["context"]))
+        user_prompt += (
+            "\nBefore scoring, inspect the wider original source. Magenta ticks in the outer border "
+            "mark the four limits of the supplied reference crop. Compare the content outside those "
+            "limits with the cropped reference. Check the full extent of the requested panel, especially "
+            "axis titles, rotated labels, legends, multi-panel groups and scale bars. Do not require "
+            "neighboring panels, panel letters or elements explicitly excluded by the user. If relevant content is cut off, set reference_extent "
+            "to incomplete and describe the missing items in blocking_defects. Require recropping from "
+            "the source, updating the drawing and repeating review. For ambiguous boundaries return "
+            "uncertain. If complete return complete."
+        )
+    else:
+        user_prompt += "\nNo wider source available. Set reference_extent to unavailable."
+
     raw_response = provider.analyze_images_prompt(
         image_paths=image_inputs,
         user_prompt=user_prompt,
@@ -494,6 +518,19 @@ def critique_figure_pair(
     # Enforce strict verdict consistency:
     # 1. NEVER PASS if PDF text-collision audit found overlapping or clipped labels!
     blocking = list(critique.get("blocking_defects") or [])
+    extent = critique.get("reference_extent") if context else "unavailable"
+    if context and extent != "complete":
+        if extent != "incomplete":
+            extent = "uncertain"
+        blocking.insert(0, {
+            "id": "V_REFERENCE_EXTENT", "priority": "high", "region": "source_context.png",
+            "category": "reference_extent",
+            "reference_observation": "Check all margins against the full published figure.",
+            "generated_observation": f"Reference crop is {extent}.",
+            "fix_instruction": "Inspect the source at the reported crop coordinates. Include all "
+                               "required titles, labels and panels, exclude neighboring content. "
+                               "Update the reference and plot together, then repeat review.",
+        })
     col_cnt = int(text_audit.get("collision_count", 0) or 0)
     clip_cnt = int(text_audit.get("clipped_count", 0) or 0)
     has_text_fail = bool(text_audit.get("available")) and (col_cnt > 0 or clip_cnt > 0)
@@ -552,7 +589,11 @@ def critique_figure_pair(
     if collision_grid_path:
         artifacts_out["text_collision_grid"] = collision_grid_path
 
+    if context:
+        artifacts_out["source_context"] = context["context"]
     result = {
+        "reference_extent": extent,
+        "source_crop": context,
         "ok": not critique.get("parse_error", False),
         "reviewed_files": {
             f"{folder}/{path.name}": hashlib.sha256(path.read_bytes()).hexdigest()
