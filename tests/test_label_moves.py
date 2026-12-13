@@ -4,7 +4,9 @@ import tempfile
 
 import pymupdf
 
-from tools.pdf_text_audit import suggest_text_move, _sat_overlap_depth, audit_pdf_text_collisions
+from tools.pdf_text_audit import (
+    _baseline_runs, _sat_overlap_depth, audit_pdf_text_collisions, suggest_text_move,
+)
 
 
 def box(x, y, w=5, h=5, vertical=False):
@@ -14,6 +16,56 @@ def box(x, y, w=5, h=5, vertical=False):
 
 
 class LabelMoves(unittest.TestCase):
+    def test_split_rotated_ticks_and_staggered_headers_but_keep_inline_subscripts(self):
+        def span(text, x, y, size=10):
+            return {"size": size, "chars": [{"c": c, "origin": (x, y)} for c in text]}
+
+        def runs(spans, direction):
+            return ["".join(ch["c"] for ch in run)
+                    for run in _baseline_runs({"spans": spans}, direction)]
+
+        ticks = span("0", 7, 20)
+        ticks["chars"].extend(span("2.5", 14, 20)["chars"])
+        self.assertEqual(runs([ticks], (0, -1)), ["0", "2.5"])
+        headers = [span("Unit", 1, 20), span("Label", 22, 16)]
+        self.assertEqual(runs(headers, (1, 0)), ["Unit", "Label"])
+        inline = [span("Log", 0, 10), span("2", 15, 13, 7),
+                  span("fold", 19, 10), span("x", 39, 7, 7), span("0", 42, 4)]
+        self.assertEqual(runs(inline, (1, 0)), ["Log2foldx", "0"])
+
+    @unittest.skipUnless(hasattr(pymupdf, "TEXT_ACCURATE_BBOXES"), "requires glyph bounds")
+    def test_distant_descender_does_not_raise_a_false_collision(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "offset.pdf"
+            for y, collisions in [(33.1, 0), (30, 1)]:
+                with pymupdf.open() as doc:
+                    page = doc.new_page(width=150, height=100)
+                    page.insert_text((20, 25), "Glyphs", fontsize=10)
+                    page.insert_text((46, y), "Heading", fontsize=10)
+                    doc.save(path)
+                result = audit_pdf_text_collisions(path)
+                self.assertEqual(result["total_labels"], 2)
+                self.assertEqual(result["collision_count"], collisions)
+
+    def test_shared_anchors_rank_repeated_titles_by_location_and_actual_conflicts(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "crossing.pdf"
+            with pymupdf.open() as doc:
+                page = doc.new_page(width=220, height=120)
+                for x, rows in [(73, [35, 45]), (173, [35, 45, 55])]:
+                    for y in rows:
+                        page.insert_text((x - 10, y), "XX", fontsize=8)
+                    page.insert_text((x, 60), "ABCDEFG", fontsize=10, rotate=90)
+                doc.save(path)
+            result = audit_pdf_text_collisions(path)
+            self.assertEqual(result["collision_count"], 5)
+            first, second = result["shared_anchors"]
+            self.assertEqual([first["collision_count"], second["collision_count"]], [3, 2])
+            self.assertEqual(first["label"], second["label"])
+            self.assertAlmostEqual(first["anchor_pt"][0] - second["anchor_pt"][0], 100)
+            self.assertAlmostEqual(first["page_clearance_pt"]["right"], 46.8, places=1)
+            self.assertEqual(result["candidate_moves"][0]["anchor_pt"], first["anchor_pt"])
+
     def test_glyph_crossing_inside_box_tolerance_excludes_bearings_and_full_bleed_lines(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "edge.pdf"

@@ -13,6 +13,59 @@ from skills_runtime.backend_skill_bridge import BackendSkillBridge
 
 
 class BlindTrialTests(unittest.TestCase):
+    @staticmethod
+    def receipts(status="COMPLETED", verified=3):
+        profile = {"model": "fixture", "reasoning_effort": "high", "verify_response": True}
+        record = {"task": ["react-pipeline", "paper", "Figure 1", "--allow-published-geometry"],
+                  "provider": profile}
+        usage = {"verified_responses": verified} if verified is not None else {}
+        report = {"case_name": "trial", "paper_query": "paper", "figure_id": "Figure 1",
+                  "allow_published_geometry": True, "overall_status": status,
+                  "provider": dict(profile), "budget": {"reported_tokens": dict(usage)}}
+        progress = {"status": status, "budget": {"reported_tokens": dict(usage)}}
+        return record, report, progress
+
+    def test_receipt_matches_assigned_paper_panel_and_geometry_mode(self):
+        record, report, progress = self.receipts()
+        self.assertEqual(blind.validate_receipt(record, report, progress), "COMPLETED")
+        for field, value in (("paper_query", "other"), ("figure_id", "Figure 2"),
+                             ("case_name", "previous"), ("allow_published_geometry", False)):
+            with self.subTest(field=field), self.assertRaises(RuntimeError):
+                blind.validate_receipt(record, {**report, field: value}, progress)
+        with self.assertRaises(RuntimeError):
+            blind.validate_receipt(record, report, {**progress, "status": "RUNNING"})
+        record["task"].pop()
+        report["allow_published_geometry"] = False
+        self.assertEqual(blind.validate_receipt(record, report, progress), "COMPLETED")
+
+    def test_receipt_rejects_runtime_drift_and_unverified_responses(self):
+        for field, value in (("model", "other"), ("reasoning_effort", "low"), ("verify_response", False)):
+            record, report, progress = self.receipts()
+            report["provider"][field] = value
+            with self.subTest(field=field), self.assertRaises(blind.ModelProfileMismatch):
+                blind.validate_receipt(record, report, progress)
+        for verified in (None, 0, -1, True, "1"):
+            with self.subTest(verified=verified), self.assertRaises(blind.ModelProfileMismatch):
+                blind.validate_receipt(*self.receipts(verified=verified))
+        for side in (1, 2):
+            receipts = self.receipts(status="ERROR")
+            receipts[side]["budget"]["reported_tokens"]["profile_mismatch"] = True
+            with self.subTest(side=side), self.assertRaises(blind.ModelProfileMismatch):
+                blind.validate_receipt(*receipts)
+        record, report, progress = self.receipts()
+        progress["budget"]["reported_tokens"]["verified_responses"] += 1
+        with self.assertRaises(RuntimeError):
+            blind.validate_receipt(record, report, progress)
+
+    def test_first_request_failure_preserves_status_without_claiming_verification(self):
+        for status in ("ERROR", "QUOTA_EXHAUSTED", "TOKEN_BUDGET_REACHED"):
+            record, report, progress = self.receipts(status, verified=None)
+            self.assertEqual(blind.validate_receipt(record, report, progress), status)
+            for receipt in (report, progress):
+                receipt["budget"]["reported_tokens"]["unreported_responses"] = 1
+            with self.assertRaises(blind.ModelProfileMismatch):
+                blind.validate_receipt(record, report, progress)
+
     def test_report_distinguishes_process_images_from_verified_downloads(self):
         from scripts.blind_summary import render
         with tempfile.TemporaryDirectory() as tmp:

@@ -36,6 +36,8 @@ class StepBudget:
     _type_scores: list[float] = field(default_factory=list)
     _reviewed_candidate: tuple[str, str, str] | None = None
     _reviewed_candidates: set[tuple[str, str, str]] = field(default_factory=set)
+    _last_review: tuple[str, float, int] | None = None
+    _improving_review: bool = False
     _borrowed: bool = False
     _baselines: set[str] = field(default_factory=set)
 
@@ -53,6 +55,8 @@ class StepBudget:
         self._type_scores.clear()
         self._reviewed_candidate = None
         self._reviewed_candidates.clear()
+        self._last_review = None
+        self._improving_review = False
         self._borrowed = False
         self._baselines.clear()
 
@@ -148,6 +152,21 @@ class StepBudget:
             return ""
         self._reviewed_candidate = candidate
         self._reviewed_candidates.add(candidate)
+        # A corrected track, scale or legend can still need one more pass after
+        # the text reaches zero collisions. Compare only the same reference.
+        previous_review = self._last_review
+        overall = review.get("overall_score")
+        defects = review.get("blocking_defects") or []
+        self._last_review = None
+        self._improving_review = False
+        if candidate[2] and isinstance(overall, (float, int)) and isinstance(defects, list):
+            self._last_review = (candidate[2], overall, len(defects))
+            if previous_review and previous_review[0] == candidate[2] and defects:
+                _, old_score, old_count = previous_review
+                self._improving_review = (
+                    overall >= old_score and len(defects) < old_count
+                    or overall >= old_score + 4 and len(defects) <= old_count
+                )
         audit = review.get("text_collision_audit") or {}
         if not audit.get("available"):
             self._labels.clear()
@@ -194,7 +213,7 @@ class StepBudget:
             return 0
         chunk, ceiling, reserve = WINDOWS[self.stage]
         grant = self.repair_window(chunk)
-        layout_grant = False
+        reason = ""
         # A fresh, reviewed render may need one final local repair. Keep
         # downstream steps and a no-tool handoff intact, even at the limit.
         reviewed = self._reviewed_candidate
@@ -203,13 +222,14 @@ class StepBudget:
                 and not self._borrowed and {PREVIEW_PNG, PREVIEW_PDF}.intersection(new_files)
                 and reviewed and files.get(PREVIEW_PNG) == reviewed[0]
                 and (not reviewed[1] or files.get(PREVIEW_PDF) == reviewed[1])
-                and self._labels and sum(self._labels[-1])):
+                and self._labels and (sum(self._labels[-1]) or self._improving_review)):
             grant = min(chunk, self.remaining - reserve - 1)
             if grant > 0:
-                self._borrowed = layout_grant = True
+                self._borrowed = True
+                reason = "reviewed_layout_repair" if sum(self._labels[-1]) else "visual_progress"
         if grant <= 0 or self._idle >= 3:
             return 0
         self.events.append({"stage": self.stage, "step": self.used, "event": "extend",
                             "steps": grant, "changed": new_files[:8], "checks": new_checks,
-                            **({"reason": "reviewed_layout_repair"} if layout_grant else {})})
+                            **({"reason": reason} if reason else {})})
         return grant

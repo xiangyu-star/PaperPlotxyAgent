@@ -25,6 +25,7 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import parse_qs, urlsplit
 
 from tools.script_process import run_script
 from tools.parameter_probe import probe_parameters
@@ -981,12 +982,27 @@ def build_default_registry(
                         document["html_hint"] = ("No static table. Check caption and image sources if needed. "
                                                  "Do not require an HTML table to process independent source data.")
                 digest = hashlib.sha256()
+                expected_md5 = parse_qs(urlsplit(target_url).query).get("md5", [""])[0]
+                checksum = (hashlib.md5(usedforsecurity=False)
+                            if re.fullmatch(r"[a-fA-F0-9]{32}", expected_md5) else None)
                 with partial.open("rb") as stream:
                     header = stream.read(65536)
                     digest.update(header)
+                    if checksum:
+                        checksum.update(header)
                     for block in iter(lambda: stream.read(1024 * 1024), b""):
                         digest.update(block)
+                        if checksum:
+                            checksum.update(block)
                 inventory = {**document, **_compression_hint(header)}
+                if target.suffix.lower() == ".pdf" and b"%PDF-" not in header[:1024]:
+                    validator.write_text("", encoding="utf-8")
+                    return interrupted("Missing PDF header. Check the landing page or a listed archive copy.")
+                if checksum:
+                    if checksum.hexdigest() != expected_md5.lower():
+                        validator.write_text("", encoding="utf-8")
+                        return interrupted("File does not match the advertised MD5. Check the source version.")
+                    inventory["md5_verified"] = True
                 if target.suffix.lower() == ".zip":
                     from tools.workbook_preview import workbook_inventory
                     try:
@@ -1070,6 +1086,7 @@ def build_default_registry(
                 "clipped_ink": [{"label": x["text"], "edge": x["edge"], "pt": x["ink_beyond_pt"]}
                                 for x in result.get("clipped_labels", []) if "ink_beyond_pt" in x][:5],
                 "candidate_moves_right_down_pt": result.get("candidate_moves", [])[:5],
+                "shared_anchors": result.get("shared_anchors", [])[:5],
                 "note": "Diagnostic only. First and final visual reviews remain mandatory.",
             }
         except Exception as error:
@@ -1643,10 +1660,10 @@ def build_default_registry(
         parameters={
             "type": "object",
             "properties": {
-                "pmcid": {"type": "string", "description": "PubMed Central ID (e.g., 'PMC8526459'), if known."},
+                "pmcid": {"type": "string", "description": "PubMed Central ID, if known."},
                 "doi": {"type": "string", "description": "Paper DOI, if known."},
                 "url": {"type": "string", "description": "Direct article URL fallback, optional."},
-                "figure_id": {"type": "string", "description": "Target figure/panel identifier (e.g., 'Figure 7A')."},
+                "figure_id": {"type": "string", "description": "Target figure and panel from the task."},
             },
         },
         handler=_extract_paper_sources,
@@ -1724,7 +1741,7 @@ def build_default_registry(
             "type": "object",
             "properties": {
                 "repo_path": {"type": "string", "description": "Local path to the cloned repository."},
-                "figure_hint": {"type": "string", "description": "Optional figure keyword (e.g., 'Fig7' or 'Figure 7A') to highlight matching filenames."},
+                "figure_hint": {"type": "string", "description": "Optional target figure identifier to highlight matching filenames."},
             },
             "required": ["repo_path"],
         },
@@ -1812,7 +1829,7 @@ def build_default_registry(
                 "layout_offset": {"type": "integer", "minimum": 0, "description": "Continue at next_offset in layout mode."},
                 "start_page": {"type": "integer", "description": "1-based start page (ignored when search_query is set)."},
                 "end_page": {"type": "integer", "description": "1-based end page (max 8 pages per read)."},
-                "search_query": {"type": "string", "description": "Optional keyword to search across all pages (e.g., 'Figure 7', 'github', 'GSE', 'STAR Methods')."},
+                "search_query": {"type": "string", "description": "Optional keyword to search across all pages (e.g., 'github', 'GSE', 'STAR Methods')."},
             },
             "required": ["file_path"],
         },
@@ -1826,7 +1843,7 @@ def build_default_registry(
         parameters={
             "type": "object",
             "properties": {
-                "rel_path": {"type": "string", "description": "Path relative to jobs/ (e.g., 'tnbc_fig7a/package/plot.R')."},
+                "rel_path": {"type": "string", "description": "Path relative to jobs/ (e.g., '<case>/package/plot.R')."},
                 "content": {"type": "string", "description": "UTF-8 text. For long files send short chunks."},
                 "append": {"type": "boolean", "description": "False for first chunk, true for later chunks. Include newlines."},
             },
@@ -1842,7 +1859,7 @@ def build_default_registry(
         parameters={
             "type": "object",
             "properties": {
-                "rel_path": {"type": "string", "description": "Path relative to jobs/ (e.g., 'nature2026_3d_fig4d/package/rank_scatter_gsea_cn.Rmd')."},
+                "rel_path": {"type": "string", "description": "Path relative to jobs/ (e.g., '<case>/package/<plot_family>_cn.Rmd')."},
             },
             "required": ["rel_path"],
         },
@@ -1926,10 +1943,10 @@ def build_default_registry(
             "type": "object",
             "properties": {
                 "case_name": {"type": "string", "description": "Short folder slug under jobs/."},
-                "paper": {"type": "string", "description": "Paper identity (e.g., 'Neiswender et al., Nature 2026')."},
+                "paper": {"type": "string", "description": "Paper identity including first author, journal and year."},
                 "doi": {"type": "string", "description": "Paper DOI."},
-                "panel": {"type": "string", "description": "Figure panel (e.g., 'Figure 4d')."},
-                "plot_family": {"type": "string", "description": "Concise plot family slug (e.g., 'rank_scatter_gsea')."},
+                "panel": {"type": "string", "description": "Figure identifier and panel from the task."},
+                "plot_family": {"type": "string", "description": "Concise plot family slug in snake_case."},
                 "language": {"type": "string", "enum": ["R", "Python"], "description": "Backend implementation language."},
                 "delivery_profile": {"type": "string", "enum": ["compact", "evidence"], "description": "Delivery profile (default 'compact')."},
                 "reference_package": {"type": "string", "description": "Optional path to a reference PlotXY ZIP or package directory for manual/CSS alignment."},
@@ -3013,6 +3030,8 @@ class ReActToolAgent:
                     "   - 若官方 Source Data / 附表齐全，直接整理并输出 `STATUS: SOURCE_READY`；\n"
                     "   - 若作者官方绘图脚本存在，但部分私有中间结果未公开、而上游 GEO/公开附表可用，请直接下载公开数据完成透明独立重建，在第一行写出 `STATUS: APPROXIMATE_PUBLIC_RECONSTRUCTION` 并列出每组数据的对象级溯源（`AUTHOR_DERIVED` vs `PUBLIC_RECONSTRUCTION`）；\n"
                     "   - 从 article_pdf_links、supplementary_candidates、supplementary_indexes 中挑选相关的 PDF、作者预印本和附件。"
+                    "若 JATS 仅给相对文件名，检查同版 article_archive_metadata 和已解析的 PDF、图件链接。"
+                    "未自动匹配时可用 fetch_url 读取 article_archive_indexes 与 article_archive_records，核对 DOI 和版本后下载。"
                     "未取得全文时查找公开出版物和作者归档。一个附件返回 404 不能推出整篇文章都没有数据。"
                     "   - 没有可核实的重建路径时首行 `STATUS: BLOCKED`。次行按实际原因写 `BLOCKER: ACCESS`、"
                     "`BLOCKER: MISSING_EVIDENCE` 或 `BLOCKER: PANEL_MISMATCH`。图号冲突不得自行替换题目。"
@@ -3235,6 +3254,9 @@ class ReActToolAgent:
                     "case_name": slug,
                     "paper_query": paper_query,
                     "figure_id": figure_id,
+                    **({"provider": {"model": self.provider.model, "reasoning_effort": self.provider.reasoning_effort,
+                                     "verify_response": self.provider.strict_model}}
+                       if isinstance(self.provider, OpenAIProvider) else {}),
                     "delivery_profile": delivery_profile,
                     "allow_published_geometry": allow_published_geometry,
                     "manual_reference": outline,

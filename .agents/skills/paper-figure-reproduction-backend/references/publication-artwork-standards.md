@@ -13,9 +13,9 @@ Use measured dimensions whenever available. The table gives examples, with **no 
 | Panel Footprint in Original Paper | Target Native PDF Width (1:1 Print Scale) | Typical Examples |
 | :--- | :--- | :--- |
 | **Narrow panel** (less than 1/3 of a figure) | Use the measured fraction, which can be below 60 mm | Narrow facets and small multiples |
-| **Compact sub-panel** (1/3–1/2 of a multi-panel figure, e.g. 3-across row) | **60–89 mm** (`2.36–3.50 in`) | Single scatter/rank/bar/box/violin subpanel (e.g., *Nature* Fig. 4d) |
+| **Compact sub-panel** (1/3–1/2 of a multi-panel figure, e.g. 3-across row) | **60–89 mm** (`2.36–3.50 in`) | Single scatter, rank, bar, box or violin panel |
 | **Medium sub-panel** (1/2–2/3 of a multi-panel figure, e.g. 2×2 layout) | **90–136 mm** (`3.54–5.35 in`) | Multi-track GSEA, medium heatmap, dual-axis subpanel |
-| **Full-width / ultra-dense panel** (spans most/all of page width) | **150–183 mm** (`5.90–7.20 in`) | Dense Circos with >150 radial labels (e.g., Extended Data Fig. 3a), genome-wide Manhattan/track plots, large clustered heatmaps |
+| **Full-width / ultra-dense panel** (spans most/all of page width) | **150–183 mm** (`5.90–7.20 in`) | Circular plots with dense radial labels, genome-wide Manhattan or track plots, large clustered heatmaps |
 | **Maximum height** | **`<= 220 mm`** (`<= 8.66 in`; journal hard max 247 mm) | NEVER default to oversized `260+ mm` (`10+ in`) canvases that force 0.65× downscaling in Illustrator |
 
 > **How to Estimate True Panel Print Size Automatically**:

@@ -188,6 +188,47 @@ def _is_numeric_tick(text: str) -> bool:
     return cleaned.replace(".", "", 1).isdigit()
 
 
+def _baseline_runs(line: dict, direction: tuple[float, float]):
+    """Separate neighboring labels that MuPDF grouped into one text line.
+
+    Even a single span can contain two rotated ticks. Compare glyph origins
+    along the main baseline normal, ignoring ordinary advance, font
+    changes at the same height and smaller inline sub/superscripts.
+    """
+    ux, uy = direction
+    run = []
+    base_size = 0.0
+    base_line = 0.0
+    for span in line.get("spans", []):
+        size = float(span.get("size", 0.0))
+        for char in span.get("chars", []):
+            if char["c"].strip():
+                x, y = char["origin"]
+                baseline = ux * y - uy * x
+                similar_size = min(size, base_size) >= 0.9 * max(size, base_size)
+                tolerance = (0.2 if similar_size else 0.75) * max(size, base_size)
+                if base_size and abs(baseline - base_line) > max(0.1, tolerance):
+                    yield run
+                    run = []
+                    base_size = 0.0
+                if size > base_size:
+                    base_line, base_size = baseline, size
+            run.append({**char, "_size": size})
+    if run:
+        yield run
+
+
+def _glyph_boxes_meet(a: dict, b: dict) -> bool:
+    """Reject empty corners of overlapping label boxes, e.g. a distant descender."""
+    left = [char["bbox"] for char in a["chars"] if char["c"].strip()]
+    right = [char["bbox"] for char in b["chars"] if char["c"].strip()]
+    # Keep the conservative label-level verdict if glyph metrics are missing.
+    if any(x0 >= x1 or y0 >= y1 for x0, y0, x1, y1 in left + right):
+        return True
+    return any(x0 < x3 and x2 < x1 and y0 < y3 and y2 < y1
+               for x0, y0, x1, y1 in left for x2, y2, x3, y3 in right)
+
+
 def _merge_inline_superscript_lines(labels: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Merge split plotmath/superscript lines sharing the same baseline angle and small gap.
 
@@ -465,7 +506,8 @@ def audit_pdf_text_collisions(
             return {"ok": False, "available": True, "error": "PDF has zero pages"}
         page = doc[0]
         pw, ph = float(page.rect.width), float(page.rect.height)
-        raw = page.get_text("rawdict", flags=fitz.TEXTFLAGS_TEXT)
+        flags = fitz.TEXTFLAGS_TEXT | getattr(fitz, "TEXT_ACCURATE_BBOXES", 0)
+        raw = page.get_text("rawdict", flags=flags)
         try:
             edge_ink = _edge_ink(page, raw, fitz)
         except (RuntimeError, ValueError, AttributeError):
@@ -480,29 +522,22 @@ def audit_pdf_text_collisions(
         if block.get("type") != 0:
             continue
         for line in block.get("lines", []):
-            spans = line.get("spans") or []
-            chars = [
-                {**c, "_size": float(s.get("size", 0.0))}
-                for s in spans
-                for c in (s.get("chars") or [])
-            ]
-            text = "".join(str(c.get("c", "")) for c in chars).strip()
-            if not text:
-                continue
             dx, dy = line.get("dir", (1.0, 0.0))
             norm = math.hypot(dx, dy) or 1.0
             direction = (dx / norm, dy / norm)
-            corners, aabb = _chars_obb(direction, chars, tuple(line["bbox"]))
-            raw_labels.append(
-                {
+            for chars in _baseline_runs(line, direction):
+                text = "".join(char["c"] for char in chars).strip()
+                if not text:
+                    continue
+                corners, aabb = _chars_obb(direction, chars, tuple(line["bbox"]))
+                raw_labels.append({
                     "text": text,
                     "dir": direction,
                     "chars": chars,
                     "corners": corners,
                     "bbox": aabb,
-                    "font_size": round(max(float(s.get("size", 0.0)) for s in spans), 2),
-                }
-            )
+                    "font_size": round(max(char["_size"] for char in chars), 2),
+                })
 
     labels = _merge_inline_superscript_lines(raw_labels)
 
@@ -529,6 +564,7 @@ def audit_pdf_text_collisions(
             )
 
     collisions: list[dict[str, Any]] = []
+    hits = Counter()
     n = len(labels)
     for i in range(n):
         a = labels[i]
@@ -539,9 +575,11 @@ def audit_pdf_text_collisions(
             if ab[2] <= bb[0] or bb[2] <= ab[0] or ab[3] <= bb[1] or bb[3] <= ab[1]:
                 continue
             pen = _sat_overlap_depth(a["corners"], b["corners"])
-            if pen >= min_penetration_pt:
+            if pen >= min_penetration_pt and _glyph_boxes_meet(a, b):
                 affected[id(a)] = a
                 affected[id(b)] = b
+                hits[id(a)] += 1
+                hits[id(b)] += 1
                 ux0 = min(ab[0], bb[0])
                 uy0 = min(ab[1], bb[1])
                 ux1 = max(ab[2], bb[2])
@@ -563,6 +601,27 @@ def audit_pdf_text_collisions(
 
     collisions.sort(key=lambda c: c["penetration_pt"], reverse=True)
     sizes = Counter(item["font_size"] for item in labels)
+    # A single misplaced title can cover an entire column. Preserve distinct
+    # anchors for repeated labels and expose the page margins even if a local
+    # move within the search radius is impossible.
+    shared = {}
+    for key, count in hits.most_common(8):
+        if count < 2:
+            break
+        item = affected[key]
+        x0, y0, x1, y1 = item["bbox"]
+        shared[key] = {
+            "label": item["text"],
+            "anchor_pt": [round((x0 + x1) / 2, 2), round((y0 + y1) / 2, 2)],
+            "collision_count": count,
+            "page_clearance_pt": {"left": round(x0, 2), "right": round(pw - x1, 2),
+                                  "top": round(y0, 2), "bottom": round(ph - y1, 2)},
+        }
+    moves = []
+    for key in sorted(affected, key=lambda key: hits[key], reverse=True)[:8]:
+        move = suggest_text_move(affected[key], labels, pw, ph)
+        if move:
+            moves.append({**shared.get(key, {}), **move})
     return {
         "ok": True,
         "available": True,
@@ -577,8 +636,8 @@ def audit_pdf_text_collisions(
         "top_collisions": collisions[:25],
         "all_collisions": collisions,
         "stroke_label_hints": _stroke_label_hints(labels, strokes),
-        "candidate_moves": [move for item in list(affected.values())[:8]
-                            if (move := suggest_text_move(item, labels, pw, ph))],
+        "shared_anchors": list(shared.values()),
+        "candidate_moves": moves,
     }
 
 
@@ -626,6 +685,7 @@ def compare_label_layouts(baseline: Path, candidates: list[Path]) -> dict:
                 "comparable": not missing and extent == page and font >= size * .9,
                 "examples": [[c["label_a"], c["label_b"]] for c in audit["top_collisions"][:3]],
                 "clipped_labels": [x["text"] for x in audit["clipped_labels"][:3]],
+                "shared_anchors": audit["shared_anchors"][:3],
                 "moves_right_down_pt": audit["candidate_moves"][:2],
             })
         except (ValueError, RuntimeError, OSError, KeyError) as exc:

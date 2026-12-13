@@ -130,6 +130,40 @@ def command(runtime, jobs, image_id, task):
             "--workdir", "/app", image_id, "python", "-Bu", "-c", ENTRY, *task]
 
 
+class ModelProfileMismatch(RuntimeError):
+    """A trial with an unverified or different provider profile cannot count."""
+
+
+def validate_receipt(record, report, progress):
+    """Match the final worker receipts against the host's original launch request."""
+    task = record["task"]
+    status = report.get("overall_status")
+    if (not status or progress.get("status") != status or report.get("case_name") != "trial"
+            or report.get("paper_query") != task[1] or report.get("figure_id") != task[2]
+            or report.get("allow_published_geometry") is not ("--allow-published-geometry" in task[3:])):
+        raise RuntimeError("Final pipeline receipt does not match the assigned task or final progress.")
+    requested = record["provider"]
+    if report.get("provider") != requested:
+        raise ModelProfileMismatch("Runtime model, reasoning effort or verification mode changed.")
+    usage = report.get("budget", {}).get("reported_tokens", {})
+    final_usage = progress.get("budget", {}).get("reported_tokens", {})
+    if usage.get("profile_mismatch") or final_usage.get("profile_mismatch"):
+        raise ModelProfileMismatch("A response failed model or reasoning effort verification.")
+    if usage != final_usage:
+        raise RuntimeError("Final usage and progress receipts disagree.")
+    if requested["verify_response"]:
+        verified = usage.get("verified_responses", 0)
+        # A first-request outage can have no response to verify. Keep its original
+        # failure category so the queue can decide whether a retry is warranted.
+        failed_before_response = (
+            status in {"ERROR", "QUOTA_EXHAUSTED", "TOKEN_BUDGET_REACHED"}
+            and not any(usage.get(k) for k in ("input", "output", "total", "unreported_responses"))
+        )
+        if type(verified) is not int or verified < 0 or (not verified and not failed_before_response):
+            raise ModelProfileMismatch("Missing verified responses for a strict-model trial.")
+    return status
+
+
 def trial(paper, figure, style, target, preflight=False, *, allow_published_geometry=False):
     target = target.resolve()
     target.mkdir(parents=True, exist_ok=False)
@@ -158,8 +192,8 @@ def trial(paper, figure, style, target, preflight=False, *, allow_published_geom
                       mounts={"/app":"read-only", "/app/jobs":"empty"}, resume=False)
         if not preflight:
             record["provider"] = {
-                "model": credentials.get("OPENAI_MODEL", "gpt-6.2-sol"),
-                "reasoning_effort": credentials.get("OPENAI_REASONING_EFFORT", "high"),
+                "model": credentials.get("OPENAI_MODEL", "gpt-6.2-sol").strip(),
+                "reasoning_effort": credentials.get("OPENAI_REASONING_EFFORT", "high").strip(),
                 "verify_response": credentials.get("OPENAI_STRICT_MODEL") == "1",
             }
         (target / "inputs.json").write_text(json.dumps(record, indent=2), encoding="utf-8")
@@ -170,8 +204,10 @@ def trial(paper, figure, style, target, preflight=False, *, allow_published_geom
             raise RuntimeError(f"Trial exited {proc.returncode}. See {target / 'run.log'}")
     if preflight:
         return "PREFLIGHT"
-    report = json.loads((jobs / "trial/_work/stage_handoff.json").read_bytes())
-    status = report["overall_status"]
+    work = jobs / "trial/_work"
+    report = json.loads((work / "stage_handoff.json").read_bytes())
+    progress = json.loads((work / "progress.json").read_bytes())
+    status = validate_receipt(record, report, progress)
     with (target / "run.log").open("rb") as log:
         log.seek(max(0, log.seek(0, 2) - 2048))
         expected = f"[PIPELINE DONE] status={status} |".encode()

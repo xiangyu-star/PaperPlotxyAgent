@@ -570,6 +570,7 @@ def critique_figure_pair(
         ],
         "stroke_label_hints": text_audit.get("stroke_label_hints", []),
         "individual_move_candidates_right_down_pt": text_audit.get("candidate_moves", []),
+        "shared_anchors": text_audit.get("shared_anchors", [])[:5],
         "clipped_labels": [c["text"] for c in (text_audit.get("clipped_labels") or [])[:8]],
     }
 

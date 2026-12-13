@@ -349,7 +349,7 @@ def main():
     p_status.add_argument("--case-name", required=True)
     p_rpipe = sub.add_parser("react-pipeline", help="Run the 4-stage auto-handoff ReAct reproduction pipeline")
     p_rpipe.add_argument("paper", help="Paper title or DOI")
-    p_rpipe.add_argument("figure", help="Target figure/panel (e.g., 'Figure 4d')")
+    p_rpipe.add_argument("figure", help="Target figure number, panel and series as printed")
     p_rpipe.add_argument("--case-name", required=True, help="Case folder slug under jobs/")
     p_rpipe.add_argument("--profile", choices=["compact", "evidence"], default="compact", help="Delivery profile (default compact)")
     p_rpipe.add_argument("--max-pipeline-steps", type=int, default=160, help="Planner turn ceiling per invocation, including summaries (default 160)")

@@ -384,12 +384,16 @@ def render(root):
         cells[11] += review_history(root, case / "jobs/trial/_work")
         cells[11] += review_calls(case / "run.log")
         rows.append("<tr>" + "".join(f"<td>{x}</td>" for x in cells) + "</tr>")
+    corrected = root.parent / "corrected/index.html"
+    correction_link = ('<p><a href="../corrected/index.html">人工校订包</a>（不计入自动盲测成绩）</p>'
+                       if corrected.is_file() else "")
     return f"""<!doctype html><html lang="zh-CN"><meta charset="utf-8">
 <meta http-equiv="refresh" content="30"><title>盲测运行汇总</title>
 <style>body{{font:15px/1.65 system-ui,sans-serif;color:#23344a;margin:3vw}}
 th,td{{padding:.65em;text-align:left;border-bottom:1px solid #dae1eb}}th{{background:#eff4fa}}
 table{{border-collapse:collapse;width:100%}}td:last-child{{max-width:24em}}</style>
 <h1>盲测运行汇总</h1><p>最近统计 {datetime.datetime.now():%Y-%m-%d %H:%M:%S}</p>
+{correction_link}
 <ul>{''.join(outputs)}</ul>
 <table><tr>{''.join('<th>'+v+'</th>' for v in headers)}</tr>{''.join(rows)}</table>
 <p>只统计已启动任务。耗时截至最近一次程序进度上报，重试按已写入阶段记录的次数计算。

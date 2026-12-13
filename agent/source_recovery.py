@@ -20,6 +20,11 @@ def _url(value):
     return ""
 
 
+def _records(value):
+    if isinstance(value, list):
+        yield from (item for item in value if isinstance(item, dict))
+
+
 @dataclass
 class SourceRecovery:
     leads: dict[str, str] = field(default_factory=dict)
@@ -39,28 +44,30 @@ class SourceRecovery:
             return
         self.tried.add(_url(response.get("source_url")))
         if tool == "search_preprint_and_oa":
-            locations = (response.get("openalex") or {}).get("locations", [])
-            for location in locations:
-                url = _url(location.get("pdf_url"))
-                if url:
-                    self.leads.setdefault(url, "oa_pdf")
-            for record in response.get("preprints") or []:
-                if isinstance(record, dict):
-                    url = _url(record.get("jats_url") or record.get("url"))
+            openalex = response.get("openalex")
+            if isinstance(openalex, dict):
+                for location in _records(openalex.get("locations")):
+                    url = _url(location.get("pdf_url"))
                     if url:
-                        self.leads.setdefault(url, "preprint")
-        if tool == "measure_published_panel" and response.get("ok"):
+                        self.leads.setdefault(url, "oa_pdf")
+            for record in _records(response.get("preprints")):
+                url = _url(record.get("jats_xml_url") or record.get("jats_url") or record.get("url"))
+                if url:
+                    self.leads.setdefault(url, "preprint")
+        if tool == "measure_published_panel" and response.get("ok") and isinstance(response.get("source"), str):
             self.inspected.add(response["source"])
-        for item in response.get("supplementary_index_checks") or []:
-            if isinstance(item, dict):
+        for key in ("supplementary_index_checks", "article_archive_checks"):
+            for item in _records(response.get(key)):
                 self.tried.add(_url(item.get("url")))
         for result in (response, response.get("best_match")):
             if not isinstance(result, dict):
                 continue
-            for key in ("article_pdf_links", "supplementary_candidates", "supplementary_indexes",
-                        "supplementary_files", "matched_figures"):
-                for item in result.get(key) or []:
-                    if not isinstance(item, dict):
+            for key in ("article_pdf_links", "supplementary_candidates", "matched_figures",
+                        "article_archive_indexes", "article_archive_records", "supplementary_indexes",
+                        "supplementary_files"):
+                for item in _records(result.get(key)):
+                    if (key == "article_archive_records" and result.get("source_article_version")
+                            and item.get("version") != result["source_article_version"]):
                         continue
                     url = _url(item.get("url") or item.get("href") or item.get("graphic"))
                     if url and (key != "supplementary_files" or item.get("matches_figure")

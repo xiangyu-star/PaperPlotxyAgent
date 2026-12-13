@@ -263,6 +263,25 @@ class BudgetTests(unittest.TestCase):
         self.assertIn("追加", calls[1].kwargs["messages"][-1]["content"])
         self.assertEqual(calls[0].kwargs["messages"][0], calls[1].kwargs["messages"][0])
 
+    def test_spare_window_follows_visual_progress_after_labels_are_clean(self):
+        from agent.step_budget import PREVIEW_PNG, REFERENCE_PNG
+        for score, count, reference, grant in [(88, 3, "same", 10), (84, 2, "same", 10),
+                                                (84, 3, "same", 0), (88, 1, "different", 0),
+                                                (93, 0, "same", 0), (80, 1, "same", 0)]:
+            with self.subTest(score=score, count=count, reference=reference):
+                budget = StepBudget()
+                budget.start_stage("stage2_reconstruction")
+                for key, current, defects, ref in (("old", 84, 3, "same"), ("new", score, count, reference)):
+                    budget.observe_layout({"ok": True, "overall_score": current,
+                                           "reviewed_files": {PREVIEW_PNG: key, REFERENCE_PNG: ref},
+                                           "text_collision_audit": {"available": True},
+                                           "blocking_defects": [{"category": "axes_ticks_and_line_weights"}] * defects})
+                budget.used = 80
+                self.assertEqual(budget.extension({PREVIEW_PNG: "new"}, []), grant)
+                self.assertEqual(budget.extension({PREVIEW_PNG: "new"}, []), 0)
+                if grant:
+                    self.assertEqual(budget.events[-1]["reason"], "visual_progress")
+
     def test_whole_run_limit_includes_summary(self):
         self.agent.provider.chat_with_tools.side_effect = [
             tool_turn(i, file_path=f"jobs/demo/_work/{i}.csv") for i in range(20)

@@ -1,10 +1,12 @@
 import csv
+from contextlib import nullcontext
+import hashlib
 from io import BytesIO
 import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from PIL import Image
 import pymupdf
@@ -91,6 +93,37 @@ class SourceRecoveryTests(unittest.TestCase):
                 self.assertEqual(report["budget"]["events"][-1]["event"], "source_recovery")
                 with self.assertRaisesRegex(ValueError, "geometry setting"):
                     agent.run_staged_reproduction("paper", "Fig. 2f", "demo", verbose=False, resume=True)
+
+    def test_archive_records_keep_only_unchecked_matching_versions(self):
+        state = SourceRecovery()
+        evidence = {"article_archive_indexes": [{"url": "https://test.org/index"}],
+                    "article_archive_checks": [{"url": "https://test.org/index"}],
+                    "source_article_version": "2",
+                    "article_archive_records": [None, {"version": "1", "url": "https://test.org/old"},
+                                                {"version": "2", "url": "https://test.org/v2"}]}
+        state.observe("extract_paper_sources", {}, json.dumps(evidence))
+        state.observe("search_preprint_and_oa", {}, json.dumps({
+            "openalex": {"locations": [None, "bad location"]},
+            "preprints": [{"jats_xml_url": "https://test.org/paper.xml"}],
+        }))
+        self.assertEqual([r["url"] for r in state.remaining(self.work, False)["untried_links"]],
+                         ["https://test.org/v2", "https://test.org/paper.xml"])
+
+    def test_unverified_pdf_never_replaces_a_complete_download(self):
+        registry = build_default_registry(self.root)
+        registry.active_work = self.work
+        destination = self.work / "paper.pdf"
+        good = b"%PDF-1.7\nvalid header"
+        expected = hashlib.md5(good, usedforsecurity=False).hexdigest()
+        args = {"url": "https://test.org/paper.pdf?md5=" + expected, "rel_path": "demo/_work/paper.pdf"}
+        for payload in (good, b"invalid", good + b"changed"):
+            response = Mock(status_code=200, headers={"Content-Type": "binary/octet-stream"}, url=args["url"])
+            response.iter_content.return_value = [payload]
+            with patch("requests.get", return_value=nullcontext(response)):
+                info = json.loads(registry.execute("download_to_job", args))
+            self.assertEqual(info["ok"], payload == good)
+            self.assertEqual(info.get("md5_verified", False), payload == good)
+            self.assertEqual(destination.read_bytes(), good)
 
     def test_measured_marks_cannot_be_claimed_as_author_data(self):
         path = self.work / "target.png"

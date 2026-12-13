@@ -1,0 +1,345 @@
+"""Offline tests of the public article resource routes used by ReAct."""
+
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import Mock, patch
+from urllib.parse import quote
+
+from agent.react_tool_agent import build_default_registry
+from tools.literature_resolver import (
+    extract_paper_sources, fetch_url, resolve_paper_metadata, search_preprint_and_oa,
+)
+
+
+PII = "S123456782601234X"
+CELL_PII = "S1234-5678(26)01234-X"
+CELL_ARTICLE = f"https://www.cell.com/example-journal/fulltext/{CELL_PII}"
+CELL_INDEX = f"https://www.cell.com/example-journal/supplemental/{CELL_PII}"
+PUBLISHER_FILE = f"https://ars.els-cdn.com/content/image/1-s2.0-{PII}-mmc6.xlsx"
+
+
+def response(url, text, content_type="text/html", status=200):
+    mock = Mock(status_code=status, url=url, encoding="utf-8", text=text, content=text.encode("utf-8"))
+    mock.headers = {"Content-Type": content_type}
+    mock.iter_content.side_effect = lambda size: iter([mock.content])
+    client = Mock()
+    client.__enter__ = Mock(return_value=mock)
+    client.__exit__ = Mock()
+    return client
+
+
+class SupplementarySourcesTests(unittest.TestCase):
+    def test_article_index_exposes_listed_files_and_article_pdf_in_react(self):
+        paper = ('<meta name="citation_pdf_url" content="/files/article.pdf">'
+                 '<article><h1>Paper</h1><figure><figcaption>Figure 4</figcaption></figure>'
+                 '<p>' + 'Method. ' * 800 + '</p></article>')
+        loose_files = "".join(f'<a href="/archive/sample{i}.xlsx">Example</a>' for i in range(45))
+        listing = (loose_files +
+                   f'<ul><li>Table S3. Related to Figures 2, 4, and S4'
+                   f'<a href="{PUBLISHER_FILE}">Download</a></li></ul>'
+                   '<a href="/archive/main.pdf">Read the paper PDF</a>')
+        with TemporaryDirectory() as tmp, patch("tools.literature_resolver.requests.get", side_effect=[
+            response(CELL_ARTICLE, paper), response(CELL_INDEX, listing),
+        ]) as get:
+            registry = build_default_registry(Path(tmp))
+            result = json.loads(registry.execute("extract_paper_sources", {"url": CELL_ARTICLE, "figure_id": "Figure 4B"}))
+        self.assertEqual([call.args[0] for call in get.call_args_list], [CELL_ARTICLE, CELL_INDEX])
+        self.assertFalse(get.call_args_list[-1].kwargs["allow_redirects"])
+        self.assertEqual(result["source_url"], CELL_ARTICLE)
+        self.assertTrue(result["truncated"])
+        self.assertEqual(result["article_pdf_links"][0]["url"], "https://www.cell.com/files/article.pdf")
+        self.assertEqual(result["supplementary_index_checks"][0]["access_status"], "html_ok")
+        self.assertEqual(result["attachment_count"], 46)
+        file = result["supplementary_files"][0]
+        self.assertEqual(file["href"], PUBLISHER_FILE)
+        self.assertTrue(file["matches_figure"])
+        self.assertEqual(file["source_url"], CELL_INDEX)
+        self.assertEqual(result["supplementary_candidates"][0], file)
+        self.assertLess(list(result).index("supplementary_candidates"), list(result).index("content"))
+
+    def test_denied_publisher_returns_index_route_without_retry_or_asset_guesses(self):
+        with patch("tools.literature_resolver.requests.get",
+                   return_value=response(CELL_ARTICLE, "Access denied", status=403)) as get:
+            result = extract_paper_sources(url=CELL_ARTICLE, figure_id="Figure 4")
+        self.assertEqual(get.call_count, 1)
+        self.assertEqual(result["access_status"], "access_denied")
+        self.assertEqual(result["supplementary_indexes"][0]["url"], CELL_INDEX)
+        self.assertEqual(result["supplementary_indexes"][0]["status"], "candidate")
+        self.assertNotIn("supplementary_files", result)
+        self.assertNotIn("supplementary_index_checks", result)
+        self.assertNotIn("mmc", str(result))
+
+    def test_publisher_redirect_uses_the_listed_journal_and_pii_without_preference_token(self):
+        resolver = f"https://linkinghub.elsevier.com/retrieve/pii/{PII}"
+        destination = quote(f"https://cell.com/example-journal/retrieve/pii/{PII}?_returnURL=tracking", safe="")
+        redirect = (
+            '<title>Redirecting</title><meta http-equiv="refresh" '
+            f'content="1; url=\'/retrieve/articleSelectPrefsTemp?Redirect={destination}&amp;key=opaque\'">'
+        )
+        listing = f'<article><a href="{PUBLISHER_FILE}">Table S3. Related to Figure 4</a></article>'
+        with patch("tools.literature_resolver.requests.get", side_effect=[
+            response(resolver, redirect), response(CELL_INDEX, listing),
+        ]) as get:
+            result = extract_paper_sources(url=resolver, figure_id="Figure 4B")
+        self.assertEqual([call.args[0] for call in get.call_args_list], [resolver, CELL_INDEX])
+        self.assertEqual(result["access_status"], "redirect_only")
+        self.assertEqual(result["redirect_url"], f"https://cell.com/example-journal/retrieve/pii/{PII}")
+        self.assertEqual(result["supplementary_candidates"][0]["href"], PUBLISHER_FILE)
+        self.assertNotIn("opaque", str(result))
+
+    def test_pii_metadata_opens_public_article_and_uses_attested_cdn_reference(self):
+        metadata_url = f"https://api.elsevier.com/content/article/PII:{PII}"
+        landing = f"https://www.sciencedirect.com/science/article/pii/{PII}"
+        publisher_pdf = PUBLISHER_FILE.replace("mmc6.xlsx", "mmc3.pdf")
+        unrelated = publisher_pdf.replace(PII, "S1234567826100000")
+        xml = f'<full-text-retrieval-response><coredata><pii>{PII}</pii></coredata></full-text-retrieval-response>'
+        page = f'<article>Paper</article><script>const resources = ["{publisher_pdf}", "{unrelated}"];</script>'
+        with patch("tools.literature_resolver.requests.get", side_effect=[
+            response(metadata_url, xml, "application/xml"), response(landing, page),
+        ]) as get:
+            result = extract_paper_sources(url=metadata_url)
+        self.assertEqual([call.args[0] for call in get.call_args_list], [metadata_url, landing])
+        self.assertEqual(result["access_status"], "metadata_only")
+        self.assertEqual(result["supplementary_index_checks"][0]["kind"], "article_landing")
+        self.assertEqual(result["article_identifiers"], {"pii": [PII]})
+        self.assertEqual([item["href"] for item in result["supplementary_files"]], [publisher_pdf])
+        self.assertEqual(result["supplementary_files"][0]["discovery_method"], "publisher_cdn_url_in_html")
+
+    def test_jats_preserves_relative_attachment_and_paper_pdf_locators(self):
+        xml = """<article xmlns="urn:jats" xmlns:xlink="http://www.w3.org/1999/xlink">
+        <front><article-meta>
+          <article-id pub-id-type="pii">S1234-5678(26)01234-X</article-id>
+          <article-id pub-id-type="doi">10.12345/earlier-version</article-id>
+          <self-uri content-type="pmc-pdf" xlink:href="article.pdf"/>
+          <self-uri content-type="application/pdf" xlink:href="https://journal.test/article.pdf"/>
+          <related-article related-article-type="published-article">
+            <ext-link ext-link-type="pmid" xlink:href="1234">Published version</ext-link>
+          </related-article>
+        </article-meta></front>
+        <body><fig><label>Figure 7</label></fig>
+          <inline-supplementary-material>
+            <label>Data S2. Related to Figure 7</label><ext-link xlink:href="mmc2.xlsx"/>
+            <self-uri content-type="pdf" xlink:href="appendix.pdf"/>
+          </inline-supplementary-material>
+        </body></article>"""
+        with patch("tools.literature_resolver._http_get",
+                   return_value=Mock(status_code=200, text=xml, content=xml.encode())) as get:
+            result = extract_paper_sources(pmcid="PMC987654321", figure_id="Figure 7A")
+        get.assert_called_once()
+        matching, = [item for item in result["supplementary_files"] if item["href"] == "mmc2.xlsx"]
+        self.assertTrue(matching["matches_figure"])
+        self.assertNotIn("url", matching)
+        first_pdf, second_pdf = result["article_pdf_links"]
+        self.assertEqual(first_pdf["href"], "article.pdf")
+        self.assertNotIn("url", first_pdf)
+        self.assertEqual(second_pdf["url"], "https://journal.test/article.pdf")
+        self.assertEqual(result["source_article_doi"], "10.12345/earlier-version")
+        self.assertEqual(result["related_articles"][0]["url"], "https://pubmed.ncbi.nlm.nih.gov/1234/")
+        archive, = result["supplementary_indexes"]
+        self.assertEqual(archive["url"], "https://www.ebi.ac.uk/europepmc/webservices/rest/PMC987654321/supplementaryFiles")
+        self.assertEqual(archive["kind"], "archive")
+        cloud, = result["article_archive_indexes"]
+        self.assertIn("metadata%2FPMC987654321.", cloud["url"])
+
+    def test_official_pmc_archive_index_reports_only_listed_versions_and_pdf(self):
+        bucket = "https://pmc-oa-opendata.s3.amazonaws.com/"
+        index = bucket + "?list-type=2&prefix=metadata%2FPMC1234."
+        metadata_url = bucket + "metadata/PMC1234.2.json"
+        xml = """<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+          <Contents><Key>metadata/PMC1234.2.json</Key></Contents>
+          <Contents><Key>metadata/PMC1235.1.json</Key></Contents>
+        </ListBucketResult>"""
+        metadata = {"pmcid": "PMC1234", "version": 2, "doi": "10.12345/earlier-version", "license_code": "CC BY",
+                    "pdf_url": "s3://pmc-oa-opendata/PMC1234.2/PMC1234.2.pdf?md5=example",
+                    "media_urls": ["s3://pmc-oa-opendata/PMC1234.2/table.xlsx",
+                                   "s3://pmc-oa-opendata/PMC1235.1/different.xlsx"]}
+        with patch("tools.literature_resolver.requests.get", side_effect=[
+            response(index, xml, "application/xml"),
+            response(metadata_url, json.dumps(metadata), "application/json"),
+        ]) as get:
+            found, = fetch_url(index)["article_archive_records"]
+            record = fetch_url(found["url"])
+        self.assertEqual([call.args[0] for call in get.call_args_list], [index, metadata_url])
+        pdf, = record["article_pdf_links"]
+        self.assertEqual(pdf["url"], bucket + "PMC1234.2/PMC1234.2.pdf?md5=example")
+        self.assertEqual(record["article_archive_metadata"]["license"], "CC BY")
+        self.assertEqual([entry["name"] for entry in record["repository_files"]], ["table.xlsx"])
+
+    def test_relative_jats_pdf_resolves_one_matching_version_during_active_job(self):
+        bucket = "https://pmc-oa-opendata.s3.amazonaws.com/"
+        index = bucket + "?list-type=2&prefix=metadata%2FPMC1234."
+        xml = """<article><front><article-meta>
+          <article-id pub-id-type="doi">10.5555/paper</article-id><article-version>2</article-version>
+          <self-uri content-type="pmc-pdf" href="paper.pdf"/>
+          </article-meta></front><body><fig><label>Figure 5</label>
+          <graphic href="fig5.jpg"/></fig></body></article>"""
+        listing = ("<ListBucketResult><Key>metadata/PMC1234.3.json</Key>"
+                   "<Key>metadata/PMC1234.2.json</Key></ListBucketResult>")
+        for doi, accepted in [("10.5555/Paper", True), ("10.5555/other", False)]:
+            record = {"pmcid": "PMC1234", "version": 2, "doi": doi,
+                      "pdf_url": "s3://pmc-oa-opendata/PMC1234.2/paper.pdf",
+                      "media_urls": ["s3://pmc-oa-opendata/PMC1234.2/fig5.jpg", "https://[", None]}
+            with self.subTest(doi=doi), TemporaryDirectory() as tmp, patch(
+                "tools.literature_resolver._http_get",
+                return_value=Mock(status_code=200, text=xml, content=xml.encode()),
+            ), patch("tools.literature_resolver.requests.get", side_effect=[
+                response(index, listing, "application/xml"),
+                response(bucket + "metadata/PMC1234.2.json", json.dumps(record), "binary/octet-stream"),
+            ]) as get:
+                result = extract_paper_sources(pmcid="1234", figure_id="Figure 5", evidence_dir=Path(tmp))
+                self.assertTrue(Path(result["saved_xml"]["file_path"]).is_file())
+                self.assertEqual([call.args[0] for call in get.call_args_list],
+                                 [index, bucket + "metadata/PMC1234.2.json"])
+                if accepted:
+                    self.assertEqual(result["article_pdf_links"][0]["url"], bucket + "PMC1234.2/paper.pdf")
+                    self.assertEqual(result["matched_figures"][0]["url"], bucket + "PMC1234.2/fig5.jpg")
+                else:
+                    self.assertNotIn("url", result["article_pdf_links"][0])
+                    self.assertNotIn("url", result["matched_figures"][0])
+
+    def test_archive_failure_preserves_accessible_xml(self):
+        xml = """<article><front><article-meta><article-id pub-id-type="doi">10.5555/test</article-id>
+          <self-uri content-type="pmc-pdf" href="paper.pdf"/></article-meta></front></article>"""
+        with TemporaryDirectory() as tmp, patch("tools.literature_resolver._http_get",
+                return_value=Mock(status_code=200, text=xml, content=xml.encode())), patch(
+                "tools.literature_resolver.requests.get", side_effect=TimeoutError()):
+            result = extract_paper_sources(pmcid="1234", evidence_dir=Path(tmp))
+            self.assertEqual(result["access_status"], "open_access_xml")
+            self.assertEqual(result["article_archive_checks"][0]["access_status"], "fetch_failed")
+            self.assertIn("saved_xml", result)
+
+    def test_fulltext_outage_recovers_versioned_binary_xml_and_pdf(self):
+        bucket = "https://pmc-oa-opendata.s3.amazonaws.com/"
+        index = bucket + "?list-type=2&prefix=metadata%2FPMC1234."
+        listing = "<ListBucketResult><Key>metadata/PMC1234.2.json</Key></ListBucketResult>"
+        record = {"pmcid": "PMC1234", "version": 2, "doi": "10.5555/paper",
+                  "pdf_url": "s3://pmc-oa-opendata/PMC1234.2/paper.pdf",
+                  "xml_url": "s3://pmc-oa-opendata/PMC1234.2/article.xml?md5=example",
+                  "media_urls": ["s3://pmc-oa-opendata/PMC1234.2/fig5.jpg"]}
+        xml = """<article><front><article-meta>
+          <article-id pub-id-type="doi">10.5555/paper</article-id><article-version>2</article-version>
+          <self-uri content-type="pmc-pdf" href="paper.pdf"/>
+          </article-meta></front><body><fig><label>Figure 5</label>
+          <graphic href="fig5.jpg"/></fig></body></article>"""
+        with TemporaryDirectory() as tmp, patch("tools.literature_resolver._http_get", side_effect=TimeoutError()), \
+                patch("tools.literature_resolver.requests.get", side_effect=[
+                    response(index, listing, "application/xml"),
+                    response(bucket + "metadata/PMC1234.2.json", json.dumps(record), "binary/octet-stream"),
+                    response(bucket + "PMC1234.2/article.xml?md5=example", xml, "binary/octet-stream"),
+                ]):
+            result = extract_paper_sources(pmcid="1234", figure_id="Figure 5", evidence_dir=Path(tmp))
+            self.assertEqual(result["access_status"], "open_access_xml")
+            self.assertEqual(Path(result["saved_xml"]["file_path"]).read_text(), xml)
+            self.assertEqual(result["matched_figures"][0]["url"], bucket + "PMC1234.2/fig5.jpg")
+            self.assertIn(bucket + "PMC1234.2/paper.pdf", [p.get("url") for p in result["article_pdf_links"]])
+
+    def test_structured_public_attachment_inventory_is_parsed_past_excerpt(self):
+        url = "https://publisher.test/paper/resources.json"
+        payload = {"abstract": "Text. " * 400, "supplementaryFiles": [
+            {"name": "Table S4. Related to Figure 10", "download_url": "../data/mmc2.xls"},
+            {"name": "Documentation", "url": "/manual.pdf"},
+            {"name": "Identifier alone has no download link", "filename": "mmc1.xlsx"},
+        ], "citation": {"supplementaryFiles": [{"url": "/about-another-article.xlsx"}]}}
+        with patch("tools.literature_resolver.requests.get",
+                   return_value=response(url, json.dumps(payload), "application/json")) as get:
+            result = fetch_url(url, max_chars=500, figure_id="Figure 10b")
+        get.assert_called_once()
+        self.assertTrue(result["truncated"])
+        self.assertNotIn("mmc2", result["content"])
+        files = result["supplementary_files"]
+        self.assertEqual([item["href"] for item in files],
+                         ["https://publisher.test/data/mmc2.xls", "https://publisher.test/manual.pdf"])
+        self.assertTrue(files[0]["matches_figure"])
+
+    def test_public_repository_file_inventory_stays_distinct_from_publisher_attachments(self):
+        index = "https://zenodo.org/api/records/123"
+        url = index + "/files/declared.xlsx/content"
+        payload = {"metadata": {"description": "A" * 700}, "files": [
+            {"key": "declared.xlsx", "size": 278, "links": {"self": url}},
+            {"key": "a filename alone", "size": 0},
+        ]}
+        with patch("tools.literature_resolver.requests.get",
+                   return_value=response(index, json.dumps(payload), "application/json")) as get:
+            result = fetch_url(index, max_chars=500)
+        get.assert_called_once()
+        self.assertTrue(result["truncated"])
+        self.assertEqual(result["repository_file_count"], 1)
+        self.assertEqual(result["repository_files"], [
+            {"name": "declared.xlsx", "url": url, "size_bytes": 278, "source_url": index},
+        ])
+        self.assertNotIn("supplementary_files", result)
+
+    def test_crossref_pii_is_preserved_as_a_candidate_without_an_attachment(self):
+        crossref = Mock(status_code=200)
+        crossref.json.return_value = {"message": {"DOI": "10.55555/synthetic", "title": ["Test"],
+                                                   "alternative-id": [CELL_PII]}}
+        with patch("tools.literature_resolver._http_get", side_effect=[Mock(status_code=404), crossref]):
+            result = resolve_paper_metadata("10.55555/synthetic")["best_match"]
+        self.assertEqual(result["article_identifiers"], {"pii": [PII]})
+        link, = result["publisher_links"]
+        self.assertEqual(link["url"], f"https://www.sciencedirect.com/science/article/pii/{PII}")
+        self.assertEqual(link["status"], "candidate")
+        self.assertNotIn("supplementary_files", result)
+
+    def test_preprint_lookup_uses_exact_published_doi_even_when_title_changed(self):
+        published = "10.55555/synthetic"
+        preprint = "10.12345/earlier-version"
+
+        def metadata(data):
+            obj = Mock(status_code=200)
+            obj.json.return_value = data
+            return obj
+
+        with patch("tools.literature_resolver._http_get", side_effect=[
+            metadata({"id": "W1", "title": "Published title"}),
+            metadata({"resultList": {"result": []}}),
+            metadata({"hits": {"hits": []}}),
+            metadata({"message": {"DOI": published, "title": ["Published title"]}}),
+            metadata({"collection": [
+                {"published_doi": "10.55555/different", "biorxiv_doi": "10.12345/unrelated"},
+                {"published_doi": published, "biorxiv_doi": preprint, "preprint_title": "Changed title"},
+            ]}),
+        ]) as get:
+            result = search_preprint_and_oa("Published <i>title</i>", published)
+        self.assertEqual(get.call_args_list[1].kwargs["params"]["query"], 'SRC:PPR AND "Published title"')
+        candidate, = result["preprints"]
+        self.assertEqual(candidate["url"], f"https://doi.org/{preprint}")
+        self.assertEqual(candidate["matched_by"], "published_doi")
+        self.assertEqual(candidate["source_url"], f"https://api.biorxiv.org/pubs/biorxiv/{published}")
+
+    def test_preprint_location_uses_the_latest_public_jats_link_from_its_own_metadata(self):
+        published = "10.55555/synthetic"
+        preprint = "10.12345/earlier-version"
+        original = "https://www.biorxiv.org/example-v1.source.xml"
+        current = "https://www.biorxiv.org/example-v2.source.xml"
+
+        def metadata(data):
+            obj = Mock(status_code=200)
+            obj.json.return_value = data
+            return obj
+
+        with patch("tools.literature_resolver._http_get", side_effect=[
+            metadata({"id": "https://openalex.org/W1", "title": "Published title", "locations": [
+                {"is_oa": True, "landing_page_url": f"https://doi.org/{preprint}",
+                 "pdf_url": None, "source": {"display_name": "bioRxiv (Cold Spring Harbor Laboratory)"}},
+            ]}),
+            metadata({"resultList": {"result": []}}),
+            metadata({"hits": {"hits": []}}),
+            metadata({"message": {"DOI": published, "title": ["Published title"]}}),
+            metadata({"collection": []}),
+            metadata({"collection": []}),
+            metadata({"collection": [
+                {"doi": preprint, "version": "1", "jatsxml": original},
+                {"doi": preprint, "version": "2", "jatsxml": current, "title": "Preprint title"},
+                {"doi": "10.12345/another-paper", "version": "3", "jatsxml": "https://biorxiv.org/wrong.xml"},
+            ]}),
+        ]) as get:
+            result = search_preprint_and_oa("Published title", published)
+        self.assertEqual(get.call_args.args[0], f"https://api.biorxiv.org/details/biorxiv/{preprint}")
+        candidate, = result["preprints"]
+        self.assertEqual(candidate["matched_by"], "openalex_work_location")
+        self.assertEqual(candidate["jats_xml_url"], current)
+        self.assertEqual(candidate["version"], "2")
+        self.assertNotIn("pdf_url", candidate)
