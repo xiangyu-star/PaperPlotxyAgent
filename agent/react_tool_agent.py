@@ -95,10 +95,11 @@ DEFAULT_SYSTEM_PROMPT = (
     "   - Put validated final ZIP archives under `jobs/<case>/release/`.\n"
     "7. Inner-package naming, clean inputs, parameter richness & GSEA-aligned HTML manual rules (STRICT):\n"
     "   - Outer ZIP/folder uses canonical `<plot-family>_<year>_<journal>_Fig<panel>_<language>.zip`.\n"
-    "   - Pure scientific `example_input/`: MUST contain ONLY genuine biological input data & selection files (e.g., `.tsv`, `.csv`, `highlight_genes.txt`). "
+    "   - `example_input/` contains only scientific input data and selection files (e.g., `.tsv`, `.csv`, `highlight_genes.txt`). "
     "NEVER put config/parameter JSON files (`default_params.json`, `default_config.json`, `params.json`) inside `example_input/`! "
     "All default parameter values live cleanly in `main.R`/`main.py` and `backend_contract.json`; `plot.R --config <path.json>` / `plot.py --config <path.json>` accepts any external JSON override.\n"
-    "   - Unified reference & output filenames: `figure_ref/original_figure.<ext>` and dot-prefixed `example_output/preview.png`, `example_output/preview.pdf`, `example_output/preview.<role>.tsv`.\n"
+    "   - Use `figure_ref/original_figure.png`. In compact backend_contract.json set `required_outputs` "
+    "to the exact list of routine exports in example_output: preview.png, preview.pdf and actual preview.<role>.tsv files.\n"
     "   - Parameter richness: Expose 80–100 meaningful, genuinely wired PlotXY parameters organized into >=5 semantic groups "
     "in `main.py`/`main.R`, `plot.py`/`plot.R`, and `backend_contract.json` "
     "(with `group`, `type`, `default`, `allowed`/`range`, `ui_control`, `meaning`, `meaning_cn`).\n"
@@ -1075,6 +1076,18 @@ def build_default_registry(
                 if hint.get("candidate"):
                     diagnostics["orientation_warning"] = hint
                 diagnostics["pdf_preflight"] = _label_feedback(pdf)
+                # Advise on the same render, before time is spent composing manuals.
+                # An unfinished or invalid contract must not turn a valid run into a tool error.
+                package = pdf.parent.parent
+                contract_file = package / "backend_contract.json"
+                if contract_file.is_file() and not contract_file.is_symlink():
+                    try:
+                        spec = json.loads(contract_file.read_bytes())
+                        warning = compact_output_issue(package, spec) if isinstance(spec, dict) else ""
+                        if warning:
+                            diagnostics["output_contract_hint"] = warning
+                    except (OSError, ValueError, RecursionError):
+                        pass
             if proc.returncode:
                 # Keep the exception category and source line visible in short
                 # observation logs without echoing raw stderr to the console.
@@ -1978,13 +1991,22 @@ def compact_output_issue(package: Path, contract: dict) -> str:
         return ""
     folder = package / "example_output"
     actual = {f.name for f in folder.iterdir() if f.is_file()} if folder.is_dir() else set()
-    required = contract.get("required_outputs")
+    def names(values):
+        if not isinstance(values, list) or not all(isinstance(n, str) for n in values):
+            return set()
+        return {n.replace("\\", "/").removeprefix("example_output/") for n in values}
+
     def sample(names):
         return json.dumps(sorted(names)[:12], ensure_ascii=False)
-    if not isinstance(required, list) or not required or not all(isinstance(n, str) for n in required):
+
+    required = contract.get("required_outputs")
+    if required is None and actual and names(contract.get("expected_outputs")) == actual:
+        return ("The expected_outputs list matches the rendered files. Use the required_outputs key "
+                "in backend_contract.json and update references. Keep the current figure and data.")
+    expected = names(required)
+    if not expected:
         return ("Set required_outputs to the list of intended compact output files. "
                 "Keep diagnostics in _work. Files currently in example_output: " + sample(actual))
-    expected = {n.replace("\\", "/").removeprefix("example_output/") for n in required}
     if actual != expected:
         return (f"Check required_outputs against example_output. Missing {sample(expected-actual)}, "
                 f"undeclared {sample(actual-expected)}. Restore intended outputs and keep diagnostics in _work.")

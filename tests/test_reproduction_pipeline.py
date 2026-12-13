@@ -1157,6 +1157,8 @@ class ReproductionTests(unittest.TestCase):
         registry.active_work = self.work
         path = self.package / "example_output/preview.pdf"
         path.parent.mkdir(parents=True)
+        spec = {"delivery_profile": "compact", "expected_outputs": ["example_output/preview.pdf"]}
+        (self.package / "backend_contract.json").write_text(json.dumps(spec))
         script = self.work / "draw.py"
         script.touch()
         def draw():
@@ -1169,7 +1171,11 @@ class ReproductionTests(unittest.TestCase):
             audit.return_value = dict(available=True, collision_count=1, clipped_count=1,
                                       top_collisions=[dict(label_a="x", label_b="y")],
                                       clipped_labels=[dict(text="z")])
-            info = draw()["pdf_preflight"]
+            response = draw()
+            self.assertTrue(response["ok"])
+            self.assertIn("expected_outputs", response["output_contract_hint"])
+            self.assertIn("required_outputs", response["output_contract_hint"])
+            info = response["pdf_preflight"]
             self.assertEqual(info["pairs"], [["x", "y"]])
             self.assertEqual(info["clipped"], ["z"])
             self.assertNotIn("verdict", info)
