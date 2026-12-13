@@ -1018,6 +1018,34 @@ class ReproductionTests(unittest.TestCase):
             audit.assert_called_once_with(path)
             self.assertTrue(visual_issue(self.package))
 
+    def test_compare_layouts_ignores_missing_labels_and_other_cases(self):
+        import pymupdf
+        def draw(name, y, show=True, width=180, size=12):
+            path = self.work / name
+            with pymupdf.open() as doc:
+                page = doc.new_page(width=width, height=100)
+                page.insert_text((10, 30), "Heading", fontsize=size)
+                if show:
+                    page.insert_text((12, y), "Tick", fontsize=size)
+                doc.save(path)
+            return str(path)
+        registry = build_default_registry(self.root)
+        registry.active_work = self.work
+        args = {"baseline": draw("base.pdf", 31), "candidates": [
+            draw("lost.pdf", 31, False), draw("overlap.pdf", 31), draw("clear.pdf", 58)]}
+        result = json.loads(registry.execute("compare_label_layouts", args))
+        self.assertFalse(result["results"][0]["comparable"])
+        self.assertGreater(result["results"][1]["collisions"], 0)
+        self.assertEqual(result["best_index"], 2)
+        self.assertNotIn("verdict", result)
+        args = {"baseline": args["candidates"][2], "candidates": [
+            args["candidates"][1], draw("wider.pdf", 58, width=210), draw("tiny.pdf", 58, size=6)]}
+        result = json.loads(registry.execute("compare_label_layouts", args))
+        self.assertIsNone(result["best_index"])
+        self.assertEqual([r["comparable"] for r in result["results"]], [True, False, False])
+        args["candidates"] = [str(self.root / "jobs/wrong/plot.pdf")]
+        self.assertFalse(json.loads(registry.execute("compare_label_layouts", args))["ok"])
+
     def test_visual_binding(self):
         review = self.work / "visual_audit/round_1/critique_round_1.json"
         review.parent.mkdir(parents=True)

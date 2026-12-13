@@ -516,6 +516,65 @@ def audit_pdf_text_collisions(
     }
 
 
+def compare_label_layouts(baseline: Path, candidates: list[Path]) -> dict:
+    """Rank local variants of the same PDF. This is not a visual release gate."""
+    from collections import Counter
+    from statistics import median
+    import pymupdf
+
+    def profile(path):
+        with pymupdf.open(path) as doc:
+            if doc.page_count != 1:
+                raise ValueError("Layout comparison requires one page per PDF.")
+            page = doc[0]
+            spans = [span for block in page.get_text("dict", flags=pymupdf.TEXTFLAGS_TEXT)["blocks"]
+                     for line in block.get("lines", []) for span in line.get("spans", [])
+                     if span["text"].strip()]
+            chars = Counter(c for span in spans for c in span["text"] if not c.isspace())
+            size = median(span["size"] for span in spans) if spans else 0
+            return chars, size, tuple(round(x, 1) for x in page.rect)
+
+    if not 1 <= len(candidates) <= 12:
+        raise ValueError("Compare one to twelve candidate layouts.")
+    chars, size, page = profile(baseline)
+    if not chars:
+        raise ValueError("Baseline has no selectable text. Keep text as text for this diagnostic.")
+    base_audit = audit_pdf_text_collisions(baseline)
+    if not base_audit.get("ok"):
+        raise ValueError("Baseline PDF audit unavailable.")
+    base_total = base_audit["collision_count"] + base_audit["clipped_count"]
+    results = []
+    for index, path in enumerate(candidates):
+        try:
+            observed, font, extent = profile(path)
+            audit = audit_pdf_text_collisions(path)
+            if not audit.get("ok"):
+                raise ValueError("PDF audit unavailable")
+            missing = sum((chars - observed).values())
+            collisions = audit["collision_count"]
+            clipped = audit["clipped_count"]
+            results.append({
+                "candidate": index, "file": path.name, "collisions": collisions, "clipped": clipped,
+                "missing_glyphs": missing, "extra_glyphs": sum((observed - chars).values()),
+                "median_pt": round(font, 2), "same_canvas": extent == page,
+                "comparable": not missing and extent == page and font >= size * .9,
+                "examples": [[c["label_a"], c["label_b"]] for c in audit["top_collisions"][:3]],
+                "clipped_labels": [x["text"] for x in audit["clipped_labels"][:3]],
+                "moves_right_down_pt": audit["candidate_moves"][:2],
+            })
+        except (ValueError, RuntimeError, OSError, KeyError) as exc:
+            results.append({"candidate": index, "file": path.name, "comparable": False,
+                            "error_type": type(exc).__name__})
+    eligible = [r for r in results if r["comparable"] and r["collisions"] + r["clipped"] <= base_total]
+    best = min(eligible, key=lambda r: (r["collisions"] + r["clipped"], r["clipped"],
+                                        abs(r["median_pt"] - size)), default=None)
+    return {"ok": True, "best_index": best["candidate"] if best else None, "results": results,
+            "baseline_median_pt": round(size, 2), "baseline_issues": base_total,
+            "note": "Zero-based input index. Glyph counts are only a screen for missing text. "
+                    "Check label identity, order, plot size and readability against the original. "
+                    "Apply the best settings to source, redraw and run visual_critique_figures."}
+
+
 def render_text_collision_grid(
     pdf_path: str | Path,
     audit_result: dict[str, Any],

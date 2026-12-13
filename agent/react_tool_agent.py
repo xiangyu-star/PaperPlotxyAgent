@@ -46,7 +46,7 @@ from tools.notebook_report_renderer import (
 )
 from tools.repo_scanner import figure_key, find_figure, scan_repository
 from tools.visual_critic import critique_figure_pair
-from tools.pdf_text_audit import audit_pdf_text_collisions
+from tools.pdf_text_audit import audit_pdf_text_collisions, compare_label_layouts
 from agent.step_budget import StepBudget
 from providers.llm_provider import QuotaExhausted, TokenBudgetReached
 
@@ -1308,6 +1308,18 @@ def build_default_registry(
             "stderr": res["stderr"][:1500],
         }
 
+    def _compare_label_layouts(baseline: str, candidates: list[str]) -> dict:
+        if not isinstance(candidates, list) or not 1 <= len(candidates) <= 12:
+            return {"ok": False, "error": "Provide 1 to 12 PDF paths."}
+        if registry.active_work is None:
+            return {"ok": False, "error": "No active case."}
+        paths = [_resolve_path(name, job=True) for name in (baseline, *candidates)]
+        for path in paths:
+            if (not path.is_relative_to(_active_case()) or path.suffix.lower() != ".pdf"
+                    or not path.is_file() or path.stat().st_size > 64 * 1024 * 1024):
+                return {"ok": False, "error": "Use PDFs up to 64 MiB inside this case."}
+        return compare_label_layouts(paths[0], paths[1:])
+
     def _visual_critique_figures(
         generated_image: str,
         reference_image: str,
@@ -1700,6 +1712,17 @@ def build_default_registry(
         handler=_visual_compare_figures,
     )
 
+    registry.register(
+        name="compare_label_layouts",
+        description="Compare 1 to 12 locally rendered PDF candidates against the existing generated "
+                    "PDF. Use the same data and canvas, vary local typography and spacing together. "
+                    "Reports clipping, collisions and possible missing labels. Does not approve release.",
+        parameters={"type": "object", "properties": {
+            "baseline": {"type": "string", "description": "Current generated PDF, not the paper."},
+            "candidates": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 12}},
+            "required": ["baseline", "candidates"]},
+        handler=_compare_label_layouts,
+    )
     registry.register(
         name="visual_critique_figures",
         description=(
@@ -2197,6 +2220,8 @@ class ReActToolAgent:
             "stage2_reconstruction": {"render_bilingual_reports", "audit_backend_package", "build_release_zip"},
             "stage3_manuals": {"build_release_zip"},
         }.get(self._budget.stage, set())
+        if self._budget.stage != "stage2_reconstruction":
+            deferred.add("compare_label_layouts")
         return [tool for tool in tools if tool["function"]["name"] not in deferred]
 
     def chat_turn(self, user_message: str, verbose: bool = True) -> dict:
@@ -2307,7 +2332,7 @@ class ReActToolAgent:
                                 and budget.observe_layout(outcome) == "layout_pivot"):
                             guidance += ("文字碰撞和裁切总数没有下降。暂停重复视觉请求，先对具体冲突的文字测量边界，"
                                          "在 _work 内用同一输入比较少量局部位置、朝向和间距组合。"
-                                         "用 tools.pdf_text_audit.audit_pdf_text_collisions 检查各候选 PDF，"
+                                         "用 compare_label_layouts 一次比较各候选 PDF，按实际字宽和字号计算间距，"
                                          "同时检查碰撞和裁切，不删标签、不缩小主体。将有效调整写回绘图代码和默认配置，"
                                          "重绘后查看 pdf_preflight，再进行完整视觉复核。")
                     if fn_name == "build_release_zip" and isinstance(outcome, dict):
