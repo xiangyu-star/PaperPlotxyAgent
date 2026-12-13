@@ -639,6 +639,13 @@ def critique_figure_pair(
             "point-size target, examine physical canvas width before changing point size. "
             "Evaluate equal-size letter height relative to the plot body."
         )
+        if context.get("white_edge_change_xyxy"):
+            user_prompt += (
+                f"\nThe reference differs from the original PDF at pixel bounds {context['white_edge_change_xyxy']} "
+                "in reference coordinates. A corner was whitened. Compare it with the intact source context. "
+                "Check for leftover fragments of adjacent legends, symbols or labels and missing target content. "
+                "Do not copy neighboring debris into the figure. Require a clean recrop if either problem is visible."
+            )
     else:
         user_prompt += "\nNo wider source available. Set reference_extent to unavailable."
 

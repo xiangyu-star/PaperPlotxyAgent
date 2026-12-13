@@ -121,6 +121,35 @@ class CropChecks(unittest.TestCase):
         panel.save(self.reference)
         self.assertFalse(source_context(self.work, self.reference, path, [(source, 1)]))
 
+    def test_white_edge_exclusion_restores_intact_context_and_does_not_verify_interior_changes(self):
+        import pymupdf
+        path = self.work / "panels.pdf"
+        with pymupdf.open() as doc:
+            page = doc.new_page(width=180, height=140)
+            page.draw_rect((111, 5, 126, 15), fill=(0, .8, 0))
+            page.draw_rect((122, 17, 134, 23), fill=(1, .5, 0))
+            page.draw_rect((28, 45, 94, 96), fill=(.3, .3, .7))
+            page.draw_line((30, 48), (90, 94), color=(1, 1, 1), width=2)
+            doc.save(path)
+        with pymupdf.open(path) as doc:
+            pix = doc[0].get_pixmap(matrix=pymupdf.Matrix(2, 2), clip=pymupdf.Rect(10, 10, 140, 120))
+            panel = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+        draw = ImageDraw.Draw(panel)
+        draw.rectangle((206, 0, 259, 12), fill="white")
+        draw.rectangle((220, 13, 259, 31), fill="white")
+        panel.save(self.reference)
+        dest = self.root / "context.png"
+        result = source_context(self.work, self.reference, dest, [(path, 1)])
+        self.assertEqual(result["crop_pt"], [10, 10, 140, 120])
+        self.assertIn("white_edge_change_xyxy", result)
+        with Image.open(dest) as original:
+            self.assertEqual(original.getpixel((250, 35)), (0, 204, 0))
+        for xy, color in [((80, 118), (255, 255, 255)), ((252, 5), (255, 0, 0))]:
+            changed = panel.copy()
+            changed.putpixel(xy, color)
+            changed.save(self.reference)
+            self.assertFalse(source_context(self.work, self.reference, dest, [(path, 1)]))
+
     def test_high_score_cannot_pass_with_missing_title(self):
         mock = Mock()
         for i, extent in enumerate(["incomplete", "uncertain", None, "complete"], 1):

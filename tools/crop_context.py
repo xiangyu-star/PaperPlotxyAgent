@@ -172,6 +172,34 @@ def _omitted_letter(page, scale, bounds, rendered, panel):
     return letter
 
 
+def _white_edge_change(rendered, panel):
+    """Locate a masked PDF corner for review. Never certify the removed content."""
+    if panel.size != rendered.size:
+        return None
+    delta = ImageChops.difference(rendered, panel)
+    box = delta.getbbox()
+    if not box:
+        return None
+    x0, y0, x1, y1 = box
+    w, h = panel.size
+    # Require an actual margin edit, a small corner and a strict pixel match
+    # everywhere else. Interior changes and near-matches are not candidates.
+    left, top = x0 < w-x1, y0 < h-y1
+    cw, ch = (x1 if left else w-x0), (y1 if top else h-y0)
+    if (min(x1-x0, y1-y0) < 4 or cw > w*.5 or ch > h*.5 or cw*ch > w*h*.10
+            or min(x0, w-x1, y0, h-y1) > 1):
+        return None
+    # E.g. a stepped white cutout that follows a neighboring legend. For each
+    # changed row the whole run to the same outer edge must be pure white.
+    for y in range(y0, y1):
+        row = delta.crop((x0, y, x1, y+1)).getbbox()
+        if row:
+            run = (0, y, x0+row[2], y+1) if left else (x0+row[0], y, w, y+1)
+            if panel.crop(run).getextrema() != ((255, 255),) * 3:
+                return None
+    return list(box)
+
+
 def _from_pdf(work, panel, dest, pdf_pages, scale_hint):
     """Verify a rendered clip against recently inspected pages of this task."""
     import pymupdf
@@ -198,6 +226,7 @@ def _from_pdf(work, panel, dest, pdf_pages, scale_hint):
                     parent = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
                     del pix
                     omissions = {}
+                    edge_changes = {}
                     def render_clip(bounds):
                         clip = pymupdf.Rect([v/scale for v in bounds])
                         exact = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), clip=clip, alpha=False)
@@ -206,6 +235,10 @@ def _from_pdf(work, panel, dest, pdf_pages, scale_hint):
                         if tag:
                             omissions[bounds] = tag
                             # Only recognise the position. The wider context always uses the intact page.
+                            return panel
+                        change = _white_edge_change(rendered, panel)
+                        if change:
+                            edge_changes[bounds] = change
                             return panel
                         return rendered
                     box = _match(parent, panel, rerender=render_clip)
@@ -226,6 +259,7 @@ def _from_pdf(work, panel, dest, pdf_pages, scale_hint):
                     return {**_margin_image(parent, box, dest),
                             "source": path.relative_to(work).as_posix(), "page": number,
                             **({"omitted_panel_letter": omissions[box]} if box in omissions else {}),
+                            **({"white_edge_change_xyxy": edge_changes[box]} if box in edge_changes else {}),
                             "crop_pt": [round(x, 2) for x in rect],
                             "scale_estimates": {"placed_width_mm": round(rect.width*mm, 2),
                                                 "placed_height_mm": round(rect.height*mm, 2)},
