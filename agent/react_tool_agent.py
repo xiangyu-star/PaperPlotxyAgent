@@ -255,6 +255,17 @@ def build_default_registry(
     bridge = BackendSkillBridge(root)
     _vision_provider_holder: list[OpenAIProvider | None] = [provider]
 
+    def _resolve_path(raw: str, *, job: bool = False) -> Path:
+        """Resolve case-relative paths consistently, independent of the caller's cwd."""
+        path = Path(raw.strip().replace("\\", "/"))
+        if path.is_absolute():
+            return path.resolve()
+        if path.parts and path.parts[0].lower() == "jobs":
+            return jobs_root.joinpath(*path.parts[1:]).resolve()
+        if job or (not (root / path).exists() and (jobs_root / path).exists()):
+            return (jobs_root / path).resolve()
+        return (root / path).resolve()
+
     def _get_vision_provider() -> OpenAIProvider:
         if _vision_provider_holder[0] is None:
             _vision_provider_holder[0] = OpenAIProvider()
@@ -370,9 +381,7 @@ def build_default_registry(
         return {"jobs_dir": str(jm.jobs_dir), "count": len(jobs), "jobs": jobs}
 
     def _scan_local_repo(repo_path: str, figure_hint: str = "") -> dict:
-        p = Path(repo_path)
-        if not p.is_absolute():
-            p = (root / p).resolve()
+        p = _resolve_path(repo_path)
         if not p.exists():
             return {"error": f"Repository path not found: {repo_path}"}
         scan = scan_repository(str(p), figure_hint)
@@ -409,11 +418,7 @@ def build_default_registry(
         max_items: int = 150,
     ) -> dict:
         """List files and sizes inside a directory strictly within the project workspace."""
-        target = Path(rel_dir)
-        if not target.is_absolute():
-            target = (root / target).resolve()
-        else:
-            target = target.resolve()
+        target = _resolve_path(rel_dir)
         try:
             target.relative_to(root)
         except ValueError:
@@ -479,11 +484,7 @@ def build_default_registry(
         import fnmatch
         import os
 
-        target = Path(rel_dir)
-        if not target.is_absolute():
-            target = (root / target).resolve()
-        else:
-            target = target.resolve()
+        target = _resolve_path(rel_dir)
         try:
             target.relative_to(root)
         except ValueError:
@@ -539,11 +540,7 @@ def build_default_registry(
         return {"ok": True, "query": query, "hit_count": len(hits), "truncated": False, "hits": hits}
 
     def _read_local_file(file_path: str, start_line: int = 1, end_line: int = 350) -> dict:
-        p = Path(file_path)
-        if not p.is_absolute():
-            p = (root / p).resolve()
-        else:
-            p = p.resolve()
+        p = _resolve_path(file_path)
         try:
             p.relative_to(root)
         except ValueError:
@@ -576,11 +573,7 @@ def build_default_registry(
         end_page: int = 6,
         search_query: str = "",
     ) -> dict:
-        p = Path(file_path)
-        if not p.is_absolute():
-            p = (root / p).resolve()
-        else:
-            p = p.resolve()
+        p = _resolve_path(file_path)
 
         allowed_roots = [root, root.parent / "08_papers"]
         if not any(
@@ -629,10 +622,7 @@ def build_default_registry(
 
     def _write_job_file(rel_path: str, content: str) -> dict:
         """Safely create or overwrite a text file strictly inside jobs/."""
-        cleaned = rel_path.strip().lstrip("/\\")
-        if cleaned.lower().startswith("jobs/") or cleaned.lower().startswith("jobs\\"):
-            cleaned = cleaned[5:]
-        target = (jobs_root / cleaned).resolve()
+        target = _resolve_path(rel_path, job=True)
         try:
             target.relative_to(jobs_root)
         except ValueError:
@@ -649,10 +639,7 @@ def build_default_registry(
         target_url = url.strip()
         if not target_url.startswith(("http://", "https://")):
             return {"ok": False, "error": f"Invalid URL: {url}"}
-        cleaned = rel_path.strip().lstrip("/\\")
-        if cleaned.lower().startswith("jobs/") or cleaned.lower().startswith("jobs\\"):
-            cleaned = cleaned[5:]
-        target = (jobs_root / cleaned).resolve()
+        target = _resolve_path(rel_path, job=True)
         try:
             target.relative_to(jobs_root)
         except ValueError:
@@ -735,11 +722,7 @@ def build_default_registry(
         timeout_seconds: int = 120,
     ) -> dict:
         """Execute a Python or R script strictly inside jobs/ with timeout guardrails."""
-        sp = Path(script_path)
-        if not sp.is_absolute():
-            sp = (root / sp).resolve()
-        else:
-            sp = sp.resolve()
+        sp = _resolve_path(script_path, job=True)
         try:
             sp.relative_to(jobs_root)
         except ValueError:
@@ -747,13 +730,11 @@ def build_default_registry(
         if not sp.is_file():
             return {"ok": False, "error": f"Script not found: {sp}"}
 
-        wd = Path(workdir).resolve() if workdir.strip() else sp.parent
+        wd = _resolve_path(workdir, job=True) if workdir.strip() else sp.parent
         try:
             wd.relative_to(jobs_root)
         except ValueError:
-            wd = sp.parent
-
-        import os
+            return {"ok": False, "error": f"Access denied: workdir must reside inside {jobs_root}"}
 
         lang = language.strip().lower()
         env = analysis_environment()
@@ -828,9 +809,7 @@ def build_default_registry(
         }
 
     def _audit_backend_package(package_dir: str) -> dict:
-        pkg = Path(package_dir)
-        if not pkg.is_absolute():
-            pkg = (root / pkg).resolve()
+        pkg = _resolve_path(package_dir, job=True)
         res = bridge.run_audit_package(pkg)
         return {
             "package_dir": str(pkg.resolve()),
@@ -842,7 +821,7 @@ def build_default_registry(
 
     def _delete_job_file(rel_path: str) -> dict:
         """Safely delete a single file strictly inside jobs/ (never directories or framework files)."""
-        target = (jobs_root / rel_path).resolve()
+        target = _resolve_path(rel_path, job=True)
         try:
             target.relative_to(jobs_root)
         except ValueError:
@@ -864,11 +843,7 @@ def build_default_registry(
         """
         import os
 
-        pkg = Path(package_dir)
-        if not pkg.is_absolute():
-            pkg = (root / pkg).resolve()
-        else:
-            pkg = pkg.resolve()
+        pkg = _resolve_path(package_dir, job=True)
         try:
             pkg.relative_to(jobs_root)
         except ValueError:
@@ -988,11 +963,7 @@ def build_default_registry(
         import hashlib
         import zipfile
 
-        pkg = Path(package_dir)
-        if not pkg.is_absolute():
-            pkg = (root / pkg).resolve()
-        else:
-            pkg = pkg.resolve()
+        pkg = _resolve_path(package_dir, job=True)
         try:
             pkg.relative_to(jobs_root)
         except ValueError:
@@ -1058,16 +1029,12 @@ def build_default_registry(
         }
 
     def _visual_compare_figures(generated_image: str, reference_image: str, output_dir: str) -> dict:
-        out_p = Path(output_dir)
-        if not out_p.is_absolute():
-            parts = out_p.parts
-            if parts and parts[0].lower() == "jobs":
-                out_p = (root / out_p).resolve()
-            else:
-                out_p = (jobs_root / out_p).resolve()
-        else:
-            out_p = out_p.resolve()
-        res = bridge.run_visual_compare([generated_image, reference_image, str(out_p)])
+        out_p = _resolve_path(output_dir, job=True)
+        out_p.relative_to(jobs_root)
+        inputs = [_resolve_path(raw) for raw in (generated_image, reference_image)]
+        for path in inputs:
+            path.relative_to(root)
+        res = bridge.run_visual_compare([str(inputs[0]), str(inputs[1]), str(out_p)])
         return {
             "passed": res["passed"],
             "returncode": res["returncode"],
@@ -1084,24 +1051,13 @@ def build_default_registry(
     ) -> dict:
         """Build Top-4 spatial discrepancy hotspot crops + run multimodal Vision QA critique."""
         def _resolve_in_workspace(raw: str) -> Path:
-            p = Path(raw)
-            if not p.is_absolute():
-                p = (root / p).resolve()
-            else:
-                p = p.resolve()
+            p = _resolve_path(raw)
             p.relative_to(root)
             return p
 
         gen_p = _resolve_in_workspace(generated_image)
         ref_p = _resolve_in_workspace(reference_image)
-        out_p = Path(output_dir)
-        if not out_p.is_absolute():
-            if out_p.parts and out_p.parts[0].lower() == "jobs":
-                out_p = (root / out_p).resolve()
-            else:
-                out_p = (jobs_root / out_p).resolve()
-        else:
-            out_p = out_p.resolve()
+        out_p = _resolve_path(output_dir, job=True)
         out_p.relative_to(jobs_root)
 
         return critique_figure_pair(

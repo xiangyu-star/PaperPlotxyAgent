@@ -79,6 +79,22 @@ class ReproductionTests(unittest.TestCase):
         main = scan_repository(self.work, "Figure 8B")
         self.assertEqual(main["figure_term_matches"][0]["cell_number"], 1)
 
+    def test_job_paths_across_tools(self):
+        registry = build_default_registry(self.root)
+        def call(tool, **kwargs):
+            return json.loads(registry.execute(tool, kwargs))
+        text = "from pathlib import Path\nprint(Path.cwd().name)"
+        self.assertTrue(call("write_job_file", rel_path="test/_work/probe.py", content=text)["ok"])
+        for prefix in ("", "jobs/", "jobs\\", str(self.root / "jobs") + "/"):
+            path = prefix + "test/_work/probe.py"
+            out = call("run_job_script", script_path=path, workdir=prefix + "test")
+            self.assertTrue(out["ok"], out)
+            self.assertEqual(out["stdout"].strip(), "test")
+            self.assertIn("Path.cwd", call("read_local_file", file_path=path)["content"])
+        self.assertFalse(call("run_job_script", script_path="../outside.py")["ok"])
+        self.assertFalse(call("write_job_file", rel_path="../outside.py", content=text)["ok"])
+        self.assertFalse(call("run_job_script", script_path="test/_work/probe.py", workdir="../")["ok"])
+
     def test_interrupted_download_is_atomic_and_resumable(self):
         from contextlib import nullcontext
         registry = build_default_registry(self.root)
