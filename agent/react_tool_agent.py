@@ -45,6 +45,7 @@ from tools.notebook_report_renderer import (
 )
 from tools.repo_scanner import figure_key, find_figure, scan_repository
 from tools.visual_critic import critique_figure_pair
+from tools.pdf_text_audit import audit_pdf_text_collisions
 from agent.step_budget import StepBudget
 from providers.llm_provider import QuotaExhausted, TokenBudgetReached
 
@@ -73,6 +74,9 @@ DEFAULT_SYSTEM_PROMPT = (
     "   - Build 80–100 meaningful, genuinely wired PlotXY parameters cleanly ON TOP of that faithful plotting core.\n"
     "5. Mandatory Multimodal Visual & Text-Collision Self-Critique Loop (STRICT):\n"
     "   - NEVER deliver a figure without visually inspecting it AND verifying ZERO text overlaps/clipping!\n"
+    "   - run_job_script returns pdf_preflight when preview.pdf changes. After the first visual review, "
+    "use those local collision and clipping hints to refine labels before spending another vision round. "
+    "Never treat a clean preflight as approval.\n"
     "   - Immediately after rendering your first `preview.png`/`preview.pdf`, call `visual_critique_figures(generated_image, reference_image, output_dir='jobs/<case>/_work/visual_audit', round_index=1, figure_context=...)`.\n"
     "   - `visual_critique_figures` automatically crops Top-4 spatial discrepancy hotspots (`H1`–`H4`) AND runs a rotated-OBB PDF text-collision audit (`T1`–`T4` `text_collision_grid.png`). Any overlapping or clipped text label is a HARD blocking defect (`verdict='NEEDS_REFINEMENT'`, convergence blocked).\n"
     "   - Whenever `verdict == 'NEEDS_REFINEMENT'` (especially ANY text overlap/clipping or fixable structural/layout/orientation/track/color-family/star/line-weight defect), "
@@ -869,6 +873,36 @@ def build_default_registry(
             path.relative_to(registry.active_work.resolve())
         return workbook_preview(path, member, sheet, start_row, start_column)
 
+    def _preview_stamp():
+        if registry.active_work is None:
+            return None
+        path = _active_case() / "package/example_output/preview.pdf"
+        try:
+            if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(_active_case()):
+                return None
+            stat = path.stat()
+            return path, stat.st_size, stat.st_mtime_ns
+        except OSError:
+            return None
+
+    def _label_feedback(path):
+        """Fast local feedback only. Never write a review receipt or approve a plot."""
+        try:
+            result = audit_pdf_text_collisions(path)
+            if not result.get("available"):
+                return {"available": False}
+            return {
+                "available": True,
+                "collision_count": result["collision_count"],
+                "clipped_count": result["clipped_count"],
+                "pairs": [[x["label_a"], x["label_b"]] for x in result.get("top_collisions", [])[:5]],
+                "clipped": [x["text"] for x in result.get("clipped_labels", [])[:5]],
+                "candidate_moves_right_down_pt": result.get("candidate_moves", [])[:5],
+                "note": "Diagnostic only. First and final visual reviews remain mandatory.",
+            }
+        except Exception as error:
+            return {"available": False, "error_type": type(error).__name__}
+
     def _run_job_script(
         script_path: str,
         language: str = "python",
@@ -908,6 +942,7 @@ def build_default_registry(
             return {"ok": False, "error": f"Unsupported language: {language}"}
 
         try:
+            previous_preview = _preview_stamp()
             duration = min(max(int(timeout_seconds), 5), 300)
             proc = run_script(
                 cmd,
@@ -919,6 +954,9 @@ def build_default_registry(
                 timeout=duration,
             )
             diagnostics = {}
+            current_preview = _preview_stamp()
+            if not proc.returncode and current_preview and current_preview != previous_preview:
+                diagnostics["pdf_preflight"] = _label_feedback(current_preview[0])
             if proc.returncode:
                 # Keep the exception category and source line visible in short
                 # observation logs without echoing raw stderr to the console.

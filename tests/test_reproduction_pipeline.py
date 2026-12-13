@@ -888,6 +888,33 @@ class ReproductionTests(unittest.TestCase):
         self.assertEqual(color_layout(data[:, ::-1])["red"], [75, 25])
         self.assertEqual(color_layout((data.astype(float) + 255)/2), centers)
 
+    def test_changed_preview_returns_local_feedback_without_visual_approval(self):
+        registry = build_default_registry(self.root)
+        registry.active_work = self.work
+        path = self.package / "example_output/preview.pdf"
+        path.parent.mkdir(parents=True)
+        script = self.work / "draw.py"
+        script.touch()
+        def draw():
+            return json.loads(registry.execute("run_job_script", {"script_path": str(script)}))
+        def create(*args, **kwargs):
+            path.write_bytes(b"preview")
+            return Mock(returncode=0, stderr="", stdout="")
+        with patch("agent.react_tool_agent.run_script", side_effect=create) as run, \
+             patch("agent.react_tool_agent.audit_pdf_text_collisions") as audit:
+            audit.return_value = dict(available=True, collision_count=1, clipped_count=1,
+                                      top_collisions=[dict(label_a="x", label_b="y")],
+                                      clipped_labels=[dict(text="z")])
+            info = draw()["pdf_preflight"]
+            self.assertEqual(info["pairs"], [["x", "y"]])
+            self.assertEqual(info["clipped"], ["z"])
+            self.assertNotIn("verdict", info)
+            run.side_effect = None
+            run.return_value = Mock(returncode=0, stderr="", stdout="")
+            self.assertNotIn("pdf_preflight", draw())
+            audit.assert_called_once_with(path)
+            self.assertTrue(visual_issue(self.package))
+
     def test_visual_binding(self):
         review = self.work / "visual_audit/round_1/critique_round_1.json"
         review.parent.mkdir(parents=True)
