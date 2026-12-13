@@ -96,6 +96,31 @@ class CropChecks(unittest.TestCase):
         self.sheet.save(self.work / "full.png")
         self.assertFalse(source_context(self.work, self.reference, path))
 
+    def test_verify_omitted_pdf_panel_letter_without_accepting_other_changes(self):
+        import pymupdf
+        source = self.work / "source.pdf"
+        with pymupdf.open() as doc:
+            page = doc.new_page(width=260, height=180)
+            page.insert_text((15, 23), "B", fontsize=11)
+            page.insert_text((75, 35), "Cohort", fontsize=11)
+            page.draw_rect((44, 62, 200, 125), fill=(.3, .45, .6))
+            doc.save(source)
+        with pymupdf.open(source) as doc:
+            page = doc[0]
+            pix = page.get_pixmap(matrix=pymupdf.Matrix(3, 3), clip=pymupdf.Rect(10, 10, 235, 160))
+            panel = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+        ImageDraw.Draw(panel).rectangle((9, 3, 42, 43), fill="white")
+        panel.save(self.reference)
+        path = self.root / "margin.png"
+        actual = source_context(self.work, self.reference, path, [(source, 1)])
+        self.assertEqual(actual["omitted_panel_letter"], "B")
+        self.assertEqual(actual["crop_pt"], [10, 10, 235, 160])
+        with Image.open(path) as context:
+            self.assertLess(context.crop((52, 50, 89, 86)).convert("L").getextrema()[0], 90)
+        panel.putpixel((195, 303), (255, 255, 255))
+        panel.save(self.reference)
+        self.assertFalse(source_context(self.work, self.reference, path, [(source, 1)]))
+
     def test_high_score_cannot_pass_with_missing_title(self):
         mock = Mock()
         for i, extent in enumerate(["incomplete", "uncertain", None, "complete"], 1):

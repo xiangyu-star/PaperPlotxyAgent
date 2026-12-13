@@ -133,6 +133,45 @@ def _margin_image(parent, box, dest):
     return {"crop_xyxy": list(box), "source_size": list(parent.size), "context": str(dest)}
 
 
+def _omitted_letter(page, scale, bounds, rendered, panel):
+    """Allow a fully white, removed standalone PDF panel letter, never a fuzzy match."""
+    from pymupdf import Rect
+    if rendered.size != panel.size:
+        return None
+    delta = ImageChops.difference(rendered, panel).getbbox()
+    if not delta:
+        return None
+    l, t, r, b = delta
+    if (r > panel.width * .15 or b > panel.height * .18 or r-l < 2 or b-t < 3
+            or (b-t)*(r-l) > panel.width * panel.height * .008
+            or panel.crop(delta).getextrema() != ((255, 255),) * 3):
+        return None
+    x0, y0 = bounds[:2]
+    changed = Rect((l+x0)/scale, (t+y0)/scale, (r+x0)/scale, (b+y0)/scale)
+    matches = []
+    for item in page.get_text("words"):
+        rect = Rect(item[:4]) * page.rotation_matrix
+        if rect.intersects(changed):
+            matches.append((item[4], rect))
+    if len(matches) != 1:
+        return None
+    letter, rect = matches[0]
+    if len(letter) != 1 or not (letter.isascii() and letter.isalpha()):
+        return None
+    if not (3 <= rect.height <= 28 and rect.width <= 26):
+        return None
+    tolerance = 1.5 / scale
+    if not (rect + (-tolerance, -tolerance, tolerance, tolerance)).contains(changed):
+        return None
+    if changed.width < .30 * rect.width or changed.height < .30 * rect.height:
+        return None
+    glyph_box = (round(rect.x0*scale)-x0, round(rect.y0*scale)-y0,
+                 round(rect.x1*scale)-x0, round(rect.y1*scale)-y0)
+    if panel.crop(glyph_box).getextrema() != ((255, 255),) * 3:
+        return None
+    return letter
+
+
 def _from_pdf(work, panel, dest, pdf_pages, scale_hint):
     """Verify a rendered clip against recently inspected pages of this task."""
     import pymupdf
@@ -158,10 +197,17 @@ def _from_pdf(work, panel, dest, pdf_pages, scale_hint):
                     pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
                     parent = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
                     del pix
+                    omissions = {}
                     def render_clip(bounds):
                         clip = pymupdf.Rect([v/scale for v in bounds])
                         exact = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), clip=clip, alpha=False)
-                        return Image.frombytes("RGB", (exact.width, exact.height), exact.samples)
+                        rendered = Image.frombytes("RGB", (exact.width, exact.height), exact.samples)
+                        tag = _omitted_letter(page, scale, bounds, rendered, panel)
+                        if tag:
+                            omissions[bounds] = tag
+                            # Only recognise the position. The wider context always uses the intact page.
+                            return panel
+                        return rendered
                     box = _match(parent, panel, rerender=render_clip)
                     if not box:
                         del parent
@@ -179,6 +225,7 @@ def _from_pdf(work, panel, dest, pdf_pages, scale_hint):
                     mm = 25.4 / 72
                     return {**_margin_image(parent, box, dest),
                             "source": path.relative_to(work).as_posix(), "page": number,
+                            **({"omitted_panel_letter": omissions[box]} if box in omissions else {}),
                             "crop_pt": [round(x, 2) for x in rect],
                             "scale_estimates": {"placed_width_mm": round(rect.width*mm, 2),
                                                 "placed_height_mm": round(rect.height*mm, 2)},
