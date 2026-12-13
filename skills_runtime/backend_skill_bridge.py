@@ -138,5 +138,8 @@ class BackendSkillBridge:
         args = [str(Path(package_dir).resolve()), *(extra_args or [])]
         return self._run_script("audit_package.py", args)
 
+    def run_report_audit(self, package_dir: str | Path) -> dict:
+        return self._run_script("audit_gsea_report.py", [str(Path(package_dir).resolve())])
+
     def run_visual_compare(self, args: list[str]) -> dict:
         return self._run_script("visual_compare.py", args)

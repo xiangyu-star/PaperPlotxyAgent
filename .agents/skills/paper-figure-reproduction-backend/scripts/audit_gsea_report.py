@@ -1,6 +1,6 @@
 """Audit a compact bilingual figure package against the designated GSEA report.
 
-Usage: python audit_gsea_report.py PACKAGE_DIRECTORY REFERENCE_ZIP [--browser PATH]
+Usage: python audit_gsea_report.py PACKAGE_DIRECTORY [REFERENCE_ZIP] [--browser PATH]
 Requires beautifulsoup4 and playwright with Chromium or an installed Chrome.
 """
 import argparse
@@ -24,28 +24,42 @@ def chapter_titles(document):
             for s in document.select(".section.level1")]
 
 
-def audit(package, reference, browser_path=None):
+def baseline(reference=None):
+    # Repository and installed skill can run without a user's example ZIP.
+    if reference is None:
+        from new_case import CHAPTERS
+        css = Path(__file__).resolve().parents[1] / "assets/protected-template/report_style.css"
+        return css.read_text("utf-8-sig"), {k: list(v) for k, v in CHAPTERS.items()}
+    with ZipFile(reference) as archive:
+        styles = [n for n in archive.namelist() if Path(n).name == "report_style.css" and "__MACOSX" not in n]
+        require(len(styles) == 1, "Expected one reference stylesheet")
+        titles = {}
+        for locale in ("cn", "en"):
+            ref_name, = [n for n in archive.namelist()
+                         if Path(n).parent == Path(styles[0]).parent and n.endswith("_" + locale + ".html")]
+            titles[locale] = chapter_titles(BeautifulSoup(archive.read(ref_name), "html.parser"))
+        return archive.read(styles[0]).decode("utf-8-sig").replace("\r\n", "\n"), titles
+
+
+def audit(package, reference=None, browser_path=None):
     contract = json.loads((package / "backend_contract.json").read_bytes())
     expected = {row["name"]: row for row in contract["parameters"]}
     require(len(expected) == len(contract["parameters"]), "Duplicate contract parameter")
-    with ZipFile(reference) as archive, sync_playwright() as playwright:
-        styles = [n for n in archive.namelist() if Path(n).name == "report_style.css" and "__MACOSX" not in n]
-        require(len(styles) == 1, "Expected one reference stylesheet")
-        required_css = archive.read(styles[0]).decode("utf-8-sig").replace("\r\n", "\n")
-        require((package / "report_style.css").read_text("utf-8-sig") == required_css,
-                "External CSS differs from the chosen reference")
+    required_css, chapters_by_locale = baseline(reference)
+    require((package / "report_style.css").read_text("utf-8-sig") == required_css,
+            "External CSS differs from the chosen reference")
+    with sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=browser_path)
         for locale in ("cn", "en"):
-            ref_name, = [n for n in archive.namelist() if Path(n).parent == Path(styles[0]).parent and n.endswith("_" + locale + ".html")]
-            template = BeautifulSoup(archive.read(ref_name), "html.parser")
             report, = package.glob("*_" + locale + ".html")
             doc = BeautifulSoup(report.read_bytes(), "html.parser")
-            titles = chapter_titles(template)
+            titles = chapters_by_locale[locale]
             python = (package / "main.py").is_file()
             if python:
                 titles = [t.replace("Rmd", "Notebook").replace("main.R", "main.py")
                            .replace("plot.R", "plot.py") for t in titles]
-            require(chapter_titles(doc) == titles, f"{locale}: chapter hierarchy")
+            actual = chapter_titles(doc)
+            require(actual == titles, f"{locale}: chapter hierarchy. Expected {titles}, found {actual}")
             sections = doc.select(".section.level1")
             require(len(sections) == 14, "Expected the 14-chapter GSEA profile")
             for selector in (".hero-note", ".summary-grid",):
@@ -63,6 +77,7 @@ def audit(package, reference, browser_path=None):
                 require(sections[i].select_one("table tbody tr"), f"Chapter {i+1}: missing table rows")
             require(not re.search(r"<U\+[0-9A-F]{4,}>", doc.get_text()), "Invalid Unicode in report")
             page = browser.new_page(offline=True, viewport={"width": 1280, "height": 900})
+            page.set_default_timeout(8000)
             errors = []
             page.on("pageerror", lambda exc: errors.append(str(exc)))
             page.goto(report.resolve().as_uri(), wait_until="load")
@@ -70,6 +85,7 @@ def audit(package, reference, browser_path=None):
             chapters = page.locator(".section.level1")
             blocks = chapters.nth(5).locator(".of-parameter-panel")
             found = {}
+            require(blocks.count() >= 1, f"{locale}: no parameter groups in chapter 6")
             for block in blocks.all():
                 rows = block.locator("tbody tr").evaluate_all("rows=>rows.map(r=>Array.from(r.cells,c=>c.textContent))")
                 for cells in rows:
@@ -87,7 +103,8 @@ def audit(package, reference, browser_path=None):
                     else:
                         matches = json.loads(value) == val
                     require(matches, f"{key}: wrong default")
-                    require(description == spec["meaning_cn" if locale == "cn" else "meaning"], f"{key}: description")
+                    field = "meaning_cn" if locale == "cn" else "meaning"
+                    require(bool(description) and description == spec.get(field), f"{key}: expected {field} from contract")
                     found[key] = value
                 toggles = block.locator(".of-view-toggle button")
                 toggles.nth(1).click()
@@ -119,8 +136,11 @@ def audit(package, reference, browser_path=None):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("package", type=Path)
-    parser.add_argument("reference", type=Path)
+    parser.add_argument("reference", type=Path, nargs="?")
     system_chrome = Path("C:/Program Files/Google/Chrome/Application/chrome.exe")
     parser.add_argument("--browser", default=str(system_chrome) if system_chrome.is_file() else shutil.which("google-chrome"))
     args = parser.parse_args()
-    audit(args.package, args.reference, args.browser)
+    try:
+        audit(args.package, args.reference, args.browser)
+    except Exception as exc:
+        parser.exit(1, f"Report audit failed: {exc}\n")

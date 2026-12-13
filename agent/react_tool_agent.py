@@ -818,9 +818,22 @@ def build_default_registry(
             "stderr": res["stderr"][:2000],
         }
 
+    def _audit_delivery(pkg: Path) -> dict:
+        static = bridge.run_audit_package(pkg)
+        if not static["passed"]:
+            return static
+        # A clean static audit alone cannot detect a broken switcher, stale
+        # translated defaults, side-by-side figures or mobile overflow.
+        check = bridge.run_report_audit(pkg)
+        if not check["passed"]:
+            check["stderr"] = "Offline HTML check: " + check["stderr"]
+            return check
+        static["stdout"] += "\n" + check["stdout"]
+        return static
+
     def _audit_backend_package(package_dir: str) -> dict:
         pkg = _resolve_path(package_dir, job=True)
-        res = bridge.run_audit_package(pkg)
+        res = _audit_delivery(pkg)
         return {
             "package_dir": str(pkg.resolve()),
             "passed": res["passed"],
@@ -988,11 +1001,11 @@ def build_default_registry(
         for pyc in list(pkg.rglob("*.pyc")):
             pyc.unlink(missing_ok=True)
 
-        audit = bridge.run_audit_package(pkg)
+        audit = _audit_delivery(pkg)
         if not audit["passed"]:
             return {
                 "ok": False,
-                "error": "Release blocked: audit_package.py did not pass (0 ERROR required).",
+                "error": "Release blocked by the package or offline browser audit.",
                 "audit_stdout": audit["stdout"][:3000],
                 "audit_stderr": audit["stderr"][:1000],
             }
@@ -1879,7 +1892,7 @@ class ReActToolAgent:
                 (
                     f"【Stage 3 GSEA 对齐 14 章双语手册编写与离线 OmicsForge HTML 渲染】针对 jobs/{slug}/package：\n"
                     "1) 先读 get_skill_guidance(stage='manuals')，如有 next_offset 继续读取。按后端语言编写严格对齐 PlotXY GSEA 14 章蓝图的双语手册：Python 包编写 `*_cn.ipynb`/`*_en.ipynb`（禁留 `.Rmd`），R 包编写 `*_cn.Rmd`/`*_en.Rmd`。页首只放图名与日期。第 13 章用调用约定表与契约摘要，第 14 章用实际检查结果表。预览和来源不添加外链；\n"
-                    "2) 必须满足全部排版门禁：Section 1 内含 `.hero-note` + 4 卡片 `.summary-grid`（禁止 Section 1 上方堆表）、14 章精确中英文 H1 标题与分层 H2 子节、第 3 章标准 Unicode `├──`/`└──` 目录树、第 6 章完整列出全部 80–100 参数、第 8 章内用 `.figure-preview-inline` 无外框单列展示复现图与原图裁片（.figure-comparison 内两个 figure + figcaption，首图可由 PyMuPDF 读取当前 preview.pdf 首页并用 get_svg_image(text_as_path=True) 嵌入，或使用原始 preview.png。第二张嵌入 original_figure.png）、如实标注最终状态与对象级溯源；\n"
+                    "2) 必须满足全部排版门禁：Section 1 内含 `.hero-note` + 4 卡片 `.summary-grid`（禁止 Section 1 上方堆表）、14 章精确中英文 H1 标题与分层 H2 子节、第 3 章标准 Unicode `├──`/`└──` 目录树、第 6 章沿用脚手架动态参数表，契约逐项提供 meaning_cn 和 meaning，完整列出全部 80–100 参数、第 8 章内用 `.figure-preview-inline` 无外框单列展示复现图与原图裁片（.figure-comparison 内两个 figure + figcaption，首图可由 PyMuPDF 读取当前 preview.pdf 首页并用 get_svg_image(text_as_path=True) 嵌入，或使用原始 preview.png。第二张嵌入 original_figure.png）、如实标注最终状态与对象级溯源；\n"
                     "3) 调用 render_bilingual_reports 执行并渲染带最新 OmicsForge 阅读主题的离线 `*_cn.html` 与 `*_en.html`。"
                 ),
             ),

@@ -41,7 +41,7 @@
 
 R 和 Python 共用 [GSEA 的 14 章目录](.agents/skills/paper-figure-reproduction-backend/references/gsea-report-alignment.md) 和[成品目录规范](.agents/skills/paper-figure-reproduction-backend/references/compact-package-and-manuals.md)。页首只放图名和日期。第 6 章从契约读取分组、默认值及中英文说明。第 8 章先放复现图，再放论文原图，两张图单列、无框。第 13、14 章分别用表格说明调用约定和实际检查结果。
 
-使用本地 GSEA 模板复核已有报告时，在项目根目录运行下列命令。模板 ZIP 留在本机，交付包中只放当前图需要的文件。
+静态审计通过后，智能体在交付前用离线浏览器核对两种语言的报告。默认从项目读取目录和样式。已安装 Chrome 的 Windows 机器可直接运行，其他环境可先运行 `python -m playwright install chromium`。使用本地 GSEA 模板复核已有报告时，在项目根目录运行下列命令。模板 ZIP 留在本机，交付包中只放当前图需要的文件。
 
 ```text
 python .agents/skills/paper-figure-reproduction-backend/scripts/audit_gsea_report.py <绘图包目录> <GSEA示例ZIP>

@@ -471,6 +471,22 @@ class ReproductionTests(unittest.TestCase):
         path.write_bytes(b"changed")
         self.assertTrue(visual_issue(self.package))
 
+    def test_browser_failure_blocks_tool_and_release(self):
+        from skills_runtime.backend_skill_bridge import BackendSkillBridge
+        self.package.mkdir(parents=True, exist_ok=True)
+        registry = build_default_registry(self.root)
+        passed = dict(passed=True, returncode=0, stdout="ok", stderr="")
+        failed = dict(passed=False, returncode=1, stdout="", stderr="Broken parameter toggle")
+        with patch.object(BackendSkillBridge, "run_audit_package", return_value=passed), \
+                patch.object(BackendSkillBridge, "run_report_audit", side_effect=lambda pkg: failed.copy()):
+            audit = json.loads(registry.execute("audit_backend_package", {"package_dir": str(self.package)}))
+            self.assertFalse(audit["passed"])
+            self.assertIn("toggle", audit["stderr"])
+            release = json.loads(registry.execute("build_release_zip", {"package_dir": str(self.package)}))
+            self.assertFalse(release["ok"])
+            self.assertIn("toggle", release["audit_stderr"])
+            self.assertFalse((self.case / "release").exists())
+
     def test_release_requires_current_receipt(self):
         stage = "stage4_audit_release"
         self.assertTrue(stage_issue(stage, self.case, {}))
