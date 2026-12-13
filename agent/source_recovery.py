@@ -170,6 +170,8 @@ class SourceRecovery:
                 self._offer(openalex.get("oa_url"), "oa_location")
                 for location in _records(openalex.get("locations")):
                     self._offer(location.get("pdf_url"), "oa_pdf", 1)
+                    if location.get("is_oa") is True:
+                        self._offer(location.get("landing_page_url"), "oa_landing")
             for record in _records(response.get("preprints")):
                 self._offer(record.get("jats_xml_url") or record.get("jats_url") or record.get("url"), "preprint")
                 self._offer(record.get("pdf_url"), "oa_pdf", 1)
@@ -186,7 +188,7 @@ class SourceRecovery:
             if not isinstance(result, dict):
                 continue
             self._repositories(result, target)
-            for key in ("article_pdf_links", "supplementary_candidates", "matched_figures",
+            for key in ("article_pdf_links", "article_fulltext_links", "supplementary_candidates", "matched_figures",
                         "article_archive_indexes", "article_archive_records", "supplementary_indexes",
                         "supplementary_files"):
                 for item in _records(result.get(key)):

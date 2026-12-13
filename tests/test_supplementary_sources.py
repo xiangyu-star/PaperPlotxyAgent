@@ -286,6 +286,65 @@ class SupplementarySourcesTests(unittest.TestCase):
         self.assertEqual(link["status"], "candidate")
         self.assertNotIn("supplementary_files", result)
 
+    def test_search_routes_and_accessions_follow_the_task_doi_beyond_the_excerpt(self):
+        url = "https://api.crossref.org/works?query.title=shared"
+        other = {"DOI": "10.55555/other", "title": ["Same first words " * 60],
+                 "alternative-id": ["S1234567826100000"], "abstract": "GSE1000 https://github.com/other/project",
+                 "attachments": ["https://other.test/data.xlsx"]}
+        target = {"DOI": "10.55555/target", "title": ["Same first words"],
+                  "link": [{"URL": f"https://api.elsevier.com/content/article/PII:{PII}"}],
+                  "abstract": "GSE2000", "attachments": ["https://target.test/table.xlsx"],
+                  "reference": [{"alternative-id": ["S1234567826100001"]}]}
+        body = json.dumps({"message": {"items": [other, target]}})
+        with TemporaryDirectory() as tmp, patch("tools.literature_resolver.requests.get",
+                return_value=response(url, body, "application/json")):
+            skill = Path(tmp) / ".agents/skills/paper-figure-reproduction-backend"
+            skill.mkdir(parents=True)
+            (skill / "SKILL.md").touch()
+            registry = build_default_registry(Path(tmp))
+            registry.paper_query = "https://doi.org/10.55555/TARGET"
+            result = json.loads(registry.execute("fetch_url", {"url": url, "max_chars": 500}))
+        self.assertTrue(result["truncated"])
+        self.assertEqual(result["selected_article_doi"], target["DOI"])
+        self.assertEqual(result["article_identifiers"], {"pii": [PII]})
+        self.assertEqual(result["accessions"], {"GEO": ["GSE2000"]})
+        self.assertEqual(result["code_and_data_urls"], [])
+        self.assertEqual([row["href"] for row in result["supplementary_files"]], target["attachments"])
+
+    def test_search_without_a_unique_match_preserves_candidates_without_mixed_evidence(self):
+        rows = [{"title": "First", "doi": "https://doi.org/10.55555/same", "pii": PII},
+                {"title": "Second", "doi": "10.55555/same", "abstract": "GSE1000"}]
+        for url, body, paper in [
+            ("https://api.openalex.org/works?search=t", {"results": rows}, "10.55555/same"),
+            ("https://api.crossref.org/works?rows=1", {"message": {"items": rows[:1]}}, "10.55555/other"),
+            ("https://www.ebi.ac.uk/europepmc/webservices/rest/search", {"resultList": {"result": rows}}, ""),
+        ]:
+            with self.subTest(url=url), patch("tools.literature_resolver.requests.get",
+                    return_value=response(url, json.dumps(body), "application/json")):
+                result = fetch_url(url, paper_query=paper)
+                self.assertEqual(result["search_scope"], "candidates_only")
+                self.assertEqual(result["search_candidates"][0], {"title": "First", "doi": "10.55555/same"})
+                self.assertNotIn("article_identifiers", result)
+                self.assertEqual(result["accessions"], {})
+        with patch("tools.literature_resolver.requests.get",
+                   return_value=response(url, '{"resultList":{"result":[{"text":"GSE1000"', "application/json")):
+            result = fetch_url(url)
+        self.assertEqual(result["search_scope"], "unparsed_search")
+        self.assertEqual(result["accessions"], {})
+
+    def test_metadata_finds_the_exact_record_and_preserves_its_public_fulltext_locations(self):
+        links = [{"availabilityCode": "OA", "documentStyle": "pdf", "url": "https://archive.test/paper.pdf"},
+                 {"availabilityCode": "F", "documentStyle": "html", "url": "https://archive.test/page"},
+                 {"availabilityCode": "S", "documentStyle": "html", "url": "https://journal.test/paywall"}]
+        rows = [{"doi": "10.55555/other"}, {"doi": "10.55555/target", "fullTextUrlList": {"fullTextUrl": links}}]
+        meta = Mock(status_code=200)
+        meta.json.return_value = {"resultList": {"result": rows}}
+        with patch("tools.literature_resolver._http_get", return_value=meta):
+            result = resolve_paper_metadata("10.55555/TARGET")["best_match"]
+        self.assertEqual(result["doi"], "10.55555/target")
+        self.assertEqual([r["url"] for r in result["article_pdf_links"]], [links[0]["url"]])
+        self.assertEqual([r["url"] for r in result["article_fulltext_links"]], [links[1]["url"]])
+
     def test_preprint_lookup_uses_exact_published_doi_even_when_title_changed(self):
         published = "10.55555/synthetic"
         preprint = "10.12345/earlier-version"

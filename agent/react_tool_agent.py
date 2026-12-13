@@ -157,6 +157,7 @@ class ToolRegistry:
         self.reference_package = ""
         self.scaffold_citations: dict[Path, tuple[str, str]] = {}
         self.active_work: Path | None = None
+        self.paper_query = ""
         self.figure_scope = ""
         self.allow_published_geometry = False
         self.measurement_preview = None
@@ -434,7 +435,7 @@ def build_default_registry(
         return search_preprint_and_oa(title=title, doi=doi)
 
     def _fetch_url(url: str, max_chars: int = 8000, figure_id: str = "") -> dict:
-        result = fetch_url(url=url, max_chars=max_chars, figure_id=figure_id)
+        result = fetch_url(url=url, max_chars=max_chars, figure_id=figure_id, paper_query=registry.paper_query)
         if figure_id and result.get("access_status") == "html_ok":
             # For browsing, surface target evidence before the text cutoff. The
             # full inventory remains available through extract_paper_sources.
@@ -3231,6 +3232,7 @@ class ReActToolAgent:
         if isinstance(self.registry, ToolRegistry):
             self.registry._paper_evidence.clear()
             self.registry.active_work = work_dir
+            self.registry.paper_query = paper_query
             self.registry.figure_scope = figure_scope
             self.registry.allow_published_geometry = allow_published_geometry
             self.registry.reference_package = str(Path(reference_package).resolve()) if reference_package else ""
@@ -3432,6 +3434,7 @@ class ReActToolAgent:
             if isinstance(self.registry, ToolRegistry):
                 self.registry._paper_evidence.clear()
                 self.registry.active_work = None
+                self.registry.paper_query = ""
                 self.registry.figure_scope = ""
                 self.registry.measurement_preview = None
                 self.registry.allow_published_geometry = False

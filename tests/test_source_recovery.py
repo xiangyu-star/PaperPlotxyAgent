@@ -119,6 +119,20 @@ class SourceRecoveryTests(unittest.TestCase):
         state.observe("download_to_job", {"url": "https://test.org/a.pdf#page=2"}, '{"ok":false}')
         self.assertFalse(state.hint(self.work, False))
 
+    def test_open_repository_landings_remain_available_after_a_pdf_fails(self):
+        state = SourceRecovery()
+        landing, pdf = "https://archive.test/work", "https://archive.test/work.pdf"
+        state.observe("search_preprint_and_oa", {}, json.dumps({"openalex": {"locations": [
+            {"is_oa": True, "pdf_url": pdf, "landing_page_url": landing},
+            {"is_oa": False, "landing_page_url": "https://journal.test/subscription"},
+        ]}}))
+        state.observe("fetch_url", {"url": pdf}, '{"ok":false,"access_status":"not_found"}')
+        state.observe("resolve_paper_metadata", {}, json.dumps({"best_match": {
+            "article_fulltext_links": [{"url": landing}, {"url": "https://pmc.test/page"}]}}))
+        self.assertEqual([r["url"] for r in state.remaining(self.work, False)["untried_links"]],
+                         [landing, "https://pmc.test/page"])
+        self.assertEqual(state.leads[landing][1]["kind"], "oa_landing")
+
     def test_binary_probe_still_needs_one_download_with_redirect_deduplication(self):
         state = SourceRecovery()
         original = "https://test.org/supplement"

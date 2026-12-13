@@ -176,7 +176,7 @@ def _attachment_inventory(entries, existing_indexes=()) -> dict[str, Any]:
 
 
 def _merge_article_resources(result, evidence):
-    for key in ("publisher_links", "supplementary_indexes", "article_pdf_links"):
+    for key in ("publisher_links", "supplementary_indexes", "article_pdf_links", "article_fulltext_links"):
         merged = {item.get("url") or item["href"]: item for item in result.get(key, [])}
         for item in evidence.get(key, []):
             link = item.get("url") or item["href"]
@@ -286,7 +286,7 @@ def _structured_resources(payload, base, figure_id="") -> tuple[list, list, list
                 name = re.sub(r"[^a-z]", "", key.lower())
                 if name in {"pii", "dcidentifier", "alternativeid"}:
                     identifiers.extend(value if isinstance(value, list) else [value])
-                if name in {"citation", "references", "bibliography"} or key in _URL_FIELDS:
+                if name in {"citation", "reference", "references", "bibliography"} or key in _URL_FIELDS:
                     continue
                 collection = in_collection or name in _ATTACHMENT_COLLECTIONS
                 if isinstance(value, (dict, list)) or (collection and isinstance(value, str) and name in _ATTACHMENT_COLLECTIONS):
@@ -300,12 +300,70 @@ def _structured_resources(payload, base, figure_id="") -> tuple[list, list, list
     return attachments, urls, identifiers
 
 
+def _doi_key(value) -> str:
+    if not isinstance(value, str):
+        return ""
+    value = re.sub(r"^(?:https?://(?:dx\.)?doi\.org/|doi:\s*)", "", value.strip(), flags=re.I)
+    return value.casefold() if re.fullmatch(r"10\.\d{4,9}/\S+", value) else ""
+
+
+def _search_scope(payload, url, paper_query):
+    """Keep a search page available for browsing, but attribute leads to one paper only."""
+    parts = urlsplit(url)
+    path = parts.path.rstrip("/")
+    if parts.hostname == "api.crossref.org" and path == "/works":
+        fields = ("message", "items")
+    elif parts.hostname == "api.openalex.org" and path == "/works":
+        fields = ("results",)
+    elif parts.hostname in {"www.ebi.ac.uk", "europepmc.org"} and path.endswith("/rest/search"):
+        fields = ("resultList", "result")
+    else:
+        return payload, {}
+
+    records = payload
+    for field in fields:
+        records = records.get(field) if isinstance(records, dict) else None
+    if not isinstance(records, list):
+        return None, {"search_scope": "unparsed_search"}
+    target = _doi_key(paper_query)
+    matches, candidates = [], []
+    for row in records:
+        if not isinstance(row, dict):
+            continue
+        doi = _doi_key(row.get("DOI") or row.get("doi"))
+        if target and doi == target:
+            matches.append(row)
+        title = row.get("title") or row.get("display_name") or ""
+        if isinstance(title, list):
+            title = next((item for item in title if isinstance(item, str)), "")
+        if len(candidates) < 8:
+            candidates.append({"doi": doi, "title": str(title)[:220]})
+    if len(matches) == 1:
+        return matches[0], {"search_scope": "exact_doi", "selected_article_doi": target,
+                            "search_result_count": len(records)}
+    if not target and len(records) == 1 and isinstance(records[0], dict):
+        return records[0], {"search_scope": "single_candidate", "search_result_count": 1}
+    return None, {"search_scope": "candidates_only", "search_result_count": len(records),
+                  "search_candidates": candidates}
+
+
 def _metadata_sources(payload, base, figure_id="") -> dict[str, Any]:
     entries, urls, ids = _structured_resources(payload, base, figure_id)
     routes = _publisher_routes([base, *urls], ids)
     resources = _attachment_inventory(entries, routes.get("supplementary_indexes", []))
     if not resources["attachment_count"] and "supplementary_indexes" not in resources:
         resources = {}
+    fulltext = payload.get("fullTextUrlList") if isinstance(payload, dict) else None
+    links = fulltext.get("fullTextUrl") if isinstance(fulltext, dict) else None
+    if isinstance(links, list):
+        for entry in links:
+            if not isinstance(entry, dict) or entry.get("availabilityCode") not in {"OA", "F"}:
+                continue
+            url = _web_link(base, entry.get("url"))
+            if url:
+                key = "article_pdf_links" if str(entry.get("documentStyle")).lower() == "pdf" else "article_fulltext_links"
+                resources.setdefault(key, []).append({"url": url, "source_url": base,
+                                                      "discovery_method": "europepmc_fulltext"})
     return {**routes, **resources}
 
 
@@ -617,7 +675,7 @@ def resolve_paper_metadata(query: str) -> dict[str, Any]:
         return {"found": False, "error": "Empty query"}
 
     cleaned = re.sub(r"^(?:https?://(?:dx\.)?doi\.org/|doi:\s*)", "", cleaned, flags=re.I)
-    is_doi = bool(re.match(r"^10\.\d{4,9}/\S+$", cleaned))
+    is_doi = bool(_doi_key(cleaned))
     epmc_queries = [f'DOI:"{cleaned}"'] if is_doi else [f'TITLE:"{cleaned}"', cleaned]
 
     candidates: list[dict[str, Any]] = []
@@ -632,6 +690,8 @@ def resolve_paper_metadata(query: str) -> dict[str, Any]:
             )
             if resp.status_code == 200:
                 results = resp.json().get("resultList", {}).get("result", [])
+                if is_doi:
+                    results = [item for item in results if _doi_key(item.get("doi")) == cleaned.casefold()]
                 if results:
                     source_api = "europepmc"
                     for item in results:
@@ -689,6 +749,8 @@ def resolve_paper_metadata(query: str) -> dict[str, Any]:
                 )
                 items = resp.json().get("message", {}).get("items", []) if resp.status_code == 200 else []
 
+            if is_doi:
+                items = [item for item in items if _doi_key(item.get("DOI")) == cleaned.casefold()]
             if items:
                 source_api = "crossref"
                 for item in items:
@@ -912,7 +974,7 @@ def extract_paper_sources(
             "error": f"No accessible full-text XML ({xml_err}) and no URL/DOI provided.",
         }
 
-    fetched = fetch_url(target_url, max_chars=5000, figure_id=figure_id, evidence_dir=evidence_dir,
+    fetched = fetch_url(target_url, max_chars=5000, figure_id=figure_id, evidence_dir=evidence_dir, paper_query=doi,
                         collect_article_sources=True)
     fetched["figure_id"] = figure_id
     fetched["xml_fallback_reason"] = xml_err
@@ -1077,7 +1139,7 @@ def _html_sources(soup, base, figure_id):
             **_html_resources(soup, base, figure_id)}
 
 
-def fetch_url(url: str, max_chars: int = 8000, *, figure_id: str = "", evidence_dir: Path | None = None,
+def fetch_url(url: str, max_chars: int = 8000, *, figure_id: str = "", paper_query: str = "", evidence_dir: Path | None = None,
               collect_article_sources: bool = False, follow_redirects: bool = True) -> dict[str, Any]:
     """Cleanly fetch a JSON, XML, Markdown, plain-text, or HTML URL with Accept: */*."""
     target = url.strip()
@@ -1142,17 +1204,25 @@ def fetch_url(url: str, max_chars: int = 8000, *, figure_id: str = "", evidence_
     limit = min(max(int(max_chars), 500), 12000)
 
     if "json" in ctype or raw_text.lstrip().startswith(("{", "[")):
-        extracted = _extract_links_and_accessions(raw_text)
         try:
             payload = json.loads(raw_text) if not capped else None
+        except (ValueError, RecursionError):
+            payload = None
+        selected, scope = _search_scope(payload, resp.url, paper_query)
+        # A truncated result list is still a list. Do not let accession regexes
+        # over its raw prefix sidestep the record-level identity check.
+        evidence_text = json.dumps(selected, ensure_ascii=False) if scope else raw_text
+        extracted = _extract_links_and_accessions(evidence_text)
+        try:
             resources = {
-                **_metadata_sources(payload, resp.url, figure_id),
+                **_metadata_sources(selected, resp.url, figure_id),
                 **_repository_files(payload, resp.url),
                 **_pmc_cloud_metadata(payload, resp.url),
             }
         except (ValueError, RecursionError):
             resources = {}
         return {
+            **scope,
             **resources,
             "ok": True,
             "access_status": "json_ok",
