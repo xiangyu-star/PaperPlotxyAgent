@@ -839,9 +839,17 @@ def build_default_registry(
                 if target.suffix.lower() == ".zip":
                     try:
                         with zipfile.ZipFile(partial) as archive:
-                            entries = [z.filename for z in archive.infolist() if not z.is_dir()]
-                        inventory = {"member_count": len(entries), "members": [n[:256] for n in entries[:80]],
-                                     "truncated": len(entries) > 80 or any(len(n) > 256 for n in entries)}
+                            infos = archive.infolist()
+                            entries = [z.filename for z in infos if not z.is_dir()]
+                        inventory = {
+                            "member_count": len(entries), "members": [n[:256] for n in entries[:80]],
+                            "directory_count": len(infos) - len(entries), "entry_count": len(infos),
+                            "truncated": len(entries) > 80 or any(len(n) > 256 for n in entries),
+                        }
+                        if inventory["directory_count"]:
+                            inventory["inventory_note"] = (
+                                "members and member_count list files only. When validating, compare "
+                                "[z.filename for z in archive.infolist() if not z.is_dir()].")
                     except (zipfile.BadZipFile, UnicodeError):
                         validator.write_text("", encoding="utf-8")
                         return interrupted("Expected ZIP but received an invalid archive. Verify the public source.")
@@ -1497,7 +1505,7 @@ def build_default_registry(
 
     registry.register(
         name="download_to_job",
-        description="Download a public file (e.g., Nature Source Data .xlsx/.csv/.tsv or reference figure .png/.webp) strictly into jobs/ and return its local path, size, and SHA-256. ZIP downloads list members. Inspect the archive before fetching individual files.",
+        description="Download a public file (e.g., Nature Source Data .xlsx/.csv/.tsv or reference figure .png/.webp) strictly into jobs/ and return its local path, size, and SHA-256. ZIP members list only files. Explicit directories are counted separately. Inspect the archive before fetching individual files.",
         parameters={
             "type": "object",
             "properties": {

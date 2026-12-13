@@ -247,6 +247,7 @@ class ReproductionTests(unittest.TestCase):
         from contextlib import nullcontext
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w") as bundle:
+            bundle.writestr("nested/", b"")
             bundle.writestr("nested/table.xlsx", "test")
             bundle.writestr("plot.webp", "image")
         registry = build_default_registry(self.root)
@@ -259,6 +260,9 @@ class ReproductionTests(unittest.TestCase):
             self.assertEqual(result["ok"], success)
             if success:
                 self.assertEqual(result["members"], ["nested/table.xlsx", "plot.webp"])
+                self.assertEqual((result["entry_count"], result["directory_count"], result["member_count"]),
+                                 (3, 1, 2))
+                self.assertIn("not z.is_dir()", result["inventory_note"])
             self.assertFalse((self.work/"nested").exists())
             self.assertEqual((self.work/"attachments.zip").read_bytes(), buf.getvalue())
 
