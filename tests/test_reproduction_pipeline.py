@@ -427,6 +427,11 @@ class ReproductionTests(unittest.TestCase):
             self.assertEqual(result["access_status"], "redirect_only")
             self.assertEqual(target.read_bytes(), b"previous")
             response.iter_content.return_value = [
+                b'<title>Link Resolver</title><p>Choose your provider to view the article</p>']
+            result = json.loads(registry.execute("extract_paper_sources", args))
+            self.assertEqual(result["access_status"], "locator_only")
+            self.assertNotIn("saved_html", result)
+            response.iter_content.return_value = [
                 b"<title>Study</title><article><figure><figcaption>Fig. 7</figcaption></figure></article>"]
             result = json.loads(registry.execute("extract_paper_sources", args))
             self.assertTrue(result.get("saved_html"))

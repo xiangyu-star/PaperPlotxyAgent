@@ -80,6 +80,11 @@ def html_access_issue(soup, title: str, plain: str) -> dict:
     if _looks_like_captcha_or_wall(title, plain):
         return {"access_status": "blocked_or_captcha",
                 "note": "Page requires browser/CAPTCHA verification; do not scrape."}
+    if (len(plain) < 4000 and not soup.select_one("article, figure, figcaption")
+            and re.search(r"(?i)\b(?:article|journal|link)\s+(?:locator|resolver)\b", title)
+            and re.search(r"(?i)\b(?:select|choose)\b.{0,50}\b(?:website|provider|platform|destination)\b", plain)):
+        return {"access_status": "locator_only",
+                "note": "This page only selects a destination. It does not contain the article."}
     if len(plain) < 700 and not soup.select_one("article, figure, figcaption"):
         refresh = any(str(m.get("http-equiv", "")).lower() == "refresh"
                       for m in soup.find_all("meta"))
