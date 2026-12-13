@@ -1,0 +1,137 @@
+"""Summarize isolated runs on the host. No provider, network, or agent calls."""
+import argparse
+from collections import Counter
+import datetime
+import hashlib
+from html import escape
+import json
+from pathlib import Path
+import re
+import time
+
+STAGES = ("stage1_discovery", "stage2_reconstruction", "stage3_manuals", "stage4_audit_release")
+LABELS = ("来源", "绘图", "手册", "交付")
+
+
+def read(path):
+    try:
+        data = json.loads(path.read_bytes())
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def incidents(log):
+    """Count only observable failures. Never copy tool arguments or errors into a report."""
+    counts = Counter()
+    if not log.is_file():
+        return counts
+    with log.open(encoding="utf8", errors="replace") as stream:
+        for line in stream:
+            if not re.match(r"^\[Step \d+ \| OBSERVATION\]", line):
+                continue
+            if not re.search(r'"(?:ok|passed|clone_success)"\s*:\s*false\b', line):
+                continue
+            code = re.search(r'"http_status"\s*:\s*([45]\d\d)\b', line)
+            if code:
+                counts["HTTP " + code[1]] += 1
+            elif re.search(r"captcha|blocked_or_paywalled", line, re.I):
+                counts["页面限制"] += 1
+            elif "SSLError" in line:
+                counts["TLS"] += 1
+            elif re.search("timeout|timed out", line, re.I):
+                counts["超时"] += 1
+            elif "instead of the requested file" in line or "invalid archive" in line:
+                counts["文件类型不符"] += 1
+            else:
+                counts["其他工具失败"] += 1
+    return counts
+
+
+def checksum(job, expected):
+    archives = list((job / "release").glob("*.zip"))
+    if len(archives) != 1:
+        return False
+    path = archives[0]
+    try:
+        declared = path.with_suffix(".zip.sha256").read_text("utf8").split()[0]
+        digest = hashlib.sha256()
+        with path.open("rb") as stream:
+            for block in iter(lambda: stream.read(1048576), b""):
+                digest.update(block)
+        return digest.hexdigest() == declared and (not expected or expected == declared)
+    except (OSError, IndexError, UnicodeError):
+        return False
+
+
+def summarize(case):
+    job = case / "jobs/trial"
+    work = job / "_work"
+    inputs = read(case / "inputs.json")
+    result = read(case / "result.json")
+    progress = read(work / "progress.json")
+    handoff = read(work / "stage_handoff.json")
+    budget = progress.get("budget") or handoff.get("budget", {})
+    usage = budget.get("reported_tokens", {})
+    stages = handoff.get("stages", {})
+    source = stages.get(STAGES[0], {}).get("answer_excerpt", "")
+    classification = re.search(
+        r"(?im)^[ \t>*#\x60-]*STATUS[*\x60 \t]*[:：][*\x60 \t]*(SOURCE_READY|APPROXIMATE_PUBLIC_RECONSTRUCTION)\b", source)
+    evidence = "待核实"
+    if classification:
+        evidence = "来源就绪" if classification[1].upper() == "SOURCE_READY" else "近似重建"
+    rounds = [read(p) for p in work.glob("visual_audit/round_*/critique_round_*.json")]
+    scores = [item.get("overall_score", "—") for item in sorted(rounds, key=lambda item: item.get("round_index", 0))]
+    attempts = sum(max(0, len(stage.get("attempts", [])) - 1) for stage in stages.values())
+    status = result.get("status", "")
+    if status == "COMPLETED":
+        status = "交付校验通过" if checksum(job, result.get("detail")) else "交付校验异常"
+    if not status and progress.get("stage") in STAGES:
+        status = LABELS[STAGES.index(progress["stage"])] + "阶段"
+    elapsed = max(0, (progress.get("updated", 0) - progress.get("started", 0)) / 60) if progress.get("started") else 0
+    cached = usage.get("cached_input", 0) / max(1, usage.get("input", 0))
+    events = incidents(case / "run.log")
+    counts = "，".join(f"{k} × {v}" for k, v in events.most_common())
+    return [case.name, inputs.get("commit", "")[:7], status or "等待记录", evidence,
+            f"{elapsed:.1f}", f"{budget.get('used', 0)}/{budget.get('limit', '—')}",
+            attempts, " → ".join(map(str, scores)) or "—", f"{usage.get('total', 0):,}",
+            f"{cached:.0%}" if usage.get("input") else "—", counts or "—"]
+
+
+def render(root):
+    headers = ("任务", "版本", "阶段", "智能体来源声明", "分钟", "步数", "阶段重试", "视觉评分", "总 tokens", "输入缓存", "日志中观察到的异常")
+    cases = sorted(p for p in root.iterdir() if re.fullmatch("case[0-9]+", p.name) and p.is_dir())
+    rows = []
+    for case in cases:
+        cells = [escape(str(x)) for x in summarize(case)]
+        cells[0] = f'<a href="{case.name}/inputs.json">{case.name}</a>'
+        rows.append("<tr>" + "".join(f"<td>{x}</td>" for x in cells) + "</tr>")
+    return f"""<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta http-equiv="refresh" content="30"><title>盲测运行汇总</title>
+<style>body{{font:15px/1.65 system-ui,sans-serif;color:#23344a;margin:3vw}}
+th,td{{padding:.65em;text-align:left;border-bottom:1px solid #dae1eb}}th{{background:#eff4fa}}
+table{{border-collapse:collapse;width:100%}}td:last-child{{max-width:24em}}</style>
+<h1>盲测运行汇总</h1><p>最近统计 {datetime.datetime.now():%Y-%m-%d %H:%M:%S}</p>
+<table><tr>{''.join('<th>'+v+'</th>' for v in headers)}</tr>{''.join(rows)}</table>
+<p>只统计已启动任务。耗时截至最近一次程序进度上报，重试按已写入阶段记录的次数计算。
+来源声明需另行核实。视觉评分来自自动评审，交付校验核对 ZIP 的 SHA-256。
+工具异常按日志摘要计数，包含已恢复的请求，不能直接视为任务失败。</p></html>"""
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("root", type=Path)
+    parser.add_argument("--follow", action="store_true", help="Follow an active queue until its heartbeat stops.")
+    args = parser.parse_args()
+    heartbeat = args.root / "state.json"
+    while True:
+        tmp = args.root / "summary.html.tmp"
+        tmp.write_text(render(args.root), encoding="utf8")
+        tmp.replace(args.root / "summary.html")
+        if not args.follow or not heartbeat.exists() or time.time() - heartbeat.stat().st_mtime > 120:
+            return
+        time.sleep(30)
+
+
+if __name__ == "__main__":
+    main()

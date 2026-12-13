@@ -1,5 +1,6 @@
 import hashlib
 import io
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -11,6 +12,33 @@ from skills_runtime.backend_skill_bridge import BackendSkillBridge
 
 
 class BlindTrialTests(unittest.TestCase):
+    def test_summary_distinguishes_approximation_and_release_integrity(self):
+        from scripts.blind_summary import render
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            case = root / "case01"
+            job = case / "jobs/trial"
+            (job / "_work").mkdir(parents=True)
+            (job / "release").mkdir()
+            (job / "_work/stage_handoff.json").write_text(json.dumps({"stages": {
+                "stage1_discovery": {"answer_excerpt": "STATUS: APPROXIMATE_PUBLIC_RECONSTRUCTION",
+                                     "attempts": [{}, {}]}}}))
+            (case / "run.log").write_text(
+                '[Step 1 | TOOL CALL] fetch("private-argument")\n'
+                '[Step 1 | OBSERVATION] {"ok": false, "http_status": 403, "url": "private-url"}\n')
+            archive = job / "release/plot.zip"
+            with ZipFile(archive, "w") as z:
+                z.writestr("plot/preview.txt", "test")
+            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+            archive.with_suffix(".zip.sha256").write_text(digest + "  plot.zip")
+            (case / "result.json").write_text(json.dumps({"status": "COMPLETED", "detail": digest}))
+            page = render(root)
+            self.assertNotIn("private-", page)
+            for value in ("近似重建", "HTTP 403", "交付校验通过"):
+                self.assertIn(value, page)
+            archive.write_bytes(b"changed")
+            self.assertIn("交付校验异常", render(root))
+
     def test_snapshot_only_contains_runtime_and_approved_style(self):
         buf = io.BytesIO()
         approved = ["main.py", blind.SKILL+"/SKILL.md", blind.SKILL+"/scripts/new_case.py",
