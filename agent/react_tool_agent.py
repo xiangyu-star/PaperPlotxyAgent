@@ -2147,6 +2147,36 @@ def stage_issue(stage: str, case: Path, result: dict) -> str:
     return ""
 
 
+def _review_excerpt(content: str) -> str:
+    """Keep actionable evidence instead of retaining paths, hashes and a JSON tail."""
+    try:
+        row = json.loads(content)
+    except (ValueError, RecursionError):
+        return ""
+    if not isinstance(row, dict) or not row.get("ok") or "verdict" not in row:
+        return ""
+    issues = row.get("blocking_defects")
+    if not isinstance(issues, list):
+        return ""
+    def short(text, n):
+        text = " ".join(str(text or "").split())
+        return text if len(text) <= n else text[:n-1] + "…"
+    # A per-defect allowance prevents one verbose finding from hiding the others.
+    lines = [f"Prior review {short(row.get('round_index'), 8)}: {short(row['verdict'], 30)}, "
+             f"{len(issues)} blockers. Applies only to that render.",
+             short(row.get("summary_zh"), 180)]
+    size = min(350, 880 // max(1, min(len(issues), 5)))
+    for issue in issues[:5]:
+        if isinstance(issue, dict):
+            lines.append(short(issue.get("region") or issue.get("category"), 42) + " — " +
+                         short(issue.get("fix_instruction") or issue.get("generated_observation"), size))
+    if len(issues) > 5:
+        lines.append("Additional findings available in the full receipt.")
+    if row.get("expected_data_differences"):
+        lines.append("Preserve supported data differences.")
+    return "\n".join(lines)[:1460]
+
+
 def bounded_context(messages: list[dict], limit: int = 200000) -> list[dict]:
     """Shorten older observations for the provider, preserving the tool-call protocol and local history."""
     sizes = [len(json.dumps(m, ensure_ascii=False)) for m in messages]
@@ -2168,7 +2198,8 @@ def bounded_context(messages: list[dict], limit: int = 200000) -> list[dict]:
             break
         body = message.get("content")
         if message.get("role") == "tool" and isinstance(body, str) and len(body) > 1500:
-            excerpt = body[:750] + "\n[older result shortened; read again if needed]\n" + body[-450:]
+            excerpt = _review_excerpt(body) if message.get("name") == "visual_critique_figures" else ""
+            excerpt = excerpt or body[:750] + "\n[older result shortened; read again if needed]\n" + body[-450:]
             view[idx] = {**message, "content": excerpt}
             excess -= len(body) - len(excerpt)
     return view

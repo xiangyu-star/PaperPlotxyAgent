@@ -392,6 +392,22 @@ class ReproductionTests(unittest.TestCase):
         self.assertLess(len(sent[2]["content"]), 3000)
         self.assertEqual(len(history[2]["content"]), 9000)
 
+    def test_compaction_preserves_middle_of_review_and_later_defects(self):
+        from agent.react_tool_agent import bounded_context
+        full = json.dumps({"ok": True, "verdict": "NEEDS_REFINEMENT", "metadata": "x"*3000,
+                           "blocking_defects": [{"region": "axis", "fix_instruction": "lighter rule" + "y"*700},
+                                                {"region": "legend", "fix_instruction": "restore italics"}],
+                           "expected_data_differences": ["counts"], "artifacts": "z"*3000})
+        messages = [{"role": "tool", "name": "visual_critique_figures", "content": full, "tool_call_id": "old"},
+                    {"role": "assistant", "content": "next"}]
+        result = bounded_context(messages, 2000)
+        body = result[0]["content"]
+        self.assertLess(len(body), 1500)
+        for text in ("lighter rule", "restore italics", "Preserve supported data"):
+            self.assertIn(text, body)
+        self.assertEqual(messages[0]["content"], full)
+        self.assertEqual(result[0]["tool_call_id"], "old")
+
     def test_compaction_headroom_preserves_prefix_and_full_history(self):
         agent = ReActToolAgent(provider=Mock(), registry=Mock(), system_prompt="task")
         for i in range(5):
