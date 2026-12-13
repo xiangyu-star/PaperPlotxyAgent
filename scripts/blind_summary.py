@@ -120,6 +120,38 @@ DIMENSIONS = {
 }
 
 
+def review_calls(log):
+    """Report observed calls by phase and attempt, never arguments or untrusted text."""
+    if not log.is_file():
+        return ""
+    stage = None
+    rows = []
+    actions = {"write_job_file": "写文件", "run_job_script": "执行脚本",
+               "visual_critique_figures": "请求视觉评审"}
+    with log.open(encoding="utf8", errors="replace") as stream:
+        for line in stream:
+            header = re.match(r"^\[PIPELINE\] (\w+), attempt (\d{1,4})\s*$", line)
+            if header:
+                stage = None
+                if header[1] in STAGES:
+                    stage = f"{LABELS[STAGES.index(header[1])]}第 {header[2]} 次"
+                    seen_review = False
+                continue
+            call = re.match(r"^\[Step (\d{1,5}) \| TOOL CALL\] (\w+)\(", line)
+            if not stage or not call or call[2] not in actions:
+                continue
+            if call[2] == "visual_critique_figures":
+                seen_review = True
+            if seen_review:
+                if not rows or rows[-1][0] != stage:
+                    rows.append((stage, []))
+                rows[-1][1].append(f"{call[1]} {actions[call[2]]}")
+    if not rows:
+        return ""
+    items = "".join(f"<li>{name}　{' → '.join(steps)}</li>" for name, steps in rows)
+    return f"<details><summary>智能体调用</summary><ul>{items}</ul></details>"
+
+
 def review_history(root, work):
     """Keep failed calls distinct from scored reviews. Categories are not proof of repair."""
     paths = reviews(work) + list(work.glob("visual_audit/round_*/local_diagnostics.json"))
@@ -245,6 +277,7 @@ def render(root):
             if pair.is_file():
                 cells[8] = f'<a href="{escape(pair.relative_to(root).as_posix(), quote=True)}">{cells[8]}</a>'
         cells[11] += review_history(root, case / "jobs/trial/_work")
+        cells[11] += review_calls(case / "run.log")
         rows.append("<tr>" + "".join(f"<td>{x}</td>" for x in cells) + "</tr>")
     return f"""<!doctype html><html lang="zh-CN"><meta charset="utf-8">
 <meta http-equiv="refresh" content="30"><title>盲测运行汇总</title>
@@ -255,6 +288,7 @@ table{{border-collapse:collapse;width:100%}}td:last-child{{max-width:24em}}</sty
 <table><tr>{''.join('<th>'+v+'</th>' for v in headers)}</tr>{''.join(rows)}</table>
 <p>只统计已启动任务。耗时截至最近一次程序进度上报，重试按已写入阶段记录的次数计算。
 看图请求成功仅代表服务端接受图文请求，无法证明模型理解了图片。“本轮未报”只记录评审差异，不证明问题已经修好。点击自动评审查看最近一次同尺寸对照。重叠与裁切取自该轮 PDF 检测。自动通过需核对当前文件指纹。独立看图单列，若发现缺陷，不能仅凭自动评分认定视觉验收通过。数据来源与交付校验单独记录，近似重建本身不构成视觉失败。交付校验核对 ZIP 的 SHA-256。
+展开“智能体调用”可查看同一阶段每次尝试从首次请求视觉评审起的写文件、脚本执行及送评步骤。数字为阶段内步号，同一步可调用多个工具。调用记录不表示执行成功，评分和对照图见“逐轮对照”。
 工具异常按日志摘要计数，包含已恢复的请求，不能直接视为任务失败。</p></html>"""
 
 

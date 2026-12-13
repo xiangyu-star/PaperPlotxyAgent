@@ -13,6 +13,23 @@ from skills_runtime.backend_skill_bridge import BackendSkillBridge
 
 
 class BlindTrialTests(unittest.TestCase):
+    def test_review_calls_keep_stage_boundaries_without_log_arguments(self):
+        from scripts.blind_summary import review_calls
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "run.log"
+            log.write_text('[PIPELINE] stage2_reconstruction, attempt 1\n'
+                           '[Step 2 | TOOL CALL] write_job_file("private")\n'
+                           '[Step 3 | TOOL CALL] visual_critique_figures("private")\n'
+                           '[Step 4 | TOOL CALL] write_job_file("<script>")\n'
+                           '[Step 4 | TOOL CALL] run_job_script("private")\n'
+                           '[Step 6 | TOOL CALL] visual_critique_figures({})\n'
+                           '[PIPELINE] stage3_manuals, attempt 1\n'
+                           '[Step 1 | TOOL CALL] write_job_file("private")\n', encoding="utf8")
+            trail = review_calls(log)
+            self.assertIn("3 请求视觉评审 → 4 写文件 → 4 执行脚本 → 6 请求视觉评审", trail)
+            for word in ("private", "script", "2 写文件", "1 写文件"):
+                self.assertNotIn(word, trail)
+
     def test_review_history_tracks_missing_calls_and_recurring_categories(self):
         from scripts.blind_summary import render
         with tempfile.TemporaryDirectory() as temp:
