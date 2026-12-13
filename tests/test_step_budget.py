@@ -120,6 +120,21 @@ class BudgetTests(unittest.TestCase):
         self.assertIsNone(self.agent._budget)
         self.assertEqual(self.agent.max_steps, 48)
 
+    def test_private_library_is_cleaned_up_even_after_failed_inference(self):
+        paths = []
+        def fail(**kwargs):
+            lib = self.agent.registry.r_library
+            self.assertTrue(lib.is_dir())
+            paths.append(lib)
+            raise RuntimeError("offline fixture")
+        self.agent.provider.chat_with_tools.side_effect = fail
+        for name in ["first", "second"]:
+            reply = self.agent.run_staged_reproduction("example", "Fig. 1", name, verbose=False)
+            self.assertEqual(reply["overall_status"], "ERROR")
+            self.assertIsNone(self.agent.registry.r_library)
+            self.assertFalse(paths[-1].exists())
+        self.assertNotEqual(*paths)
+
     def test_short_limit_cannot_trigger_extra_summary(self):
         self.agent.provider.chat_with_tools.return_value = tool_turn(1, file_path="jobs/demo/_work/missing.csv")
         result = self.agent.run_staged_reproduction("example", "Fig. 1", "demo",

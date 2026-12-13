@@ -1133,6 +1133,27 @@ class ReproductionTests(unittest.TestCase):
             self.assertEqual(call(i)["round_index"], i)
         self.assertEqual(critique.call_count, 5)
 
+    def test_job_local_r_library_is_inherited_and_locks_are_diagnostic_only(self):
+        import os
+        registry = build_default_registry(self.root)
+        registry.active_work = self.work
+        registry.r_library = self.work / "library"
+        lock = registry.r_library / "00LOCK-example"
+        lock.mkdir(parents=True)
+        script = self.work / "plot.R"
+        script.write_text("print(1)")
+        args = {"script_path": str(script), "language": "r"}
+        with patch("agent.react_tool_agent._find_rscript", return_value="Rscript"), \
+                patch.dict(os.environ, {"R_LIBS": "existing"}), \
+                patch("agent.react_tool_agent.run_script", side_effect=subprocess.TimeoutExpired("Rscript", 10)) as run:
+            result = json.loads(registry.execute("run_job_script", args))
+            env = run.call_args.kwargs["env"]
+            self.assertEqual(env["R_LIBS"], str(registry.r_library)+os.pathsep+"existing")
+            self.assertEqual(env["PAPERPLOT_R_LIB"], str(registry.r_library))
+            self.assertEqual(result["r_library_locks"], ["00LOCK-example"])
+            self.assertTrue(lock.exists())
+            self.assertEqual(os.environ["R_LIBS"], "existing")
+
     def test_visual_binding(self):
         review = self.work / "visual_audit/round_1/critique_round_1.json"
         review.parent.mkdir(parents=True)

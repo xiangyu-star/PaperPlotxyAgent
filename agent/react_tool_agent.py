@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 from functools import lru_cache
 import json
 import zipfile
@@ -138,6 +139,7 @@ class ToolRegistry:
     def __init__(self):
         self.reference_package = ""
         self.active_work: Path | None = None
+        self.r_library: Path | None = None
         self._paper_evidence: dict[tuple, dict] = {}
         self._schemas: dict[str, dict] = {}
         self._handlers: dict[str, Callable[..., Any]] = {}
@@ -255,6 +257,16 @@ def _derive_canonical_package_name(pkg: Path, fallback: str) -> str:
     except Exception:
         pass
     return _safe_slug(fallback)
+
+
+def _r_install_diagnostic(library: Path) -> dict:
+    locks = sorted(p.name for p in library.glob("00LOCK*"))[:12]
+    msg = ("Use the private PAPERPLOT_R_LIB, install only unavailable packages with dependencies=NA, "
+           "allow compilation time and check requireNamespace() before running again.")
+    if locks:
+        msg += (" The previous installation may have left a lock. Verify that no installer is active "
+                "before handling a stale lock. Do not change system or other job libraries.")
+    return {"r_install_hint": msg, "r_library_locks": locks}
 
 
 def _find_rscript() -> str | None:
@@ -942,6 +954,16 @@ def build_default_registry(
         except Exception as error:
             return {"available": False, "error_type": type(error).__name__}
 
+    def _analysis_env(*, r: bool):
+        env = analysis_environment(r=r)
+        if registry.r_library and r:
+            # The R process picks this up before reading the script. Keep
+            # host libraries available without installing into them.
+            folder = str(registry.r_library)
+            env["R_LIBS"] = os.pathsep.join(filter(None, [folder, env.get("R_LIBS")]))
+            env["PAPERPLOT_R_LIB"] = folder
+        return env
+
     def _run_job_script(
         script_path: str,
         language: str = "python",
@@ -965,7 +987,7 @@ def build_default_registry(
             return {"ok": False, "error": f"Access denied: workdir must reside inside {_active_case()}"}
 
         lang = language.strip().lower()
-        env = analysis_environment(r=lang == "r")
+        env = _analysis_env(r=lang == "r")
         env["PYTHONDONTWRITEBYTECODE"] = "1"
         if lang == "r":
             rscript = _find_rscript()
@@ -1009,6 +1031,8 @@ def build_default_registry(
                     diagnostics.update(failure_kind="missing_dependency", missing_dependency=missing[1])
                 elif lang == "r" and re.search(r"(?:cannot open file|No such file or directory)", proc.stderr):
                     diagnostics["failure_kind"] = "missing_input"
+                if lang == "r" and registry.r_library and (missing or "00LOCK" in proc.stderr):
+                    diagnostics.update(_r_install_diagnostic(registry.r_library))
                 if lines:
                     diagnostics["last_frame_line"] = int(lines[-1])
 
@@ -1027,7 +1051,10 @@ def build_default_registry(
                 "stderr": excerpt(proc.stderr),
             }
         except subprocess.TimeoutExpired:
-            return {"ok": False, "failure_kind": "timeout", "error": f"Execution timed out after {duration}s"}
+            result = {"ok": False, "failure_kind": "timeout", "error": f"Execution timed out after {duration}s"}
+            if lang == "r" and registry.r_library:
+                result.update(_r_install_diagnostic(registry.r_library))
+            return result
         except Exception as e:
             return {"ok": False, "error": str(e)}
 
@@ -1179,7 +1206,7 @@ def build_default_registry(
         if not rmds:
             return {"ok": False, "error": f"No *_cn.Rmd or *_en.Rmd found in {pkg}"}
 
-        env = analysis_environment(r=True)
+        env = _analysis_env(r=True)
         env["RSTUDIO_PANDOC"] = pandoc_dir
         env["PYTHONDONTWRITEBYTECODE"] = "1"
 
@@ -1649,7 +1676,10 @@ def build_default_registry(
 
     registry.register(
         name="run_job_script",
-        description="Run a Python or R script strictly inside jobs/ with timeout guardrails and capture exit code, stdout, and stderr.",
+        description="Run a Python or R script strictly inside jobs/ with timeout guardrails and capture exit code, stdout, and stderr. "
+                    "In staged runs R has a private per-run library shared with report rendering and ZIP replay. "
+                    "Install only missing dependencies there from an _work script using lib=Sys.getenv('PAPERPLOT_R_LIB') "
+                    "and dependencies=NA. Check requireNamespace, declare packages, never embed temporary paths.",
         parameters={
             "type": "object",
             "properties": {
@@ -2582,7 +2612,11 @@ class ReActToolAgent:
             self.registry._paper_evidence.clear()
             self.registry.active_work = work_dir
             self.registry.reference_package = str(Path(reference_package).resolve()) if reference_package else ""
+        library = None
         try:
+            if isinstance(self.registry, ToolRegistry):
+                library = tempfile.TemporaryDirectory(prefix="paperplot-rlib-", ignore_cleanup_errors=True)
+                self.registry.r_library = Path(library.name)
             for stage_name, step_budget, prompt in stage_specs:
                 earlier = previous.get(stage_name, {})
                 pending_issue = ""
@@ -2715,7 +2749,10 @@ class ReActToolAgent:
             if isinstance(self.registry, ToolRegistry):
                 self.registry._paper_evidence.clear()
                 self.registry.active_work = None
+                self.registry.r_library = None
                 self.registry.reference_package = ""
+            if library:
+                library.cleanup()
             self._active_figure = ""
             self._budget = self._case = None
             self.max_steps = original_budget
