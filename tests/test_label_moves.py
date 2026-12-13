@@ -1,6 +1,10 @@
 import unittest
+from pathlib import Path
+import tempfile
 
-from tools.pdf_text_audit import suggest_text_move, _sat_overlap_depth
+import pymupdf
+
+from tools.pdf_text_audit import suggest_text_move, _sat_overlap_depth, audit_pdf_text_collisions
 
 
 def box(x, y, w=5, h=5, vertical=False):
@@ -10,6 +14,21 @@ def box(x, y, w=5, h=5, vertical=False):
 
 
 class LabelMoves(unittest.TestCase):
+    def test_straight_leader_intrusions_are_advisory(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "labels.pdf"
+            with pymupdf.open() as doc:
+                page = doc.new_page(width=200, height=200)
+                page.insert_text((20, 30), "Leader", fontsize=12)
+                page.insert_text((20, 70), "Other", fontsize=12)
+                page.draw_bezier((15, 15), (25, 20), (35, 25), (45, 30), width=0.5)
+                page.draw_line((15, 78), (120, 78), width=0.5)
+                doc.save(path)
+            result = audit_pdf_text_collisions(path)
+            self.assertEqual([row["text"] for row in result["stroke_label_hints"]], ["Leader"])
+            self.assertEqual(result["collision_count"], 0)
+            self.assertEqual(result["clipped_count"], 0)
+
     def test_respects_neighbors_and_edges(self):
         label = box(4, 1, vertical=True)
         others = [box(0, 1), box(9, 1)]

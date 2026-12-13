@@ -327,6 +327,64 @@ def suggest_text_move(label: dict, labels: list[dict], width: float, height: flo
     return None
 
 
+def _stroke_candidates(page) -> list:
+    """Short isolated strokes only. Some PDF backends encode straight leaders as cubic paths."""
+    candidates = []
+    if not hasattr(page, "get_cdrawings"):
+        return candidates
+    for drawing in page.get_cdrawings():
+        if drawing["type"] != "s" or len(drawing["items"]) != 1:
+            continue
+        item = drawing["items"][0]
+        if item[0] not in {"l", "c"}:
+            continue
+        (x, y), (u, v) = item[1], item[-1]
+        length = math.hypot(u-x, v-y)
+        if not 2 < length < 120:
+            continue
+        if any(abs((a-x)*(v-y) - (b-y)*(u-x)) > 0.1*length for a, b in item[2:-1]):
+            continue
+        candidates.append(((x, y), (u, v)))
+        if len(candidates) >= 3000:
+            break
+    return candidates
+
+
+def _stroke_label_hints(labels, strokes):
+    """Advisory only. A stroke may be hidden below a text mask or intentionally placed."""
+    hits = []
+    if not strokes:
+        return hits
+    for label in labels:
+        x0, y0, x1, y1 = label["bbox"]
+        ux, uy = label["dir"]
+        axes = []
+        for dx, dy in ((ux, uy), (-uy, ux)):
+            projected = [x*dx + y*dy for x, y in label["corners"]]
+            axes.append((dx, dy, min(projected)+0.35, max(projected)-0.35))
+        for a, b in strokes:
+            if (max(a[0], b[0]) <= x0 or min(a[0], b[0]) >= x1
+                    or max(a[1], b[1]) <= y0 or min(a[1], b[1]) >= y1):
+                continue
+            start, end = 0.0, 1.0
+            for dx, dy, low, high in axes:
+                val = a[0]*dx + a[1]*dy
+                delta = (b[0]-a[0])*dx + (b[1]-a[1])*dy
+                if low >= high or (abs(delta) < 1e-7 and not low < val < high):
+                    end = 0
+                    break
+                if abs(delta) >= 1e-7:
+                    lo, hi = sorted(((low-val)/delta, (high-val)/delta))
+                    start, end = max(start, lo), min(end, hi)
+            if (end-start)*math.dist(a, b) > 0.9:
+                hits.append({"text": label["text"][:100], "endpoints_pt": [
+                    [round(x, 2), round(y, 2)] for x, y in (a, b)]})
+                break
+        if len(hits) == 8:
+            break
+    return hits
+
+
 def audit_pdf_text_collisions(
     pdf_path: str | Path,
     min_penetration_pt: float = 0.45,
@@ -350,7 +408,11 @@ def audit_pdf_text_collisions(
             return {"ok": False, "available": True, "error": "PDF has zero pages"}
         page = doc[0]
         pw, ph = float(page.rect.width), float(page.rect.height)
-        raw = page.get_text("rawdict")
+        raw = page.get_text("rawdict", flags=fitz.TEXTFLAGS_TEXT)
+        try:
+            strokes = _stroke_candidates(page)
+        except (RuntimeError, ValueError):
+            strokes = []
 
     raw_labels: list[dict[str, Any]] = []
     for block in raw.get("blocks", []):
@@ -448,6 +510,7 @@ def audit_pdf_text_collisions(
         "clipped_labels": clipped[:15],
         "top_collisions": collisions[:25],
         "all_collisions": collisions,
+        "stroke_label_hints": _stroke_label_hints(labels, strokes),
         "candidate_moves": [move for item in list(affected.values())[:8]
                             if (move := suggest_text_move(item, labels, pw, ph))],
     }

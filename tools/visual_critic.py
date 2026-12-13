@@ -400,6 +400,7 @@ def critique_figure_pair(
             f"{c['label_a']} <-> {c['label_b']} (pen={c['penetration_pt']}pt, sizes={c['size_a_pt']}/{c['size_b_pt']}pt)"
             for c in (text_audit.get("top_collisions") or [])[:12]
         ],
+        "stroke_label_hints": text_audit.get("stroke_label_hints", []),
         "individual_move_candidates_right_down_pt": text_audit.get("candidate_moves", []),
         "clipped_labels": [c["text"] for c in (text_audit.get("clipped_labels") or [])[:8]],
     }
@@ -418,6 +419,8 @@ def critique_figure_pair(
         "side-by-side, all four zoomed hotspot crops (H1–H4), the discrepancy heatmap, AND the zoomed text-collision "
         "crops (T1–T4, if provided). If ANY text labels overlap or clip, you MUST flag them as high-priority blocking_defects "
         "and NEVER return PASS. Separate legitimate data differences from rendering bugs. "
+        "Check leader lines against letterforms, italic vs upright text, and relative divider weight. "
+        "Stroke hints flag possible intrusions, not automatic failures. Confirm them visually, accounting for masks. "
         "Return ONLY the structured JSON object specified in the system prompt."
     )
 
