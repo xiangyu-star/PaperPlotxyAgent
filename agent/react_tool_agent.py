@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from tools.script_process import run_script
+from tools.parameter_probe import probe_parameters
 from providers.openai_provider import OpenAIProvider, request_failure
 from skills_runtime.backend_skill_bridge import BackendSkillBridge
 from tools.job_manager import JobManager
@@ -1158,6 +1159,12 @@ def build_default_registry(
         except Exception as e:
             return {"ok": False, "error": str(e)}
 
+    def _probe_plot_parameters(changes: dict, context: dict | None = None) -> dict:
+        if registry.active_work is None:
+            return {"ok": False, "error": "An active reproduction case is required."}
+        return probe_parameters(_active_case(), changes, {} if context is None else context,
+                                _run_job_script, same_default)
+
     def _scaffold_backend_case(
         case_name: str,
         paper: str,
@@ -1799,6 +1806,20 @@ def build_default_registry(
         handler=_download_to_job,
     )
 
+
+    registry.register(
+        name="probe_plot_parameters",
+        description="Check 1–6 visual overrides independently through plot --config. Uses fresh temporary copies, "
+                    "two identical baselines, then one render per named change. Use context to enable optional layers. "
+                    "Avoid input/output paths, export-only and statistical options.",
+        parameters={
+            "type": "object", "properties": {
+                "changes": {"type": "object", "description": "Map of contract names to distinct trial values."},
+                "context": {"type": "object", "description": "Overrides held constant for every render."},
+            }, "required": ["changes"],
+        },
+        handler=_probe_plot_parameters,
+    )
 
     registry.register(
         name="run_job_script",
@@ -2851,7 +2872,7 @@ class ReActToolAgent:
                     + (f"（reference_package='{reference_package}'）" if reference_package else "")
                     + "；统一内部文件名：`figure_ref/original_figure.png`、`example_output/preview.<role>.<ext>`；\n"
                     "2) **忠实沿用作者官方脚本的核心绘图原语、轨道层次、扇区/面板顺序与统计逻辑**，在此基础上设计并真实接入 **80–100 个有意义的 PlotXY 参数**，将实际参数逐项写到 backend_contract.json 的 parameters 数组（name、group、default、type、meaning、meaning_cn），移除模板占位参数（分 >=5 组），默认不画论文子图角标（`panel_tag=''`），普通轴线和边框默认 0.5–0.75 pt，按原图独立校准强调分隔线的可见粗细，核对相邻图层是否遮住边界的一半；\n"
-                    "3) 确保 plot 的 --config 支持外部空 JSON 对象 {} 使用默认值，两个入口均能在空 example_output 中独立复现。将测试覆盖值写入工作目录 _work/overrides.json，跑通默认入口与 `--config ../_work/overrides.json` 回放，并在 `_work/` 做代表性参数改动实测，最后恢复默认出图并核对关键数据表；\n"
+                    "3) 确保 plot 的 --config 支持外部空 JSON 对象 {} 使用默认值，两个入口均能在空 example_output 中独立复现。将测试覆盖值写入工作目录 _work/overrides.json，跑通默认入口与 `--config ../_work/overrides.json` 回放。用 probe_plot_parameters 一次抽查 2–4 项有代表性的视觉参数，优先检查容易混淆的同名前缀、图层颜色与字号。用 context 固定必要开关。若无变化，先核对数据覆盖与取整，再检查绑定。只报告实测项，最后核对默认出图及关键数据表；\n"
                     "4) 先在完整原图上核对目标边界，保留旋转轴标题、图例、单位和全部子图。需要去掉角标时只排除角标，不能连同整列或整行裁掉。在工作目录保留完整原图，记录裁切坐标。使用 PDF 时先用 read_local_pdf 的 layout_page 查看目标页，优先按 4 倍分辨率原样渲染裁区并核对边界文字。**强制执行多模态视觉自检闭环**：调用 `visual_critique_figures(generated_image='jobs/" + slug + "/package/example_output/preview.png', reference_image='jobs/" + slug + "/package/figure_ref/original_figure.png', output_dir='jobs/" + slug + "/_work/visual_audit', round_index=1, ...)`；"
                     "仔细阅读自动裁切的 `H1`–`H4` 差异热点与 `blocking_defects`，逐条修改 `plot.R`/`plot.py` 重画，再次调用 `visual_critique_figures(..., round_index=2)`（若仍为 `NEEDS_REFINEMENT` 继续 `round_index=3`），直至 `verdict=='PASS'` 或所有可修视觉缺陷全部清零！切勿编造数据迎合视觉。当前阶段只处理数据、绘图、参数和回放。双语手册与完整交付审计由后续阶段执行。验证后列出产物、视觉结论及数据边界并结束本阶段。"
                 ),
