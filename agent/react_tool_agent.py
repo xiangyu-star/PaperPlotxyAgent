@@ -44,6 +44,7 @@ from tools.notebook_report_renderer import (
 )
 from tools.repo_scanner import figure_key, find_figure, scan_repository
 from tools.visual_critic import critique_figure_pair
+from agent.step_budget import StepBudget
 
 
 DEFAULT_SYSTEM_PROMPT = (
@@ -1582,7 +1583,15 @@ def repair_snapshot(case: Path, stage: str) -> dict[str, str]:
         paths.extend(package / name for name in (
             "main.py", "plot.py", "main.R", "plot.R", "example_output/preview.png",
             "example_output/preview.resolved_parameters.json"))
-    elif stage == "stage3_manuals":
+    elif stage == "stage1_discovery":
+        work = case / "_work"
+        # No full reads of large downloads. Only finished source assets count.
+        return {p.relative_to(work).as_posix(): f"{p.name}:{p.stat().st_size}"
+                for p in work.rglob("*") if p.suffix.lower() in
+                {".xml", ".pdf", ".csv", ".tsv", ".xlsx", ".zip", ".gz", ".png", ".rds", ".h5ad"}
+                and not set(p.relative_to(work).parts).intersection({".git", "visual_audit"})
+                and p.is_file() and not p.is_symlink() and p.stat().st_size}
+    elif stage in ("stage3_manuals", "stage4_audit_release"):
         for ext in ("html", "Rmd", "ipynb"):
             paths.extend(package.glob(f"*_??.{ext}"))
     else:
@@ -1804,6 +1813,8 @@ class ReActToolAgent:
         self.trace: list[dict] = []
         self._active_figure = ""
         self.progress_callback = None
+        self._budget = None
+        self._case = None
 
     def reset(self) -> None:
         self.messages = [{"role": "system", "content": self.system_prompt}]
@@ -1814,11 +1825,24 @@ class ReActToolAgent:
         self.messages.append({"role": "user", "content": user_message})
         turn_trace: list[dict] = []
 
-        for step in range(1, self.max_steps + 1):
+        budget = self._budget
+        step = 0
+        checks = []
+        guidance = ""
+        stalled = False
+        if budget:
+            budget.remember(repair_snapshot(self._case, budget.stage))
+        while step < self.max_steps:
+            if budget and not budget.take():
+                break
+            step += 1
             if self.progress_callback:
-                self.progress_callback(step=step, tool=None)
+                self.progress_callback(step=step, tool=None, budget=budget.summary() if budget else None)
             messages = bounded_context(self.messages)
             remaining = self.max_steps - step + 1
+            if guidance:
+                messages = [{**messages[0], "content": messages[0]["content"] + "\n" + guidance}, *messages[1:]]
+                guidance = ""
             if self._active_figure and remaining <= 4:
                 notice = (f"本轮剩余 {remaining} 步。优先运行本阶段已写的脚本并验证结果。"
                           "已通过复核的图无需重画。若来不及，明确剩余工作，勿声明通过。")
@@ -1886,15 +1910,47 @@ class ReActToolAgent:
                 receipt = {}
                 if fn_name == "build_release_zip":
                     receipt = json.loads(observation)
+                if budget and fn_name in {"visual_critique_figures", "audit_backend_package",
+                                          "render_bilingual_reports", "build_release_zip"}:
+                    try:
+                        outcome = json.loads(observation)
+                    except ValueError:
+                        outcome = None
+                    if isinstance(outcome, dict) and (outcome.get("passed") or outcome.get("ok")):
+                        checks.append(fn_name)
                 step_record["calls"].append(
                     {
                         "tool": fn_name,
                         "arguments": parsed_args,
                         "observation_preview": observation[:1000],
+                        "result_digest": hashlib.sha256(observation.encode()).hexdigest(),
                         **({"receipt": receipt} if receipt else {}),
                     }
                 )
             turn_trace.append(step_record)
+            if budget:
+                signal = budget.observe(step_record["calls"])
+                if signal == "pivot":
+                    guidance = ("相同工具请求已连续返回相同结果。停止重复读取，换用不同证据或执行尚未运行的脚本；"
+                                "缺少关键数据时准确说明缺项，禁止编造。")
+                if signal == "stalled":
+                    stalled = True
+                    break
+                if step == self.max_steps:
+                    extra = budget.extension(repair_snapshot(self._case, budget.stage), checks)
+                    if extra:
+                        self.max_steps += extra
+                        guidance = (f"已记录本阶段的新成果，追加 {extra} 步完成验证。"
+                                    "优先执行尚未运行的代码并检查产物，避免重复初始化。")
+                        if verbose:
+                            print(f"[BUDGET] {budget.stage}: +{extra} steps after progress", flush=True)
+
+        if stalled or (budget and not budget.take()):
+            self.trace.extend(turn_trace)
+            return {"status": "stalled" if stalled else "max_steps_reached",
+                    "steps_used": step, "trace": turn_trace,
+                    "final_answer": ("连续六轮工具调用没有取得新信息，已结束重复操作。" if stalled
+                                     else "本次运行已用完总步数。请从当前验收缺项继续。")}
 
         # Force one final no-tool summary turn when max_steps is reached (no silent exit!)
         self.messages.append(
@@ -1938,6 +1994,7 @@ class ReActToolAgent:
         reference_package: str = "",
         verbose: bool = True,
         resume: bool = False,
+        max_pipeline_steps: int = 160,
     ) -> dict:
         """Run a 4-stage auto-handoff pipeline with isolated context per stage and fast-stop on BLOCKED."""
         slug = _safe_slug(case_name)
@@ -2005,6 +2062,8 @@ class ReActToolAgent:
 
         case = work_dir.parent
         original_budget = self.max_steps
+        self._budget = StepBudget(max_pipeline_steps)
+        self._case = case
         self._active_figure = figure_id
         overall_status = "INCOMPLETE"
         prior_handoff = ""
@@ -2032,6 +2091,7 @@ class ReActToolAgent:
                     prompt = "先核实已有来源文件与未完成的下载，避免重复下载，随后补齐证据。\n" + prompt
                 previous = {}
                 self.reset()
+                self._budget.start_stage(stage_name)
                 history = []
                 stage_trace = []
                 goal = f"Paper: {paper_query} / {figure_id}. Case: jobs/{slug}/"
@@ -2039,8 +2099,16 @@ class ReActToolAgent:
                 if (case / "package").is_dir():
                     task += "\n" + repair_context(case, stage_name)
                 for attempt in range(3):
+                    if not self._budget.remaining:
+                        history.append({"status": "max_steps_reached", "steps_used": 0,
+                                        "issue": "Total planner step limit reached. Resume from this stage."})
+                        break
                     before = repair_snapshot(case, stage_name)
-                    self.max_steps = step_budget if not attempt else (16 if stage_name == "stage2_reconstruction" else 10)
+                    window = step_budget if not attempt else (16 if stage_name == "stage2_reconstruction" else 10)
+                    self.max_steps = (self._budget.repair_window(window) if attempt
+                                      else min(window, self._budget.remaining))
+                    if not self.max_steps:
+                        break
                     if self.progress_callback:
                         self.progress_callback(stage=stage_name, attempt=attempt + 1, step=0, tool=None)
                     if verbose:
@@ -2068,18 +2136,19 @@ class ReActToolAgent:
                     issue = ""
                     if BLOCKED_PATTERN.search(answer):
                         status = "BLOCKED"
-                    elif status in ("completed", "max_steps_reached"):
+                    elif status in ("completed", "max_steps_reached", "stalled"):
                         issue = stage_issue(stage_name, case, {**result, "trace": stage_trace})
                         if not issue:
                             status = "completed"
                         elif status == "completed":
                             status = "INCOMPLETE"
                     history.append({"status": status, "steps_used": result["steps_used"],
-                                    "answer_excerpt": answer[:2500], "issue": issue})
+                                    "answer_excerpt": answer[:2500], "issue": issue,
+                                    "budget_used": self._budget.used})
                     if status == "completed":
                         prior_handoff += f"\n[{stage_name}]\n{answer[:4000]}"
                         break
-                    if status == "BLOCKED":
+                    if status in {"BLOCKED", "stalled"} or not self._budget.remaining:
                         break
                     if attempt == 2:
                         break
@@ -2102,6 +2171,7 @@ class ReActToolAgent:
                     overall_status = "COMPLETED"
                 report = {
                     "overall_status": overall_status,
+                    "budget": self._budget.summary(),
                     "case_name": slug,
                     "paper_query": paper_query,
                     "figure_id": figure_id,
@@ -2116,5 +2186,6 @@ class ReActToolAgent:
                     break
         finally:
             self._active_figure = ""
+            self._budget = self._case = None
             self.max_steps = original_budget
         return report

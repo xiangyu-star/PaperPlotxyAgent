@@ -265,9 +265,10 @@ def cmd_react_pipeline(args):
             delivery_profile=args.profile,
             reference_package=args.reference_package,
             resume=args.resume,
+            max_pipeline_steps=args.max_pipeline_steps,
             verbose=True,
         )
-        record(status=result["overall_status"], tool=None)
+        record(status=result["overall_status"], tool=None, budget=result.get("budget"))
     print(f"\n[PIPELINE DONE] status={result['overall_status']} | handoff={result['handoff_file']}")
 
     if result["overall_status"] != "COMPLETED":
@@ -348,6 +349,7 @@ def main():
     p_rpipe.add_argument("figure", help="Target figure/panel (e.g., 'Figure 4d')")
     p_rpipe.add_argument("--case-name", required=True, help="Case folder slug under jobs/")
     p_rpipe.add_argument("--profile", choices=["compact", "evidence"], default="compact", help="Delivery profile (default compact)")
+    p_rpipe.add_argument("--max-pipeline-steps", type=int, default=160, help="Planner turn ceiling per invocation, including summaries (default 160)")
     p_rpipe.add_argument("--resume", action="store_true", help="Revalidate checkpoints for the same paper, figure and profile")
     p_rpipe.add_argument("--reference-package", default="", help="Optional reference package path for manual/CSS alignment")
 

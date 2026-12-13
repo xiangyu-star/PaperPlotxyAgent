@@ -1,0 +1,101 @@
+"""Deterministic planner traces. These tests make no model or network calls."""
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import Mock
+
+from agent.react_tool_agent import ReActToolAgent
+from agent.step_budget import StepBudget
+
+
+def tool_turn(index, name="read_local_file", **payload):
+    return {"role": "assistant", "content": None, "tool_calls": [{
+        "id": str(index), "type": "function", "function": {"name": name, "arguments": json.dumps(payload)}
+    }]}
+
+
+class BudgetTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        skill = self.root / ".agents/skills/paper-figure-reproduction-backend"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").touch()
+        self.work = self.root / "jobs/demo/_work"
+        self.work.mkdir(parents=True)
+        self.agent = ReActToolAgent(project_root=self.root, provider=Mock())
+
+    def test_only_new_content_earns_time_within_limits(self):
+        for stage, expected in (("stage1_discovery", 5), ("stage2_reconstruction", 10),
+                                ("stage3_manuals", 8), ("stage4_audit_release", 6)):
+            b = StepBudget()
+            b.start_stage(stage)
+            b.remember({"a": "old"})
+            self.assertEqual(b.extension({"a": "old"}, []), 0)
+            self.assertEqual(b.extension({"a": "revised"}, []), expected)
+            self.assertEqual(b.extension({"a": "old"}, []), 0)
+            self.assertEqual(b.extension({}, ["audit_backend_package"]), expected)
+            self.assertEqual(b.extension({}, ["audit_backend_package"]), 0)
+        b = StepBudget(160, used=122)
+        b.start_stage("stage2_reconstruction")
+        self.assertEqual(b.extension({"plot.R": "changed"}, []), 4)
+        b.used += 4
+        self.assertEqual(b.repair_window(16), 0)
+        b.start_stage("stage3_manuals")
+        self.assertEqual(b.repair_window(16), 16)
+
+    def test_progress_at_boundary_keeps_the_same_conversation(self):
+        self.agent._case = self.work.parent
+        self.agent._budget = StepBudget()
+        self.agent._budget.start_stage("stage3_manuals")
+        self.agent.max_steps = 1
+        self.agent.provider.chat_with_tools.side_effect = [
+            tool_turn(1, "write_job_file", rel_path="demo/_work/manual_en.txt", content="English chapter"),
+            {"role": "assistant", "content": "draft saved"},
+        ]
+        result = self.agent.chat_turn("write", verbose=False)
+        self.assertEqual(result["steps_used"], 2)
+        self.assertEqual(self.agent._budget.events[0]["steps"], 8)
+        self.assertEqual(self.agent._budget.events[0]["changed"], ["_work/manual_en.txt"])
+        calls = self.agent.provider.chat_with_tools.call_args_list
+        self.assertEqual(calls[1].kwargs["messages"][-1]["tool_call_id"], "1")
+
+    def test_whole_run_limit_includes_summary(self):
+        self.agent.provider.chat_with_tools.side_effect = [
+            tool_turn(i, file_path=f"jobs/demo/_work/{i}.csv") for i in range(20)
+        ] + [{"role": "assistant", "content": "unknown"}]
+        result = self.agent.run_staged_reproduction("example", "Fig. 1", "demo",
+                                                    max_pipeline_steps=21, verbose=False)
+        self.assertEqual(self.agent.provider.chat_with_tools.call_count, 21)
+        self.assertEqual(result["budget"]["remaining"], 0)
+        self.assertNotEqual(result["overall_status"], "COMPLETED")
+        self.assertIsNone(self.agent._budget)
+        self.assertEqual(self.agent.max_steps, 48)
+
+    def test_short_limit_cannot_trigger_extra_summary(self):
+        self.agent.provider.chat_with_tools.return_value = tool_turn(1, file_path="jobs/demo/_work/missing.csv")
+        result = self.agent.run_staged_reproduction("example", "Fig. 1", "demo",
+                                                    max_pipeline_steps=1, verbose=False)
+        self.assertEqual(self.agent.provider.chat_with_tools.call_count, 1)
+        self.assertEqual(result["overall_status"], "MAX_STEPS_REACHED")
+
+    def test_unchanged_reads_trigger_pivot_and_stop(self):
+        self.agent.provider.chat_with_tools.side_effect = [
+            tool_turn(i, file_path="jobs/demo/_work/unknown.csv") for i in range(8)]
+        result = self.agent.run_staged_reproduction("example", "Fig. 1", "demo", verbose=False)
+        self.assertEqual(result["overall_status"], "STALLED")
+        self.assertEqual(result["budget"]["used"], 7)
+        self.assertEqual([e["event"] for e in result["budget"]["events"]], ["pivot", "stalled"])
+
+    def test_new_observation_breaks_repeat_streak(self):
+        b = StepBudget()
+        b.start_stage("stage2_reconstruction")
+        a = {"tool": "read_local_file", "arguments": {"path": "plot.R"}, "result_digest": "A"}
+        for _ in range(3):
+            self.assertEqual(b.observe([a]), "")
+        self.assertEqual(b.observe([a]), "pivot")
+        self.assertEqual(b.observe([{**a, "result_digest": "B"}]), "")
+        self.assertEqual(b.observe([a]), "")
+        self.assertEqual(b.observe([a]), "")

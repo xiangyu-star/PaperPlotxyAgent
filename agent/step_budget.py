@@ -1,0 +1,97 @@
+"""Bounded, evidence-driven step allocation for a single pipeline invocation."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from hashlib import sha256
+import json
+
+
+# Per-stage extension size, stage ceiling for allocating repairs, later-stage reserve.
+WINDOWS = {
+    "stage1_discovery": (5, 35, 58),
+    "stage2_reconstruction": (10, 80, 34),
+    "stage3_manuals": (8, 50, 14),
+    "stage4_audit_release": (6, 40, 0),
+}
+
+
+@dataclass
+class StepBudget:
+    """One step is one planner turn. Completion summaries also consume a step."""
+
+    limit: int = 160
+    used: int = 0
+    stage: str = ""
+    stage_start: int = 0
+    events: list[dict] = field(default_factory=list)
+    _seen: set[str] = field(default_factory=set)
+    _recent: set[str] = field(default_factory=set)
+    _idle: int = 0
+    _baselines: set[str] = field(default_factory=set)
+
+    def __post_init__(self):
+        if self.limit < 1:
+            raise ValueError("max_pipeline_steps must be positive")
+
+    def start_stage(self, name: str):
+        self.stage = name
+        self.stage_start = self.used
+        self._seen.clear()
+        self._recent.clear()
+        self._idle = 0
+        self._baselines.clear()
+
+    @property
+    def remaining(self):
+        return self.limit - self.used
+
+    def take(self):
+        if self.remaining <= 0:
+            return False
+        self.used += 1
+        return True
+
+    def summary(self):
+        return {"limit": self.limit, "used": self.used, "remaining": self.remaining,
+                "stage_steps": self.used - self.stage_start, "events": list(self.events)}
+
+    def observe(self, calls: list[dict]) -> str:
+        """Count repeated planner rounds, not the number of calls in a batch."""
+        keys = set()
+        for call in calls:
+            key = json.dumps([call["tool"], call.get("arguments"), call.get("result_digest")],
+                             sort_keys=True, ensure_ascii=False)
+            keys.add(sha256(key.encode()).hexdigest())
+        self._idle = self._idle + 1 if keys and keys <= self._recent else 0
+        self._recent.update(keys)
+        if self._idle in (3, 6):
+            event = "pivot" if self._idle == 3 else "stalled"
+            self.events.append({"stage": self.stage, "step": self.used, "event": event,
+                                "tools": sorted({call["tool"] for call in calls})})
+            return event
+        return ""
+
+    def remember(self, files: dict[str, str]):
+        # Changing a timestamp or restoring the original content earns no steps.
+        self._baselines.update(files.values())
+
+    def repair_window(self, requested: int) -> int:
+        _, maximum, reserve = WINDOWS[self.stage]
+        # Small, explicitly requested runs reserve the same proportion.
+        reserved = min(reserve, self.limit * reserve // 160)
+        return max(0, min(requested, maximum - (self.used - self.stage_start), self.remaining - reserved))
+
+    def extension(self, files: dict[str, str], milestones: list[str]) -> int:
+        """Give new evidence time to reach verification, within a shared ceiling."""
+        new_files = sorted(k for k, v in files.items() if v not in self._baselines)
+        self.remember(files)
+        new_checks = sorted(set(milestones) - self._seen)
+        self._seen.update(new_checks)
+        if not new_files and not new_checks:
+            return 0
+        grant = self.repair_window(WINDOWS[self.stage][0])
+        if grant <= 0 or self._idle >= 3:
+            return 0
+        self.events.append({"stage": self.stage, "step": self.used, "event": "extend",
+                            "steps": grant, "changed": new_files[:8], "checks": new_checks})
+        return grant
