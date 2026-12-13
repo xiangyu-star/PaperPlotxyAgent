@@ -13,6 +13,9 @@ class ProbeTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         root = Path(directory.name)
+        skill = root / ".agents/skills/paper-figure-reproduction-backend"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").touch()
         self.case = root / "jobs/test"
         self.work = self.case / "_work"
         self.work.mkdir(parents=True)
