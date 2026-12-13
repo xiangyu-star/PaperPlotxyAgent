@@ -1581,7 +1581,7 @@ def build_default_registry(
 
     registry.register(
         name="search_preprint_and_oa",
-        description="Query OpenAlex OA locations, Europe PMC preprints (bioRxiv/medRxiv), Zenodo deposits, and Crossref author/update info in one call. Use when a paper has no PMCID or publisher returns 403.",
+        description="Query OpenAlex OA locations, Europe PMC preprints, Zenodo and Crossref. Read source_checks per service. Only no_matches means the query succeeded with zero hits. An unavailable index cannot establish that data or code are absent.",
         parameters={
             "type": "object",
             "properties": {

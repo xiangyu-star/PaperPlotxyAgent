@@ -587,7 +587,9 @@ def fetch_url(url: str, max_chars: int = 8000, *, figure_id: str = "", evidence_
 
 def search_preprint_and_oa(title: str = "", doi: str = "") -> dict[str, Any]:
     """Query legal open-access & preprint metadata across OpenAlex, Europe PMC Preprints, Zenodo, and Crossref."""
+    checks = {name: {"status": "not_queried"} for name in ("openalex", "europepmc", "zenodo", "crossref")}
     out: dict[str, Any] = {
+        "source_checks": checks,
         "doi": doi,
         "title": title,
         "openalex": {},
@@ -596,20 +598,41 @@ def search_preprint_and_oa(title: str = "", doi: str = "") -> dict[str, Any]:
         "crossref_summary": {},
     }
 
+    def query(name, url, path=(), params=None, *, record=False):
+        """Only a successfully decoded result list can establish zero hits."""
+        check = checks[name]
+        try:
+            response = _http_get(url, params=params, headers={"Accept": "application/json"}, timeout=20)
+        except requests.RequestException as exc:
+            check.update(status="request_error", error_type=type(exc).__name__)
+            return None
+        check.update(http_status=response.status_code)
+        if response.status_code != 200:
+            check.update(status="http_error")
+            return None
+        try:
+            value = response.json()
+            for field in path:
+                value = value[field]
+            if record:
+                if not isinstance(value, dict) or not (value.get("id") or value.get("DOI") or value.get("title")):
+                    raise ValueError
+            elif not isinstance(value, list) or not all(isinstance(row, dict) for row in value):
+                raise ValueError
+        except (KeyError, TypeError, ValueError):
+            check.update(status="invalid_response")
+            return None
+        check.update(status="found" if value else "no_matches")
+        return value
+
     # 1. OpenAlex OA locations
     try:
         if doi.strip():
             oa_url = f"https://api.openalex.org/works/https://doi.org/{doi.strip()}"
-            resp = _http_get(oa_url, headers={"Accept": "application/json"}, timeout=20)
-            work = resp.json() if resp.status_code == 200 else {}
+            work = query("openalex", oa_url, record=True)
         elif title.strip():
-            resp = _http_get(
-                "https://api.openalex.org/works",
-                params={"search": title.strip(), "per-page": 2},
-                headers={"Accept": "application/json"},
-                timeout=20,
-            )
-            results = resp.json().get("results", []) if resp.status_code == 200 else []
+            results = query("openalex", "https://api.openalex.org/works", ("results",),
+                            params={"search": title.strip(), "per-page": 2})
             work = results[0] if results else {}
         else:
             work = {}
@@ -633,52 +656,45 @@ def search_preprint_and_oa(title: str = "", doi: str = "") -> dict[str, Any]:
                 "oa_url": (work.get("open_access") or {}).get("oa_url"),
                 "locations": locs,
             }
-    except Exception as e:
-        out["openalex"] = {"error": str(e)}
+    except (KeyError, TypeError, ValueError, AttributeError):
+        checks["openalex"]["status"] = "invalid_response"
 
     # 2. Europe PMC Preprints (bioRxiv / medRxiv)
     if title.strip():
         try:
             short_title = " ".join(title.strip().split()[:10])
-            resp = _http_get(
-                "https://www.ebi.ac.uk/europepmc/webservices/rest/search",
+            records = query(
+                "europepmc", "https://www.ebi.ac.uk/europepmc/webservices/rest/search", ("resultList", "result"),
                 params={
                     "query": f'SRC:PPR AND "{short_title}"',
                     "format": "json",
                     "resultType": "core",
                     "pageSize": 3,
                 },
-                headers={"Accept": "application/json"},
-                timeout=20,
             )
-            if resp.status_code == 200:
-                for item in resp.json().get("resultList", {}).get("result", []):
+            if records:
+                for item in records:
                     out["preprints"].append(
                         {
                             "title": item.get("title", ""),
                             "doi": item.get("doi", ""),
                             "id": item.get("id", ""),
                             "pubYear": item.get("pubYear", ""),
-                            "publisher": item.get("bookOrReportDetails", {}).get("publisher", "")
+                            "publisher": (item.get("bookOrReportDetails") or {}).get("publisher", "")
                             or item.get("journalTitle", ""),
                             "url": f"https://doi.org/{item['doi']}" if item.get("doi") else "",
                         }
                     )
-        except Exception as e:
-            out["preprints"] = [{"error": str(e)}]
+        except (KeyError, TypeError, ValueError, AttributeError):
+            checks["europepmc"]["status"] = "invalid_response"
 
     # 3. Zenodo search (code/data archives)
     zenodo_q = f'"{doi.strip()}"' if doi.strip() else f'"{title.strip()}"'
     if zenodo_q != '""':
         try:
-            resp = _http_get(
-                "https://zenodo.org/api/records",
-                params={"q": zenodo_q, "size": 5},
-                headers={"Accept": "application/json"},
-                timeout=20,
-            )
-            if resp.status_code == 200:
-                hits = (resp.json().get("hits") or {}).get("hits") or []
+            hits = query("zenodo", "https://zenodo.org/api/records", ("hits", "hits"),
+                         params={"q": zenodo_q, "size": 5})
+            if hits:
                 for h in hits:
                     meta = h.get("metadata") or {}
                     out["zenodo_records"].append(
@@ -691,19 +707,14 @@ def search_preprint_and_oa(title: str = "", doi: str = "") -> dict[str, Any]:
                             "description_excerpt": re.sub(r"<[^>]+>", "", meta.get("description") or "")[:300],
                         }
                     )
-        except Exception as e:
-            out["zenodo_records"] = [{"error": str(e)}]
+        except (KeyError, TypeError, ValueError, AttributeError):
+            checks["zenodo"]["status"] = "invalid_response"
 
     # 4. Crossref metadata & update/correction info
     if doi.strip():
         try:
-            resp = _http_get(
-                f"https://api.crossref.org/works/{doi.strip()}",
-                headers={"Accept": "application/json"},
-                timeout=20,
-            )
-            if resp.status_code == 200:
-                msg = resp.json().get("message", {})
+            msg = query("crossref", f"https://api.crossref.org/works/{doi.strip()}", ("message",), record=True)
+            if msg:
                 out["crossref_summary"] = {
                     "publisher": msg.get("publisher", ""),
                     "container_title": (msg.get("container-title") or [""])[0],
@@ -714,8 +725,8 @@ def search_preprint_and_oa(title: str = "", doi: str = "") -> dict[str, Any]:
                     "has_updates": bool(msg.get("update-to") or msg.get("updated-by")),
                     "links": [l.get("URL") for l in (msg.get("link") or [])[:5] if l.get("URL")],
                 }
-        except Exception as e:
-            out["crossref_summary"] = {"error": str(e)}
+        except (KeyError, TypeError, ValueError, AttributeError):
+            checks["crossref"]["status"] = "invalid_response"
 
     return out
 

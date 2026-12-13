@@ -738,6 +738,37 @@ class ReproductionTests(unittest.TestCase):
                 self.assertEqual(result["failure_kind"], "missing_dependency" if dep else "missing_input")
                 self.assertEqual(result.get("missing_dependency"), dep)
 
+    def test_open_access_indexes_distinguish_failed_searches_from_zero_hits(self):
+        import requests
+        from tools.literature_resolver import search_preprint_and_oa
+        def response(data):
+            obj = Mock(status_code=200)
+            obj.json.return_value = data
+            return obj
+        with patch("tools.literature_resolver._http_get", side_effect=[
+            Mock(status_code=429), response({"resultList": {"result": []}}),
+            response({"error": "service down"}), requests.Timeout("private detail")
+        ]) as fetch:
+            result = search_preprint_and_oa("Study title", "10.1234/example")
+        self.assertEqual(fetch.call_count, 4)
+        checks = result["source_checks"]
+        self.assertEqual(checks["openalex"], dict(status="http_error", http_status=429))
+        self.assertEqual(checks["europepmc"]["status"], "no_matches")
+        self.assertEqual(checks["zenodo"]["status"], "invalid_response")
+        self.assertEqual(checks["crossref"]["status"], "request_error")
+        self.assertNotIn("private detail", str(result))
+        with patch("tools.literature_resolver._http_get", side_effect=[
+            response({"results": [{"id": "W1", "title": "Paper"}]}),
+            response({"resultList": {"result": [{"title": "Draft", "bookOrReportDetails": None}]}}),
+            response({"hits": {"hits": [{"id": 9, "metadata": {"title": "Data"}}]}})
+        ]) as fetch:
+            result = search_preprint_and_oa("Study title")
+        self.assertEqual(fetch.call_count, 3)
+        self.assertEqual(result["source_checks"]["crossref"]["status"], "not_queried")
+        self.assertEqual(result["openalex"]["id"], "W1")
+        self.assertEqual(result["preprints"][0]["title"], "Draft")
+        self.assertEqual(result["zenodo_records"][0]["title"], "Data")
+
     def test_fulltext_is_preserved_in_current_case_only(self):
         xml = "<article><fig><label>Fig. 8</label></fig></article>"
         registry = build_default_registry(self.root)
