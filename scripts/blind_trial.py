@@ -21,7 +21,18 @@ import os,sys,json,runpy,pathlib
 root = pathlib.Path('/app')
 assert list((root/'jobs').iterdir()) == []
 assert not any((root/p).exists() for p in ['.env','.git','workflow_training_v0','tests','examples','archives'])
-assert not os.access(root,os.W_OK)
+try:
+    (root/'unexpected-write').touch()
+except PermissionError:
+    pass
+except OSError as exc:
+    if exc.errno != 30:
+        raise
+else:
+    raise RuntimeError("Writable runtime")
+probe = root/'jobs'/'.empty_probe'
+probe.touch()
+probe.unlink()
 assert not pathlib.Path('/var/run/docker.sock').exists()
 assert (root/'gsea-analysis-example.zip').is_file()
 assert (root/'.agents/skills/paper-figure-reproduction-backend/SKILL.md').is_file()
@@ -38,7 +49,19 @@ with ZipFile(root/'gsea-analysis-example.zip') as style:
                ('GSEA_cn.html','GSEA_en.html','GSEA_cn.Rmd','GSEA_en.Rmd','report_style.css'))
 print("Bundled skill and bilingual GSEA reference verified.")
 if sys.argv[1:] == ['--preflight']:
-    print('Clean input boundary verified.')
+    import subprocess,shutil
+    sys.path.insert(0,str(skill.skill_dir/'scripts'))
+    from audit_gsea_report import baseline
+    css,chapters = baseline(root/'gsea-analysis-example.zip')
+    assert (css,chapters) == baseline()
+    assert [len(chapters[k]) for k in ('cn','en')] == [14,14]
+    subprocess.run(['Rscript','--vanilla','-e','stopifnot(rmarkdown::pandoc_available())'],check=True)
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=shutil.which('google-chrome'))
+        assert browser.new_page().evaluate('1+1') == 2
+        browser.close()
+    print('Clean input boundary, GSEA chapters and CSS, R, Pandoc and Chromium verified.')
     sys.exit(0)
 os.environ.update(json.loads(sys.stdin.readline()))
 sys.argv[0]='main.py'
@@ -140,8 +163,11 @@ def trial(paper, figure, style, target, preflight=False):
         return "PREFLIGHT"
     report = json.loads((jobs / "trial/_work/stage_handoff.json").read_bytes())
     status = report["overall_status"]
-    if proc.returncode and status in ("COMPLETED", "INCOMPLETE"):
-        raise RuntimeError("Check run.log for an unexpected exit")
+    with (target / "run.log").open("rb") as log:
+        log.seek(max(0, log.seek(0, 2) - 2048))
+        expected = f"[PIPELINE DONE] status={status} |".encode()
+        if expected not in log.read() or (proc.returncode == 0) != (status == "COMPLETED"):
+            raise RuntimeError("Missing final pipeline receipt. Check run.log for an unexpected exit.")
     return status
 
 
