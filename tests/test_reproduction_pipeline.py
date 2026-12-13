@@ -579,7 +579,9 @@ class ReproductionTests(unittest.TestCase):
                 result = clone(job)
                 self.assertTrue(result["reused_existing"])
                 self.assertEqual(Path(result["local_path"]), repo)
-            other = clone("test", "https://github.com/test/other")
+            with patch("agent.react_tool_agent.checkout", side_effect=lambda url, path, **kw:
+                       {"reused_existing": False, "local_path": str(path)}):
+                other = clone("test", "https://github.com/test/other")
             self.assertFalse(other["reused_existing"])
             self.assertNotEqual(Path(other["local_path"]), repo)
             self.assertEqual(Path(other["local_path"]).parent, self.work)

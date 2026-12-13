@@ -45,6 +45,7 @@ from tools.notebook_report_renderer import (
     render_ipynb_to_omicsforge_html,
     sync_package_report_style_css,
 )
+from tools.repo_checkout import checkout, checkout_info
 from tools.repo_scanner import figure_key, find_figure, scan_repository
 from tools.visual_critic import critique_figure_pair
 from tools.pdf_text_audit import audit_pdf_text_collisions, compare_label_layouts
@@ -373,7 +374,7 @@ def build_default_registry(
     def _search_github_repos(query: str, per_page: int = 5) -> dict:
         return search_github_repos(query=query, per_page=per_page)
 
-    def _clone_github_repo(repo_url: str, job_id: str, overwrite: bool = False) -> dict:
+    def _clone_github_repo(repo_url: str, job_id: str, overwrite: bool = False, code_only: bool = False) -> dict:
         if not re.match(r"^https?://(github\.com|gitlab\.com|bitbucket\.org)/", repo_url.strip(), re.I):
             return {"clone_success": False, "error": f"Unsupported repository URL: {repo_url}"}
         # A stage already owns its case. A path-shaped job_id must never
@@ -405,7 +406,7 @@ def build_default_registry(
                 return {"clone_success": False, "error": "Unsafe clone directory."}
             if not target_dir.exists():
                 break
-            if not (target_dir / ".git").is_dir():
+            if (target_dir / ".git").is_symlink() or not (target_dir / ".git").is_dir():
                 continue
             origin = git_info(target_dir, "config", "--local", "--get", "remote.origin.url")
             if origin.rstrip("/").removesuffix(".git") != canonical:
@@ -416,43 +417,11 @@ def build_default_registry(
             if not head:
                 return {"clone_success": False, "error": "Cannot verify existing checkout HEAD."}
             return {"repository_url": repo_url, "local_path": str(target_dir), "commit": head,
-                    "clone_success": True, "reused_existing": True}
+                    "clone_success": True, "reused_existing": True, **checkout_info(target_dir)}
         else:
             return {"clone_success": False, "error": "Clone locations occupied by unrelated files."}
 
-        if target_dir.exists() and overwrite:
-            shutil.rmtree(target_dir)
-
-        try:
-            proc = subprocess.run(
-                ["git", "clone", "--depth", "1", repo_url, str(target_dir)],
-                capture_output=True,
-                text=True,
-                timeout=180,
-            )
-            if proc.returncode != 0:
-                return {
-                    "repository_url": repo_url,
-                    "local_path": str(target_dir),
-                    "clone_success": False,
-                    "error": (proc.stderr or proc.stdout).strip()[:1000],
-                }
-            head_proc = subprocess.run(
-                ["git", "rev-parse", "HEAD"],
-                cwd=str(target_dir),
-                capture_output=True,
-                text=True,
-                timeout=15,
-            )
-            return {
-                "repository_url": repo_url,
-                "local_path": str(target_dir),
-                "commit": head_proc.stdout.strip() if head_proc.returncode == 0 else "",
-                "clone_success": True,
-                "reused_existing": False,
-            }
-        except Exception as e:
-            return {"repository_url": repo_url, "clone_success": False, "error": str(e)}
+        return checkout(repo_url, target_dir, overwrite=overwrite, code_only=code_only)
 
     def _list_jobs() -> dict:
         jm = JobManager(root)
@@ -1513,6 +1482,9 @@ def build_default_registry(
                 "repo_url": {"type": "string", "description": "Verified HTTPS repository URL."},
                 "job_id": {"type": "string", "description": "Current job folder name under jobs/, without _work."},
                 "overwrite": {"type": "boolean", "description": "Whether to overwrite an existing cloned repo."},
+                "code_only": {"type": "boolean", "description": "For large repos retrieve code and docs plus "
+                              "a tracked file inventory. Check checkout_mode before concluding data are absent. "
+                              "Also attempted automatically after a full clone timeout."},
             },
             "required": ["repo_url", "job_id"],
         },
