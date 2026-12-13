@@ -288,7 +288,7 @@ def _derive_canonical_package_name(pkg: Path, fallback: str, citation=None) -> s
         panel_tok = f"EDFig{_safe_slug(panel_clean)}" if is_ed and panel_clean else (f"Fig{_safe_slug(panel_clean)}" if panel_clean else "")
 
         parts = [p for p in (plot_family, year, journal, panel_tok, language) if p]
-        if len(parts) >= 4:
+        if len(parts) == 5 and "unnamed_job" not in parts:
             return "_".join(parts)
     except Exception:
         pass
@@ -1387,12 +1387,16 @@ def build_default_registry(
                 "stage3_manuals", case_dir, {"manual_reference": registry.manual_reference})
             if issue:
                 return {"ok": False, "error": issue}
-        release_dir = (case_dir / "release").resolve()
-        release_dir.mkdir(parents=True, exist_ok=True)
         stem = _safe_slug(zip_name) if zip_name.strip() else _derive_canonical_package_name(
             pkg, f"{case_dir.name}_package", registry.scaffold_citations.get(pkg))
         if stem.endswith(".zip"):
             stem = stem[:-4]
+        if (registry.active_work is not None and stem in {_safe_slug(f"{case_dir.name}_package"), "unnamed_job"}):
+            return {"ok": False, "error": "Cannot infer a complete paper figure name. Check plot_family, year, "
+                    "journal, figure_panel and language in package_identity, or pass the verified canonical "
+                    "zip_name explicitly. Do not create a temporary release."}
+        release_dir = (case_dir / "release").resolve()
+        release_dir.mkdir(parents=True, exist_ok=True)
         zip_path = release_dir / f"{stem}.zip"
         root_folder = stem
 
@@ -2261,6 +2265,8 @@ def stage_issue(stage: str, case: Path, result: dict) -> str:
                 archive = Path(receipt["zip_path"]).resolve()
                 if archive.parent != (case / "release").resolve() or not archive.is_file():
                     return "Release ZIP missing for this case."
+                if set(archive.parent.glob("*.zip")) != {archive}:
+                    return "More than one release ZIP. Verify the intended name and retain a single current release."
                 digest = hashlib.sha256(archive.read_bytes()).hexdigest()
                 checksum = archive.with_suffix(".zip.sha256")
                 if (digest != receipt["sha256"] or not checksum.is_file()
@@ -2505,9 +2511,15 @@ class ReActToolAgent:
             return None, str(raw)[:4400]
         call = {"tool": "build_release_zip", "arguments": args, "receipt": receipt}
         trace = [{"step": 0, "calls": [call]}]
+        return self._finish_release(case, trace, steps_used=0)
+
+    def _finish_release(self, case: Path, trace: list, steps_used: int) -> tuple[dict | None, str]:
+        """A checked final build already has the facts needed for the handoff."""
         issue = stage_issue("stage4_audit_release", case, {"trace": trace})
         if issue:
             return None, issue
+        receipt = trace[-1]["calls"][-1]["receipt"]
+        pkg = case / "package"
         contract = json.loads((pkg / "backend_contract.json").read_bytes())
         reviews = (case / "_work" / "visual_audit").glob("round_*/critique_round_*.json")
         review = json.loads(max(reviews, key=lambda p: p.stat().st_mtime_ns).read_bytes())
@@ -2520,7 +2532,7 @@ class ReActToolAgent:
             "checksum_file": str(archive.with_suffix(".zip.sha256")), "release": receipt,
         }, ensure_ascii=False)
         self.trace.extend(trace)
-        return {"status": "completed", "steps_used": 0, "trace": trace, "final_answer": answer}, ""
+        return {"status": "completed", "steps_used": steps_used, "trace": trace, "final_answer": answer}, ""
 
     def _planner_tools(self) -> list[dict]:
         """Expose whole-package checks only when the manuals can actually exist."""
@@ -2687,6 +2699,14 @@ class ReActToolAgent:
                 )
             turn_trace.append(step_record)
             if budget:
+                # A later tool in the same batch can still modify the package.
+                # Short-circuit only if the last operation itself built a valid ZIP.
+                if (budget.stage == "stage4_audit_release" and fn_name == "build_release_zip"
+                        and receipt.get("ok") is True):
+                    finished, problem = self._finish_release(self._case, turn_trace, steps_used=step)
+                    if finished:
+                        return finished
+                    guidance += "\n" + problem
                 # A successful final render already supplies all manual artifacts.
                 # Never infer success from an earlier call followed by a mutation.
                 if (budget.stage == "stage3_manuals" and fn_name == "render_bilingual_reports"

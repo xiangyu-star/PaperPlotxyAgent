@@ -1618,6 +1618,41 @@ class ReproductionTests(unittest.TestCase):
             with patch("agent.react_tool_agent.stage_issue", return_value="" if passed else "stale"):
                 self.assertEqual(agent.chat_turn("test", verbose=False)["steps_used"], expected)
 
+    def test_repaired_release_stops_only_on_verified_final_tool(self):
+        from agent.step_budget import StepBudget
+        self.package.mkdir()
+        contract = self.package / "backend_contract.json"
+        contract.write_text(json.dumps({"parameters": [{}] * 90}))
+        review = self.work / "visual_audit/round_2/critique_round_2.json"
+        review.parent.mkdir(parents=True)
+        review.write_text('{"round_index":2,"overall_score":93}')
+        path = self.case / "release/test.zip"
+        path.parent.mkdir()
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.write(contract, "test/backend_contract.json")
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        path.with_suffix(".zip.sha256").write_text(f"{digest}  test.zip\n")
+        for tail, checksum, expected in [([], digest, 1), ([], "stale", 2), (["write_job_file"], digest, 2)]:
+            provider = Mock()
+            registry = build_default_registry(self.root)
+            registry.execute = Mock(return_value=json.dumps(dict(ok=True, audit_passed=True, replay_passed=True,
+                                                                  zip_path=str(path), sha256=checksum)))
+            provider.chat_with_tools.side_effect = [
+                {"role": "assistant", "content": None, "tool_calls": [
+                    {"type": "function", "id": name, "function": {"name": name, "arguments": "{}"}}
+                    for name in ["build_release_zip", *tail]]},
+                {"role": "assistant", "content": "second turn"}]
+            agent = ReActToolAgent(project_root=self.root, provider=provider, registry=registry)
+            agent._case = self.case
+            agent._budget = StepBudget()
+            agent._budget.start_stage("stage4_audit_release")
+            result = agent.chat_turn("test", verbose=False)
+            self.assertEqual(result["steps_used"], expected)
+            self.assertEqual(provider.chat_with_tools.call_count, expected)
+            self.assertEqual(len(agent.trace), 1)
+            if expected == 1:
+                self.assertEqual(json.loads(result["final_answer"])["visual_round"], 2)
+
     def test_clean_handoff_needs_no_planner_call(self):
         self.package.mkdir()
         contract = self.package / "backend_contract.json"
@@ -1732,6 +1767,12 @@ class ReproductionTests(unittest.TestCase):
         identity.update(journal="Nature Microbiology", year=2024)
         contract.write_text(json.dumps({"package_identity": identity}))
         self.assertEqual(name(), "density_2024_NatureMicrobiology_EDFig6d_R")
+        del identity["journal"]
+        contract.write_text(json.dumps({"package_identity": identity}))
+        self.assertEqual(name(), "fallback")
+        identity.update(journal="Nature", language="")
+        contract.write_text(json.dumps({"package_identity": identity}))
+        self.assertEqual(name(), "fallback")
 
     def test_release_failure_routes_specific_feedback_to_repair(self):
         registry = Mock()
@@ -1759,6 +1800,10 @@ class ReproductionTests(unittest.TestCase):
         receipt = dict(ok=True, audit_passed=True, replay_passed=True, zip_path=str(path), sha256=digest)
         result = {"trace": [{"calls": [{"tool": "build_release_zip", "receipt": receipt}]}]}
         self.assertFalse(stage_issue(stage, self.case, result))
+        duplicate = path.with_name("old.zip")
+        duplicate.write_bytes(path.read_bytes())
+        self.assertIn("single current release", stage_issue(stage, self.case, result))
+        duplicate.unlink()
         source.write_text("print(2)")
         self.assertTrue(stage_issue(stage, self.case, result))
         path.write_bytes(b"changed")
