@@ -125,6 +125,7 @@ class ToolRegistry:
     def __init__(self):
         self.reference_package = ""
         self.active_work: Path | None = None
+        self._paper_evidence: dict[tuple, dict] = {}
         self._schemas: dict[str, dict] = {}
         self._handlers: dict[str, Callable[..., Any]] = {}
 
@@ -308,8 +309,18 @@ def build_default_registry(
             evidence_dir = work / "paper"
             if evidence_dir.is_symlink() or evidence_dir.resolve().parent != work:
                 return {"error": "Unsafe evidence directory."}
-        return extract_paper_sources(pmcid=pmcid, doi=doi, url=url, figure_id=figure_id,
-                                     evidence_dir=evidence_dir)
+        key = (evidence_dir, pmcid, doi, url, figure_id)
+        saved = registry._paper_evidence.get(key)
+        if saved is not None:
+            xml = Path(saved["saved_xml"]["file_path"])
+            if (not xml.is_symlink() and xml.is_file()
+                    and hashlib.sha256(xml.read_bytes()).hexdigest() == saved["saved_xml"]["sha256"]):
+                return {**saved, "reused_in_current_run": True}
+        result = extract_paper_sources(pmcid=pmcid, doi=doi, url=url, figure_id=figure_id,
+                                       evidence_dir=evidence_dir)
+        if evidence_dir and "saved_xml" in result:
+            registry._paper_evidence[key] = result
+        return result
 
     def _search_preprint_and_oa(title: str = "", doi: str = "") -> dict:
         return search_preprint_and_oa(title=title, doi=doi)
@@ -2239,6 +2250,7 @@ class ReActToolAgent:
         overall_status = "INCOMPLETE"
         prior_handoff = ""
         if isinstance(self.registry, ToolRegistry):
+            self.registry._paper_evidence.clear()
             self.registry.active_work = work_dir
             self.registry.reference_package = str(Path(reference_package).resolve()) if reference_package else ""
         try:
@@ -2376,6 +2388,7 @@ class ReActToolAgent:
                     break
         finally:
             if isinstance(self.registry, ToolRegistry):
+                self.registry._paper_evidence.clear()
                 self.registry.active_work = None
                 self.registry.reference_package = ""
             self._active_figure = ""

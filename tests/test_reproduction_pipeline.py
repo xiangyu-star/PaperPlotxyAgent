@@ -364,9 +364,18 @@ class ReproductionTests(unittest.TestCase):
             self.assertEqual(path.parent, self.work / "paper")
             self.assertEqual(path.read_bytes(), xml.encode())
             self.assertEqual(saved["sha256"], hashlib.sha256(xml.encode()).hexdigest())
+            repeat = json.loads(registry.execute("extract_paper_sources", {"pmcid": "PMC123"}))
+            self.assertTrue(repeat["reused_in_current_run"])
+            self.assertEqual(fetch.call_count, 1)
+            path.write_text("changed")
+            registry.execute("extract_paper_sources", {"pmcid": "PMC123"})
+            self.assertEqual(fetch.call_count, 2)
+            registry.execute("extract_paper_sources", {"pmcid": "PMC123", "figure_id": "Figure 5b"})
+            self.assertEqual(fetch.call_count, 3)
             registry.active_work = None
             response = json.loads(registry.execute("extract_paper_sources", {"pmcid": "PMC123"}))
             self.assertNotIn("saved_xml", response)
+            self.assertEqual(fetch.call_count, 4)
 
     def test_scaffold_from_zip(self):
         reference = self.root / "reference.zip"
