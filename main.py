@@ -264,6 +264,7 @@ def cmd_react_pipeline(args):
             case_name=args.case_name,
             delivery_profile=args.profile,
             reference_package=args.reference_package,
+            source_panel=args.source_panel,
             resume=args.resume,
             max_pipeline_steps=args.max_pipeline_steps,
             max_reported_tokens=args.max_reported_tokens,
@@ -354,6 +355,7 @@ def main():
     p_rpipe.add_argument("--max-reported-tokens", type=int, default=0, help="Stop before the next request after reported usage reaches this threshold (0 disables)")
     p_rpipe.add_argument("--resume", action="store_true", help="Revalidate checkpoints for the same paper, figure and profile")
     p_rpipe.add_argument("--reference-package", default="", help="Optional reference package path for manual/CSS alignment")
+    p_rpipe.add_argument("--source-panel", default="", help="Optional user-provided target PNG/JPEG. Sends a preview to the configured model during discovery.")
 
     args = parser.parse_args()
 

@@ -50,7 +50,7 @@ from tools.notebook_report_renderer import (
 )
 from tools.repo_checkout import checkout, checkout_info
 from tools.repo_scanner import figure_key, find_figure, scan_repository
-from tools.planner_view import preview_message
+from tools.planner_view import prepare_source_panel, preview_message, source_panel_message
 from tools.parameter_bindings import r_lookup_hints
 from tools.reference_outline import outline_issues, parameter_table_issues, reference_outline
 from tools.visual_critic import critique_figure_pair, orientation_check
@@ -2281,7 +2281,8 @@ def stage_issue(stage: str, case: Path, result: dict) -> str:
         if not STATUS_PATTERN.search(result.get("final_answer") or ""):
             return "Record the verified source status and list inputs or explicit blockers."
         work = case / "_work"
-        metadata = {"pipeline.lock", "stage_handoff.json", "progress.json"}
+        metadata = {"pipeline.lock", "stage_handoff.json", "progress.json",
+                    "provided_panel.png", "provided_panel.jpg"}
         if not any(p.name not in metadata and p.suffix.lower() not in {".log", ".part", ".tmp", ".pyc"}
                    and not set(p.relative_to(work).parts).intersection({".git", "visual_audit", "__pycache__"})
                    and p.is_file() and not p.is_symlink() and p.stat().st_size
@@ -2499,20 +2500,27 @@ class ReActToolAgent:
         self._budget = None
         self._case = None
         self._shown_pairs = set()
+        self._source_panel = {}
 
     def _request_plan(self, **kwargs):
         """Retry a failed inference before invoking tools, at most once per stage."""
         budget = self._budget
-        if (budget and budget.stage == "stage2_reconstruction" and self._case
+        if (budget and self._case and (budget.stage == "stage2_reconstruction" or
+                (budget.stage == "stage1_discovery" and self._source_panel and not any(
+                    event.get("event") == "source_panel_attempt" for event in budget.events)))
                 and kwargs.get("tools") and kwargs.get("tool_choice") != "none"
                 and isinstance(self.provider, OpenAIProvider)
                 and not getattr(self.provider, "usage", {}).get("preview_fallbacks")):
-            preview = preview_message(Path(self._case), self._shown_pairs,
-                                      responses=self.provider._should_use_responses_api(has_tools=True))
+            responses = self.provider._should_use_responses_api(has_tools=True)
+            if budget.stage == "stage1_discovery":
+                preview = source_panel_message(Path(self._case) / "_work", self._source_panel, responses=responses)
+                event = "source_panel_attempt"
+            else:
+                preview = preview_message(Path(self._case), self._shown_pairs, responses=responses)
+                event = "planner_preview_attempt"
             if preview:
                 kwargs["planner_preview"] = preview
-                budget.events.append({"event": "planner_preview_attempt", "stage": budget.stage,
-                                      "step": budget.used})
+                budget.events.append({"event": event, "stage": budget.stage, "step": budget.used})
         try:
             return self.provider.chat_with_tools(**kwargs)
         except (QuotaExhausted, TokenBudgetReached):
@@ -2600,6 +2608,7 @@ class ReActToolAgent:
         }.get(self._budget.stage, set())
         if self._budget.stage != "stage2_reconstruction":
             deferred.add("compare_label_layouts")
+            deferred.add("probe_plot_parameters")
         return [tool for tool in tools if tool["function"]["name"] not in deferred]
 
     def chat_turn(self, user_message: str, verbose: bool = True) -> dict:
@@ -2853,6 +2862,7 @@ class ReActToolAgent:
         resume: bool = False,
         max_pipeline_steps: int = 160,
         max_reported_tokens: int = 0,
+        source_panel: str = "",
     ) -> dict:
         """Run a 4-stage auto-handoff pipeline with isolated context per stage and fast-stop on BLOCKED."""
         slug = _safe_slug(case_name)
@@ -2862,6 +2872,7 @@ class ReActToolAgent:
         stages_summary: dict[str, dict] = {}
         previous = {}
         saved_outline = {}
+        saved_panel = {}
         if resume and handoff_path.is_file():
             saved = json.loads(handoff_path.read_bytes())
             if (saved.get("paper_query"), saved.get("figure_id"), saved.get("delivery_profile")) != (
@@ -2869,6 +2880,11 @@ class ReActToolAgent:
                 raise ValueError("Checkpoint belongs to a different paper, figure or profile.")
             previous = saved.get("stages", {})
             saved_outline = saved.get("manual_reference") or {}
+            saved_panel = saved.get("source_panel") or {}
+            if source_panel and not saved_panel and previous:
+                raise ValueError("This checkpoint has no user panel. Use a new case name for image-assisted runs.")
+
+        panel = prepare_source_panel(work_dir, source_panel, saved_panel)
 
         stage_specs = [
             (
@@ -2929,6 +2945,7 @@ class ReActToolAgent:
         self._shown_pairs.clear()
         self._budget = StepBudget(max_pipeline_steps)
         self._case = case
+        self._source_panel = panel
         self._active_figure = figure_id
         overall_status = "INCOMPLETE"
         prior_handoff = ""
@@ -2973,6 +2990,10 @@ class ReActToolAgent:
                 stage_trace = []
                 goal = f"Paper: {paper_query} / {figure_id}. Case: jobs/{slug}/"
                 task = f"{goal}\n{prior_handoff}\n{prompt}"
+                if panel:
+                    task += (f"\n用户指定原图位于 jobs/{slug}/_work/{panel['filename']}。这是视觉参考，"
+                             "与排版模板、数据表分开处理。核对目标论文、面板边界及坐标标签。"
+                             "交接和手册如实标明用户提供的图像，不能用图像代替数据、伪造观测值或充当复现图。")
                 if stage_name == "stage3_manuals" and outline:
                     task += ("\n以参考包为准。只有以下章节使用带编号的二级标题，其余小标题写成行内加粗文本。"
                              + json.dumps(outline.get("chapters_with_subsections", {}), ensure_ascii=False)
@@ -3071,6 +3092,7 @@ class ReActToolAgent:
                     "figure_id": figure_id,
                     "delivery_profile": delivery_profile,
                     "manual_reference": outline,
+                    **({"source_panel": panel} if panel else {}),
                     "handoff_file": str(handoff_path),
                     "stages": stages_summary,
                 }
@@ -3089,6 +3111,7 @@ class ReActToolAgent:
             if library:
                 library.cleanup()
             self._active_figure = ""
+            self._source_panel = {}
             self._budget = self._case = None
             self.max_steps = original_budget
         return report

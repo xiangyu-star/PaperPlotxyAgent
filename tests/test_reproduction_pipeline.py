@@ -64,6 +64,26 @@ class ReproductionTests(unittest.TestCase):
         self.assertEqual(obs["possible_supplement_aliases"], ["Fig.s8b.R"])
         self.assertEqual(agent._active_figure, "")
 
+    def test_optional_user_panel_is_not_an_input_table_or_blind_checkpoint(self):
+        image = self.root / "selected.jpg"
+        Image.new("RGB", (60, 64), "red").save(image)
+        provider = Mock()
+        provider.chat_with_tools.return_value = {"role": "assistant", "content": "STATUS: BLOCKED"}
+        agent = ReActToolAgent(project_root=self.root, provider=provider)
+        result = agent.run_staged_reproduction("paper", "Figure 7", "test", source_panel=str(image), verbose=False)
+        info = result["source_panel"]
+        self.assertEqual(info["sha256"], hashlib.sha256(image.read_bytes()).hexdigest())
+        self.assertNotIn("selected.jpg", str(result))
+        self.assertFalse(agent._source_panel)
+        self.assertIn("verified source", stage_issue("stage1_discovery", self.case,
+                                                    {"final_answer": "STATUS: SOURCE_READY"}))
+        with self.assertRaisesRegex(ValueError, "same --source-panel"):
+            agent.run_staged_reproduction("paper", "Figure 7", "test", resume=True, verbose=False)
+        Image.new("RGB", (60, 64), "blue").save(image)
+        with self.assertRaisesRegex(ValueError, "differs"):
+            agent.run_staged_reproduction("paper", "Figure 7", "test", source_panel=str(image),
+                                          resume=True, verbose=False)
+
     def test_directory_context_and_notebook_outputs(self):
         folder = self.work / "Extended_Data_Figures"
         folder.mkdir()

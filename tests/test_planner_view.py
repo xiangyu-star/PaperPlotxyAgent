@@ -11,7 +11,7 @@ from agent.react_tool_agent import ReActToolAgent
 from agent.step_budget import StepBudget
 from providers.llm_provider import QuotaExhausted
 from providers.openai_provider import OpenAIProvider
-from tools.planner_view import preview_message
+from tools.planner_view import prepare_source_panel, preview_message
 
 
 def reply(status=200, text=""):
@@ -43,6 +43,21 @@ class PlannerViewTests(unittest.TestCase):
     def plan(self, choice="auto"):
         return self.agent._request_plan(messages=self.messages, tool_choice=choice,
                                         tools=[{"type": "function", "function": {"name": "draw"}}])
+
+    @patch("providers.openai_provider.requests.post")
+    def test_explicit_user_input_only_once_in_discovery(self, post):
+        post.return_value = reply()
+        self.agent._budget.stage = "stage1_discovery"
+        panel = prepare_source_panel(self.case / "_work", str(self.ref))
+        self.agent._source_panel = panel
+        self.plan()
+        self.assertIn("data:image/jpeg", str(post.call_args.kwargs["json"]))
+        self.plan()
+        self.assertNotIn("data:image/jpeg", str(post.call_args.kwargs["json"]))
+        self.assertFalse(self.agent._shown_pairs)
+        self.assertEqual(self.agent._budget.events[0]["event"], "source_panel_attempt")
+        self.assertNotIn("base64", repr(self.agent.messages))
+        self.assertEqual((self.case / "_work" / panel["filename"]).read_bytes(), self.ref.read_bytes())
 
     @patch("providers.openai_provider.requests.post")
     def test_both_protocols_current_pair_only(self, post):
