@@ -748,7 +748,7 @@ def build_default_registry(
                 env["RSTUDIO_PANDOC"] = pandoc_dir
             cmd = [rscript, str(sp), *(args or [])]
         elif lang == "python":
-            cmd = [sys.executable, "-B", str(sp), *(args or [])]
+            cmd = [sys.executable, "-X", "utf8", "-B", str(sp), *(args or [])]
         else:
             return {"ok": False, "error": f"Unsupported language: {language}"}
 

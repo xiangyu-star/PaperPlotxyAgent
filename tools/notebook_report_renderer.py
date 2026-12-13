@@ -306,8 +306,10 @@ def ensure_rmd_has_omicsforge_theme(rmd_path: Path, skill_dir: Path, locale: str
 
 def analysis_environment() -> dict[str, str]:
     """Avoid passing model and source-control credentials to analysis subprocesses."""
-    return {k: v for k, v in os.environ.items()
+    env = {k: v for k, v in os.environ.items()
             if not re.search(r"(?i)(?:API_?KEY|TOKEN|PASSWORD|SECRET|GIT_ASKPASS)$", k)}
+    env.update(PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
+    return env
 
 
 def execute_notebook_inplace(ipynb_path: Path, timeout_seconds: int = 120) -> dict[str, Any]:

@@ -27,6 +27,9 @@ class ReproductionTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
+        skill = self.root / ".agents/skills/paper-figure-reproduction-backend"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").touch()
         self.case = self.root / "jobs/test"
         self.work = self.case / "_work"
         self.work.mkdir(parents=True)
@@ -78,6 +81,21 @@ class ReproductionTests(unittest.TestCase):
         self.assertFalse(supplement["figure_term_matches"])
         main = scan_repository(self.work, "Figure 8B")
         self.assertEqual(main["figure_term_matches"][0]["cell_number"], 1)
+
+    def test_windows_subprocess_unicode(self):
+        from skills_runtime.backend_skill_bridge import BackendSkillBridge
+        bridge = BackendSkillBridge(self.root)
+        path = bridge.skill_dir / "scripts/unicode_test.py"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("print('刻度 −3 ≤ α')", encoding="utf-8")
+        registry = build_default_registry(self.root)
+        script = self.work / "unicode_job.py"
+        script.write_bytes(path.read_bytes())
+        with patch.dict("os.environ", {"PYTHONIOENCODING": "cp1250"}):
+            result = bridge._run_script("unicode_test.py", [])
+            self.assertEqual(result["stdout"].strip(), "刻度 −3 ≤ α")
+            data = json.loads(registry.execute("run_job_script", {"script_path": str(script)}))
+            self.assertEqual(data["stdout"].strip(), "刻度 −3 ≤ α")
 
     def test_job_paths_across_tools(self):
         registry = build_default_registry(self.root)

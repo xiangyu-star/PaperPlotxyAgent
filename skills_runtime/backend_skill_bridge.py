@@ -9,6 +9,7 @@ Provides:
   and `scripts/visual_compare.py`.
 """
 import subprocess
+import os
 import sys
 from pathlib import Path
 
@@ -108,10 +109,11 @@ class BackendSkillBridge:
         script_path = self.skill_dir / "scripts" / script_name
         if not script_path.exists():
             raise FileNotFoundError(f"Skill script not found: {script_path}")
-        cmd = [sys.executable, str(script_path), *args]
+        cmd = [sys.executable, "-X", "utf8", "-B", str(script_path), *args]
         res = subprocess.run(
             cmd,
             cwd=str(cwd or self.project_root),
+            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
             capture_output=True,
             text=True,
             encoding="utf-8",
