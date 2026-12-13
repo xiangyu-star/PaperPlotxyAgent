@@ -481,6 +481,7 @@ class ReproductionTests(unittest.TestCase):
         result, _ = download(200, streamed(), **{"Content-Length": "6"})
         self.assertFalse(result["ok"])
         self.assertTrue(result["resumable"])
+        self.assertTrue(result["retryable"])
         self.assertEqual(dest.read_bytes(), b"prior")
         result, headers = download(206, [b"def"], **{"Content-Range": "bytes 3-5/6"})
         self.assertEqual(headers["Range"], "bytes=3-")
@@ -492,6 +493,35 @@ class ReproductionTests(unittest.TestCase):
         self.assertFalse(download(200, [b"html"], **{"Content-Type": "text/html"})[0]["ok"])
         self.assertFalse(download(200, [], **{"Content-Length": "210000000"})[0]["ok"])
         self.assertEqual(dest.read_bytes(), b"abcdef")
+
+        # Matching ETags alone do not make an inconsistent range safe to append.
+        download(200, streamed(), **{"Content-Length": "6"})
+        bad, _ = download(206, [b"defg"], **{"Content-Range": "bytes 3-6/7"})
+        self.assertFalse(bad["resumable"])
+        self.assertFalse(bad["retryable"])
+        _, headers = download(200, streamed(), **{"Content-Length": "6"})
+        self.assertNotIn("Range", headers)
+        for chunks, headers in [
+            ([b"d", b"ef"], {"Content-Range": "bytes 3-4/6"}),
+            ([b"def"], {"Content-Range": "bytes 3-5/6", "Content-Length": "2"}),
+        ]:
+            bad, _ = download(206, chunks, **headers)
+            self.assertFalse(bad["ok"])
+            self.assertEqual(bad["partial_bytes"], 3)
+            self.assertEqual(dest.read_bytes(), b"abcdef")
+        short, _ = download(206, [b"d"], **{"Content-Range": "bytes 3-5/6"})
+        self.assertTrue(short["retryable"])
+        part, _ = download(206, [b"e"], **{"Content-Range": "bytes 4-4/6"})
+        self.assertTrue(part["retryable"])
+        resumed, _ = download(206, [b"f"], **{"Content-Range": "bytes 5-5/6"})
+        self.assertEqual(resumed["resumed_from"], 5)
+        self.assertEqual(dest.read_bytes(), b"abcdef")
+
+    def test_download_sidecars_alone_do_not_establish_a_source(self):
+        for suffix in ("part", "validator"):
+            (self.work / f".paper.pdf.123.{suffix}").write_text("incomplete")
+        issue = stage_issue("stage1_discovery", self.case, {"final_answer": "STATUS: SOURCE_READY"})
+        self.assertIn("verified source", issue)
 
     def test_rate_limit_respects_cooldown_and_stops_on_quota(self):
         from providers.openai_provider import _post_with_rate_limit, APIError
@@ -1179,6 +1209,41 @@ class ReproductionTests(unittest.TestCase):
         filtered = json.loads(registry.execute("read_local_pdf", dict(args, search_query="ROW 75")))
         self.assertEqual(filtered["labels"][0][6:8], [7, "#ff0000"])
         self.assertEqual(filtered["match_count"], 1)
+        region = dict(args, search_query="ROW 75 | row 3", layout_clip=[23, 740, 80, 790])
+        clipped = json.loads(registry.execute("read_local_pdf", region))
+        self.assertEqual(clipped["match_count"], 1)
+        self.assertEqual(clipped["labels"][0][0], "row 75")
+        self.assertEqual(clipped["labels"][0][-2:], [20, 770])
+        self.assertIn("error", json.loads(registry.execute("read_local_pdf", dict(args, layout_clip=[0, 0, 600, 1]))))
+
+    def test_figure_scope_is_preserved_for_review_and_resume_but_is_job_local(self):
+        scope = "Keep the lower plots and omit the decorative heading."
+        agent = ReActToolAgent(project_root=self.root, provider=Mock())
+        prompts = []
+        (self.work / "inputs.tsv").write_text("data")
+
+        def run(prompt, verbose):
+            prompts.append(prompt)
+            if agent._budget.stage == "stage1_discovery":
+                return {"status": "completed", "steps_used": 1, "final_answer": "STATUS: SOURCE_READY"}
+            agent.registry.execute("visual_critique_figures", {
+                "generated_image": str(self.package / "example_output/preview.png"),
+                "reference_image": str(self.package / "figure_ref/original_figure.png"),
+                "output_dir": str(self.work / "visual_audit"), "figure_context": "Planner notes"})
+            return {"status": "completed", "steps_used": 1, "final_answer": "STATUS: BLOCKED"}
+
+        agent.chat_turn = run
+        with patch("agent.react_tool_agent.critique_figure_pair", return_value={"ok": False}) as check:
+            result = agent.run_staged_reproduction("paper", "Fig. 7", "test", verbose=False, figure_scope=scope)
+            self.assertEqual(result["figure_scope"], scope)
+            self.assertEqual(agent.registry.figure_scope, "")
+            agent.run_staged_reproduction("paper", "Fig. 7", "test", verbose=False, resume=True)
+            self.assertEqual(check.call_count, 2)
+            for call in check.call_args_list:
+                self.assertIn(scope, call.kwargs["figure_context"])
+        self.assertTrue(all(scope in prompt for prompt in prompts))
+        with self.assertRaisesRegex(ValueError, "scope differs"):
+            agent.run_staged_reproduction("paper", "Fig. 7", "test", resume=True, figure_scope="other")
 
     def test_pdf_search_cache_invalidates_on_replace(self):
         import pymupdf
@@ -1680,6 +1745,13 @@ class ReproductionTests(unittest.TestCase):
         self.assertFalse(visual_issue(self.package))
         path.write_bytes(b"changed")
         self.assertTrue(visual_issue(self.package))
+        from agent.react_tool_agent import repair_context
+        review.write_text(json.dumps({"ok": True, "convergence_status": "REFINING", "reviewed_files": files,
+                                      "blocking_defects": [{"fix_instruction": "Move the old axis."}]}))
+        self.assertIn("has changed", visual_issue(self.package))
+        details = repair_context(self.case, "stage2_reconstruction")
+        self.assertNotIn("Move the old axis", details)
+        self.assertIn("round_index=2", details)
 
     def test_browser_failure_blocks_tool_and_release(self):
         from skills_runtime.backend_skill_bridge import BackendSkillBridge

@@ -1320,9 +1320,11 @@ def search_preprint_and_oa(title: str = "", doi: str = "") -> dict[str, Any]:
         checks["openalex"]["status"] = "invalid_response"
 
     # 2. Europe PMC Preprints (bioRxiv / medRxiv)
-    if title.strip():
+    title_hits = []
+    search_title = title.strip() or out["openalex"].get("title")
+    if search_title and isinstance(search_title, str):
         try:
-            plain_title = BeautifulSoup(unescape(title), "html.parser").get_text(" ", strip=True)
+            plain_title = BeautifulSoup(unescape(search_title), "html.parser").get_text(" ", strip=True)
             short_title = " ".join(plain_title.split()[:10])
             records = query(
                 "europepmc", "https://www.ebi.ac.uk/europepmc/webservices/rest/search", ("resultList", "result"),
@@ -1335,10 +1337,11 @@ def search_preprint_and_oa(title: str = "", doi: str = "") -> dict[str, Any]:
             )
             if records:
                 for item in records:
-                    out["preprints"].append(
+                    title_hits.append(
                         {
                             "title": item.get("title", ""),
                             "doi": item.get("doi", ""),
+                            "matched_by": "title_search",
                             "id": item.get("id", ""),
                             "pubYear": item.get("pubYear", ""),
                             "publisher": (item.get("bookOrReportDetails") or {}).get("publisher", "")
@@ -1387,11 +1390,20 @@ def search_preprint_and_oa(title: str = "", doi: str = "") -> dict[str, Any]:
                     "links": [l.get("URL") for l in (msg.get("link") or [])[:5] if l.get("URL")],
                     **_metadata_sources(msg, "https://api.crossref.org"),
                 }
+                if str(msg.get("DOI", "")).casefold() == doi.strip().casefold():
+                    for relation in (msg.get("relation") or {}).get("has-preprint", [])[:5]:
+                        if not isinstance(relation, dict) or relation.get("id-type") != "doi":
+                            continue
+                        linked = str(relation.get("id", "")).strip()
+                        if re.fullmatch(r"10\.\d{4,9}/\S+", linked, re.I) and linked.casefold() != doi.strip().casefold():
+                            out["preprints"].append({
+                                "doi": linked, "url": f"https://doi.org/{linked}", "published_doi": doi.strip(),
+                                "matched_by": "crossref_relation", "source_url": f"https://api.crossref.org/works/{doi.strip()}",
+                            })
         except (KeyError, TypeError, ValueError, AttributeError):
             checks["crossref"]["status"] = "invalid_response"
 
-    # The preprint can have a different title from the Version of Record.
-    # These indexes explicitly link the two DOIs.
+    # A short title match may be unrelated. Never let it suppress an explicit DOI link.
     published_doi = doi.strip()
     if (re.fullmatch(r"10\.\d{4,9}/\S+", published_doi, re.I) and not out["preprints"]
             and (out["openalex"] or out["crossref_summary"])):
@@ -1457,6 +1469,10 @@ def search_preprint_and_oa(title: str = "", doi: str = "") -> dict[str, Any]:
                 candidate["pdf_url"] = pdf_url
             out["preprints"].append(candidate)
             break
+    linked_dois = {record["doi"].casefold() for record in out["preprints"]}
+    for hit in title_hits:
+        if str(hit.get("doi") or "").casefold() not in linked_dois:
+            out["preprints"].append(hit)
     return out
 
 

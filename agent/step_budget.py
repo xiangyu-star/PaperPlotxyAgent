@@ -131,7 +131,7 @@ class StepBudget:
         """Review a real revision once at handoff, never a replay or a provider retry."""
         if (self.stage != "stage2_reconstruction" or not self.remaining or self.review_unavailable
                 or not self._reviewed_candidate or not all(self._reviewed_candidate)
-                or any(row["event"] == "handoff_review" for row in self.events)):
+                or any(row.get("event") == "handoff_review" for row in self.events)):
             return False
         candidate = tuple(files.get(name) for name in (PREVIEW_PNG, PREVIEW_PDF, REFERENCE_PNG))
         return all(candidate) and candidate not in self._reviewed_candidates

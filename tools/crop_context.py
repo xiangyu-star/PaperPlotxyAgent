@@ -1,5 +1,7 @@
 """Find an exact raster crop within a task's original figure for visual QA."""
+import math
 from pathlib import Path
+import re
 
 import numpy as np
 from PIL import Image, ImageChops, ImageDraw
@@ -218,43 +220,85 @@ def _margin_image(parent, box, dest):
     return {"crop_xyxy": list(box), "source_size": list(parent.size), "context": str(dest)}
 
 
+def _corner_letter(page, scale, bounds, rendered):
+    """Locate a possible isolated panel tag. Never modify a publication image."""
+    from pymupdf import Rect, TEXTFLAGS_TEXT
+
+    x0, y0 = bounds[:2]
+    width, height = rendered.size
+    corner = Rect(x0 / scale, y0 / scale, (x0 + width * .15) / scale, (y0 + height * .18) / scale)
+    rotation = page.rotation_matrix
+    candidates = []
+    nearby = []
+    for block in page.get_text("dict", flags=TEXTFLAGS_TEXT)["blocks"]:
+        for line in block.get("lines", []):
+            rect = Rect(line["bbox"]) * rotation
+            if not rect.intersects(corner):
+                continue
+            text = "".join(span["text"] for span in line["spans"]).strip()
+            dx, dy = line["dir"]
+            horizontal = dx * rotation.a + dy * rotation.c > .999
+            visible = all(span.get("alpha", 255) > 0 and span.get("char_flags", 24) & 24
+                          for span in line["spans"])
+            # A separate PDF word can be the first word of an axis title.
+            # Require the whole line to consist of one decorated or bare letter.
+            if (horizontal and visible and re.fullmatch(r"[A-Za-z]\.?|\([A-Za-z]\)", text)
+                    and corner.contains(rect) and 3 <= rect.height <= 28 and rect.width <= 26
+                    and max(rect.x0 - corner.x0, rect.y0 - corner.y0) <= rect.height):
+                candidates.append((text, rect))
+            elif text:
+                nearby.append(rect)
+    if not candidates:
+        return None
+    text, first = candidates[0]
+    rect = Rect(first)
+    for other, box in candidates[1:]:
+        # Printed bold letters can be stroked twice with a subpixel offset.
+        if other != text or any(abs(a - b) * scale > 1 for a, b in zip(first, box)):
+            return None
+        rect |= box
+    guard = rect + (-1, -1, 1, 1)
+    if any(guard.intersects(box) for box in nearby):
+        return None
+    if any(kind in {"fill-path", "stroke-path"} and guard.intersects(Rect(box))
+           for kind, box in page.get_bboxlog()):
+        return None
+    # A blank moat excludes lettering touching a rule or another mark. Use
+    # actual nonwhite pixels so the coordinates never include surrounding ink.
+    left = max(0, math.floor(guard.x0 * scale) - x0)
+    top = max(0, math.floor(guard.y0 * scale) - y0)
+    right = min(width, math.ceil(guard.x1 * scale) - x0)
+    bottom = min(height, math.ceil(guard.y1 * scale) - y0)
+    patch = np.asarray(rendered.crop((left, top, right, bottom)))
+    rows, cols = np.nonzero(patch.min(axis=2) < 255)
+    if not len(rows) or patch.min() > 150 or (patch.max(axis=2) - patch.min(axis=2)).max() > 40:
+        return None
+    l, t = left + int(cols.min()), top + int(rows.min())
+    r, b = left + int(cols.max()) + 1, top + int(rows.max()) + 1
+    if (min(l - left, t - top, right - r, bottom - b) < 1
+            or r - l < max(2, .30 * rect.width * scale) or b - t < max(3, .30 * rect.height * scale)
+            or (b - t) * (r - l) > width * height * .008):
+        return None
+    return {"letter": text.strip("()."), "text": text, "local_xyxy": [l, t, r, b],
+            "pixmap_xyxy": [x0 + l, y0 + t, x0 + r, y0 + b],
+            "note": "Verify the isolated corner tag against the original. Never erase plot labels. "
+                    "Use local_xyxy for a cropped PIL image. On the original clipped PyMuPDF pixmap "
+                    "use pixmap_xyxy directly for set_rect (already includes pix.x and pix.y). "
+                    "Bounds exclude the right and bottom edges."}
+
+
 def _omitted_letter(page, scale, bounds, rendered, panel):
-    """Allow a fully white, removed standalone PDF panel letter, never a fuzzy match."""
-    from pymupdf import Rect
+    """Recognize only a complete white-out of the isolated tag, pixel-exact elsewhere."""
     if rendered.size != panel.size:
         return None
     delta = ImageChops.difference(rendered, panel).getbbox()
-    if not delta:
+    if not delta or delta[2] > panel.width * .15 or delta[3] > panel.height * .18:
         return None
-    l, t, r, b = delta
-    if (r > panel.width * .15 or b > panel.height * .18 or r-l < 2 or b-t < 3
-            or (b-t)*(r-l) > panel.width * panel.height * .008
-            or panel.crop(delta).getextrema() != ((255, 255),) * 3):
-        return None
-    x0, y0 = bounds[:2]
-    changed = Rect((l+x0)/scale, (t+y0)/scale, (r+x0)/scale, (b+y0)/scale)
-    matches = []
-    for item in page.get_text("words"):
-        rect = Rect(item[:4]) * page.rotation_matrix
-        if rect.intersects(changed):
-            matches.append((item[4], rect))
-    if len(matches) != 1:
-        return None
-    letter, rect = matches[0]
-    if len(letter) != 1 or not (letter.isascii() and letter.isalpha()):
-        return None
-    if not (3 <= rect.height <= 28 and rect.width <= 26):
-        return None
-    tolerance = 1.5 / scale
-    if not (rect + (-tolerance, -tolerance, tolerance, tolerance)).contains(changed):
-        return None
-    if changed.width < .30 * rect.width or changed.height < .30 * rect.height:
-        return None
-    glyph_box = (round(rect.x0*scale)-x0, round(rect.y0*scale)-y0,
-                 round(rect.x1*scale)-x0, round(rect.y1*scale)-y0)
-    if panel.crop(glyph_box).getextrema() != ((255, 255),) * 3:
-        return None
-    return letter
+    candidate = _corner_letter(page, scale, bounds, rendered)
+    if (candidate and candidate["local_xyxy"] == list(delta)
+            and panel.crop(delta).getextrema() == ((255, 255),) * 3):
+        return candidate["letter"]
+    return None
 
 
 def _white_edge_change(rendered, panel):
@@ -341,9 +385,13 @@ def _from_pdf(work, panel, dest, pdf_pages, scale_hint):
                         if .15 < exposed < .85 and .15 < fraction < .85 and len(item[4]) >= 3:
                             clipped.append({"word": item[4][:64], "bbox_pt": [round(x, 2) for x in word]})
                     mm = 25.4 / 72
+                    candidate = None
+                    if box not in omissions and box not in edge_changes:
+                        candidate = _corner_letter(page, scale, box, panel)
                     return {**_margin_image(parent, box, dest),
                             "source": path.relative_to(work).as_posix(), "page": number,
                             **({"omitted_panel_letter": omissions[box]} if box in omissions else {}),
+                            **({"panel_letter_candidate": candidate} if candidate else {}),
                             **({"white_edge_change_xyxy": edge_changes[box]} if box in edge_changes else {}),
                             "crop_pt": [round(x, 2) for x in rect],
                             "scale_estimates": {"placed_width_mm": round(rect.width*mm, 2),

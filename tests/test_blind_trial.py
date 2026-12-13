@@ -29,6 +29,7 @@ class BlindTrialTests(unittest.TestCase):
         record, report, progress = self.receipts()
         self.assertEqual(blind.validate_receipt(record, report, progress), "COMPLETED")
         for field, value in (("paper_query", "other"), ("figure_id", "Figure 2"),
+                             ("figure_scope", "a hint"), ("source_panel", {"filename": "reference.png"}),
                              ("case_name", "previous"), ("allow_published_geometry", False)):
             with self.subTest(field=field), self.assertRaises(RuntimeError):
                 blind.validate_receipt(record, {**report, field: value}, progress)
@@ -242,6 +243,8 @@ class BlindTrialTests(unittest.TestCase):
             data["text_collision_audit"]["clipped_count"] = 0
             target.write_bytes(b"changed")
             self.assertEqual(visual_status(job, data)[0], "需重新评审")
+            data["blocking_defects"] = [{"id": "previous-label"}]
+            self.assertEqual(visual_status(job, data), ("需重新评审", "上轮 0 / 0"))
 
     def test_snapshot_only_contains_runtime_and_approved_style(self):
         buf = io.BytesIO()

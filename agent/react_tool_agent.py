@@ -52,7 +52,7 @@ from tools.notebook_report_renderer import (
 from tools.repo_checkout import checkout, checkout_info
 from tools.repo_scanner import figure_key, find_figure, scan_repository
 from tools.planner_view import measurement_message, prepare_source_panel, preview_message, source_panel_message
-from tools.published_panel import measure_panel
+from tools.published_panel import LABEL_FIELDS, measure_panel, pdf_labels
 from tools.parameter_bindings import r_lookup_hints
 from tools.reference_outline import outline_issues, parameter_table_issues, reference_outline
 from tools.visual_critic import critique_figure_pair, orientation_check
@@ -157,6 +157,7 @@ class ToolRegistry:
         self.reference_package = ""
         self.scaffold_citations: dict[Path, tuple[str, str]] = {}
         self.active_work: Path | None = None
+        self.figure_scope = ""
         self.allow_published_geometry = False
         self.measurement_preview = None
         self.r_library: Path | None = None
@@ -757,12 +758,13 @@ def build_default_registry(
 
     inspected_pdf_pages = []
 
-    def _measure_published_panel(file_path: str, page: int = 1, clip=None, colour: str = "", tolerance: int = 12):
+    def _measure_published_panel(file_path: str, page: int = 1, clip=None, colour: str = "",
+                                 tolerance: int = 12, background: str = ""):
         if not registry.allow_published_geometry or not registry.active_work:
             return {"ok": False, "error": "Published geometry was not enabled for this job."}
         path = _resolve_path(file_path)
         result, buffer = measure_panel(registry.active_work, path, page=page, clip=clip,
-                                       colour=colour, tolerance=tolerance)
+                                       colour=colour, tolerance=tolerance, background=background)
         registry.measurement_preview = (buffer, result)
         if path.suffix.lower() == ".pdf":
             inspected_pdf_pages.append((path, page))
@@ -776,6 +778,7 @@ def build_default_registry(
         search_query: str = "",
         layout_page: int = 0,
         layout_offset: int = 0,
+        layout_clip: list[float] | None = None,
     ) -> dict:
         p = _resolve_path(file_path)
 
@@ -799,28 +802,15 @@ def build_default_registry(
                         inspected_pdf_pages.remove(pair)
                     inspected_pdf_pages.append(pair)
                     del inspected_pdf_pages[:-3]
-                labels = []
-                # Text-only flags keep embedded images out of the model context.
-                blocks = page.get_text("dict", flags=pymupdf.TEXTFLAGS_TEXT)["blocks"]
-                for block in blocks:
-                    for line in block.get("lines", []):
-                        for span in line["spans"]:
-                            text = span["text"]
-                            pos = text.casefold().find(search_query.strip().casefold())
-                            if not text.strip() or pos < 0:
-                                continue
-                            left = max(0, pos - 48)
-                            labels.append([text[left:left + 120], *[round(c, 2) for c in span["bbox"]],
-                                           span["font"], round(span["size"], 2),
-                                           f"#{span['color']:06x}", *[round(c, 4) for c in line["dir"]]])
+                labels = pdf_labels(page, layout_clip, search_query)
                 end = layout_offset + 72
                 return {"page": layout_page, "rotation": page.rotation,
                         "unrotated_size_pt": [page.cropbox.width, page.cropbox.height],
-                        "fields": ["text_excerpt", "left", "top", "right", "bottom", "font",
-                                   "size_pt", "color", "direction_x", "direction_y"],
+                        "fields": LABEL_FIELDS,
                         "match_count": len(labels), "labels": labels[layout_offset:end],
                         "next_offset": end if end < len(labels) else None,
-                        "note": "Upper-left origin, unrotated points. Text spans only. Raster or outlined labels may be absent."}
+                        "note": "Upper-left origin, unrotated points. Origin columns give the baseline start. "
+                                "Full spans intersecting the selected region are kept. Raster or outlined labels may be absent."}
         stat = p.stat()
         pages = _index_pdf(p, stat.st_mtime_ns, stat.st_size)
         total_pages = len(pages)
@@ -916,15 +906,29 @@ def build_default_registry(
         headers = {"User-Agent": "PaperPlotxyAgent/1.1", "Accept": "*/*", "Accept-Encoding": "identity"}
         offset = partial.stat().st_size if partial.exists() and validator.is_file() else 0
         token = validator.read_text("utf-8") if offset else ""
+        prior_total = None
+        # Earlier checkpoints stored just an ETag or Last-Modified value.
+        if token.startswith("{"):
+            try:
+                checkpoint = json.loads(token)
+                token = checkpoint["token"]
+                prior_total = checkpoint["total"]
+                if not isinstance(token, str) or (prior_total is not None and type(prior_total) is not int):
+                    token = ""
+            except (ValueError, KeyError, TypeError):
+                token = ""
+        if "\r" in token or "\n" in token or (prior_total is not None and token and offset >= prior_total):
+            token = ""
         if token:
             headers.update({"Range": f"bytes={offset}-", "If-Range": token})
 
         received_text = False
 
-        def interrupted(reason: str) -> dict:
+        def interrupted(reason: str, *, retryable: bool = False) -> dict:
             size = partial.stat().st_size if partial.exists() else 0
+            resumable = bool(size and validator.is_file() and validator.stat().st_size)
             result = {"ok": False, "error": reason, "partial_bytes": size,
-                      "resumable": bool(size and validator.is_file() and validator.stat().st_size)}
+                      "resumable": resumable, "retryable": retryable and resumable}
             if received_text and size:
                 result.update(partial_text_path=str(partial), incomplete_source=True,
                               note="Search this exact partial_text_path with search_workspace_text before restarting "
@@ -946,14 +950,20 @@ def build_default_registry(
                         ".pdf", ".gz", ".zip", ".rds", ".xlsx", ".xls", ".jpg", ".png", ".h5ad", ".webp", ".jpeg", ".gif", ".tif", ".tiff", ".xml"}:
                     return interrupted("Received an HTML page instead of the requested file.")
                 total = None
+                range_end = None
                 if resp.status_code == 206:
                     span = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", resp.headers.get("Content-Range", ""))
                     if (not token or not span or int(span[1]) != offset or int(span[2]) < offset
                             or int(span[2]) >= int(span[3]) or encoding != "identity"
+                            or (prior_total is not None and int(span[3]) != prior_total)
                             or (current and current != token)):
                         validator.write_text("", encoding="utf-8")
                         return interrupted("Mismatched byte range or revision. Retry from the beginning.")
                     total = int(span[3])
+                    range_end = int(span[2]) + 1
+                    length = resp.headers.get("Content-Length", "")
+                    if length and (not length.isdigit() or int(length) != range_end - offset):
+                        return interrupted("Content-Length disagrees with Content-Range. Check the source.")
                 else:
                     offset = 0
                     if encoding == "identity" and resp.headers.get("Content-Length", "").isdigit():
@@ -967,10 +977,15 @@ def build_default_registry(
                                    and total is None)
                 started = time.monotonic()
                 with partial.open("ab" if offset else "wb") as stream:
-                    if not offset:
-                        validator.write_text(current if encoding == "identity" else "", encoding="utf-8")
+                    revision = token if offset else current
+                    checkpoint = json.dumps({"token": revision, "total": total}) if revision and encoding == "identity" else ""
+                    validator.write_text(checkpoint, encoding="utf-8")
                     for chunk in resp.iter_content(chunk_size=65536):
                         size += len(chunk)
+                        if (range_end is not None and size > range_end) or (total is not None and size > total):
+                            stream.truncate(offset)
+                            stream.flush()
+                            return interrupted("Received more bytes than advertised. Discarded the invalid response.")
                         if size > limit:
                             stream.flush()
                             return interrupted("File exceeds max_mb. Increase the limit if appropriate.")
@@ -988,8 +1003,10 @@ def build_default_registry(
                                             "earlier_partial_text_path": str(earlier),
                                             "next": "Search the larger earlier_partial_text_path first. Verify the "
                                                     "filter or repeat with allow_matching_prefix=true for a full download."}
+                if range_end is not None and size != range_end:
+                    return interrupted("Interrupted byte range. Resume the same URL and path.", retryable=True)
                 if not size or (total is not None and size != total):
-                    return interrupted("Incomplete file. Repeat the same download request.")
+                    return interrupted("Incomplete file. Repeat the same download request.", retryable=True)
                 document = {}
                 if size < 512 * 1024 and ("text/html" in ctype.lower() or target.suffix.lower() in {".htm", ".html"}):
                     from bs4 import BeautifulSoup
@@ -1050,7 +1067,8 @@ def build_default_registry(
                 return {"ok": True, "url": resp.url, "file_path": str(target), "size_bytes": size,
                         "sha256": digest.hexdigest(), "content_type": ctype, "resumed_from": offset, **inventory}
         except (OSError, requests.RequestException) as exc:
-            return interrupted(f"Download interrupted ({type(exc).__name__}). Retry the same URL and path.")
+            return interrupted(f"Download interrupted ({type(exc).__name__}). Retry the same URL and path.",
+                               retryable=True)
 
     def _inspect_workbook(file_path: str, member: str = "", sheet: str = "",
                           start_row: int = 1, start_column: int = 1) -> dict:
@@ -1585,20 +1603,24 @@ def build_default_registry(
         out_p.relative_to(_active_case())
 
         if registry.active_work is not None:
-            # Forward only a fixed enum, never past narrative or data from another case.
+            # Keep the operator's scope separate from the planner's interpretation.
+            if registry.figure_scope:
+                figure_context = (f"Operator's requested scope: {registry.figure_scope}\n"
+                                  f"Planner's context: {figure_context}")
             try:
                 receipt = json.loads((registry.active_work / "stage_handoff.json").read_bytes())
                 discovery = receipt["stages"]["stage1_discovery"]
                 status = STATUS_PATTERN.search(discovery["answer_excerpt"])
                 if status and discovery.get("status") == "completed":
-                    figure_context = f"Recorded discovery status: {status[1].upper()}. {figure_context}"
+                    mode = " Input: PUBLISHED_GEOMETRY." if GEOMETRY_PATTERN.search(discovery["answer_excerpt"]) else ""
+                    figure_context = f"Recorded discovery status: {status[1].upper()}.{mode} {figure_context}"
             except (OSError, ValueError, TypeError, KeyError):
                 pass
         assets = (gen_p, gen_p.with_suffix(".pdf"), ref_p)
         key = None
         if registry.active_work is not None and all(path.is_file() for path in assets):
             page_versions = tuple((p, page, p.stat().st_mtime_ns) for p, page in inspected_pdf_pages if p.is_file())
-            key = (registry.active_work.resolve(), out_p, page_versions,
+            key = (registry.active_work.resolve(), registry.figure_scope, out_p, page_versions,
                    tuple((path, hashlib.sha256(path.read_bytes()).digest()) for path in assets))
             if latest_visual.get("key") == key:
                 receipt = latest_visual["receipt"]
@@ -1823,7 +1845,7 @@ def build_default_registry(
     registry.register(
         name="measure_published_panel",
         description=("Inspect a downloaded PDF page or PNG/JPEG in this job's _work. Shows a thumbnail on the next "
-                     "planner turn and saves measured PDF drawing bounds and optional vertical colour runs as TSV "
+                     "planner turn and saves PDF label baselines, image placements, drawing bounds and optional colour runs as TSV "
                      "relative to _work. Inspect the full page first. Use marks to build semantic plotting inputs "
                      "after checking axis anchors, labels and units. Do not use as raw observations."),
         parameters={
@@ -1834,6 +1856,7 @@ def build_default_registry(
                 "clip": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4,
                          "description": "Left, top, right, bottom in unrotated points or original image pixels."},
                 "colour": {"type": "string", "description": "Optional #RRGGBB to measure vertical spans."},
+                "background": {"type": "string", "description": "Optional #RRGGBB for per-row contrast quantiles and the fraction of non-background pixels lost at this tolerance. Clip to the data region."},
                 "tolerance": {"type": "integer", "minimum": 0, "maximum": 64, "description": "RGB tolerance per channel."},
             },
             "required": ["file_path"],
@@ -1848,7 +1871,9 @@ def build_default_registry(
             "type": "object",
             "properties": {
                 "file_path": {"type": "string", "description": "Path to local PDF file."},
-                "layout_page": {"type": "integer", "minimum": 1, "description": "Optional single 1-based page for label positions. search_query filters spans on this page."},
+                "layout_page": {"type": "integer", "minimum": 1, "description": "One-based page for label positions. search_query matches literal text first, then alternatives separated by |."},
+                "layout_clip": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4,
+                                "description": "With layout_page, inspect only this region in unrotated PDF points [left, top, right, bottom]."},
                 "layout_offset": {"type": "integer", "minimum": 0, "description": "Continue at next_offset in layout mode."},
                 "start_page": {"type": "integer", "description": "1-based start page (ignored when search_query is set)."},
                 "end_page": {"type": "integer", "description": "1-based end page (max 8 pages per read)."},
@@ -2335,6 +2360,9 @@ def manual_contract_notes(package: Path, reports: list[str]) -> str:
     return "".join(notes)
 
 
+STALE_VISUAL_REVIEW = "The preview or reference has changed. Repeat the visual review."
+
+
 def repair_context(case: Path, stage: str) -> str:
     """Tell the next turn what can be reused and which default artifacts need attention."""
     package = case / "package"
@@ -2380,6 +2408,9 @@ def repair_context(case: Path, stage: str) -> str:
             latest = max(reviews, key=lambda path: path.stat().st_mtime_ns)
             ids = [int(p.parent.name[6:]) for p in reviews if p.parent.name[6:].isdigit()]
             tasks.append(f"上轮检查 {latest.relative_to(case).as_posix()}，下轮 round_index={max(ids, default=0)+1}。")
+            if feedback == STALE_VISUAL_REVIEW:
+                tasks.append("默认图或参考图已经更新。先核对当前 PDF 的重叠与裁切，预检干净后直接复核现有文件。")
+                return "\n".join(tasks)
             try:
                 review = json.loads(latest.read_bytes())
             except (OSError, ValueError):
@@ -2425,7 +2456,7 @@ def stage_issue(stage: str, case: Path, result: dict) -> str:
                 return "Inspect the published region with measure_published_panel and record the calibration."
         metadata = {"pipeline.lock", "stage_handoff.json", "progress.json",
                     "provided_panel.png", "provided_panel.jpg"}
-        if not any(p.name not in metadata and p.suffix.lower() not in {".log", ".part", ".tmp", ".pyc"}
+        if not any(p.name not in metadata and p.suffix.lower() not in {".log", ".part", ".validator", ".tmp", ".pyc"}
                    and not set(p.relative_to(work).parts).intersection({".git", "visual_audit", "__pycache__"})
                    and p.is_file() and not p.is_symlink() and p.stat().st_size
                    for p in work.rglob("*")):
@@ -2596,10 +2627,8 @@ def visual_issue(package: Path) -> str:
         review = json.loads(max(reviews, key=lambda path: path.stat().st_mtime_ns).read_bytes())
     except (OSError, ValueError):
         return "Unreadable review. Repeat visual_critique_figures."
-    if not isinstance(review, dict) or review.get("blocking_defects"):
-        return "Resolve the blocking defects and repeat visual review."
-    if not review.get("ok") or review.get("convergence_status") not in ("PASSED", "CONVERGED_READY_FOR_RELEASE"):
-        return "Resolve the visual review findings and rerun visual_critique_figures."
+    if not isinstance(review, dict):
+        return "Unreadable review. Repeat visual_critique_figures."
     files = review.get("reviewed_files")
     expected = {"example_output/preview.png", "example_output/preview.pdf", "figure_ref/original_figure.png"}
     if not isinstance(files, dict) or set(files) != expected:
@@ -2607,7 +2636,11 @@ def visual_issue(package: Path) -> str:
     for rel, digest in files.items():
         path = package / rel
         if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
-            return "The preview or reference has changed. Repeat the visual review."
+            return STALE_VISUAL_REVIEW
+    if review.get("blocking_defects"):
+        return "Resolve the blocking defects and repeat visual review."
+    if not review.get("ok") or review.get("convergence_status") not in ("PASSED", "CONVERGED_READY_FOR_RELEASE"):
+        return "Resolve the visual review findings and rerun visual_critique_figures."
     return ""
 
 
@@ -2710,7 +2743,10 @@ class ReActToolAgent:
                 or not budget.pending_revision(repair_snapshot(case, budget.stage))
                 or reconstruction_issue(package)):
             return
-        audit = audit_pdf_text_collisions(package / PREVIEW_PDF)
+        try:
+            audit = audit_pdf_text_collisions(package / PREVIEW_PDF)
+        except (OSError, RuntimeError, ValueError):
+            return
         if not audit.get("ok") or audit.get("collision_count") != 0 or audit.get("clipped_count") != 0:
             return
         name = "visual_critique_figures"
@@ -3068,6 +3104,7 @@ class ReActToolAgent:
         max_reported_tokens: int = 0,
         source_panel: str = "",
         allow_published_geometry: bool = False,
+        figure_scope: str = "",
     ) -> dict:
         """Run four isolated stages, with one targeted recovery for unused source evidence."""
         slug = _safe_slug(case_name)
@@ -3078,8 +3115,12 @@ class ReActToolAgent:
         previous = {}
         saved_outline = {}
         saved_panel = {}
+        figure_scope = figure_scope.strip()
         if resume and handoff_path.is_file():
             saved = json.loads(handoff_path.read_bytes())
+            if figure_scope and figure_scope != saved.get("figure_scope", ""):
+                raise ValueError("Figure scope differs from the checkpoint. Start a new case for a changed target.")
+            figure_scope = saved.get("figure_scope", "")
             if saved.get("allow_published_geometry", False) != allow_published_geometry:
                 raise ValueError("Resume with the same published geometry setting, or start a fresh case.")
             if (saved.get("paper_query"), saved.get("figure_id"), saved.get("delivery_profile")) != (
@@ -3119,14 +3160,14 @@ class ReActToolAgent:
                 "stage2_reconstruction",
                 32,
                 (
-                    f"【Stage 2 忠实沿用作者绘图原语 + 80–100 参数实现 + 多模态视觉自检闭环】基于 Stage 1 在 jobs/{slug}/_work/ 留下的真实数据、作者脚本与参考图继续执行：\n"
+                    f"【Stage 2 参数化绘图与视觉复核】基于 Stage 1 在 jobs/{slug}/_work/ 核验的材料及来源状态继续执行：\n"
                     f"1) 调用 scaffold_backend_case 在 jobs/{slug}/package 创建 `{delivery_profile}` 规范骨架"
                     + (f"（reference_package='{reference_package}'）" if reference_package else "")
                     + "；统一内部文件名：`figure_ref/original_figure.png`、`example_output/preview.<role>.<ext>`；\n"
-                    "2) **忠实沿用作者官方脚本的核心绘图原语、轨道层次、扇区/面板顺序与统计逻辑**，在此基础上设计并真实接入 **80–100 个有意义的 PlotXY 参数**，将实际参数逐项写到 backend_contract.json 的 parameters 数组（name、group、default、type、meaning、meaning_cn），移除模板占位参数（分 >=5 组），默认不画论文子图角标（`panel_tag=''`），普通轴线和边框默认 0.5–0.75 pt，按原图独立校准强调分隔线的可见粗细，核对相邻图层是否遮住边界的一半；\n"
+                    "2) 有作者脚本时沿用其核心绘图原语和统计逻辑。按已核实的原图还原图层、轨道、分面和顺序。设计并真实接入 **80–100 个有意义的 PlotXY 参数**，将实际参数逐项写到 backend_contract.json 的 parameters 数组（name、group、default、type、meaning、meaning_cn），移除模板占位参数（分 >=5 组），默认不画论文子图角标（`panel_tag=''`），普通轴线和边框默认 0.5–0.75 pt，按原图独立校准强调分隔线的可见粗细，核对相邻图层是否遮住边界的一半；\n"
                     "3) 确保 plot 的 --config 支持外部空 JSON 对象 {} 使用默认值，两个入口均能在空 example_output 中独立复现。将测试覆盖值写入工作目录 _work/overrides.json，跑通默认入口与 `--config ../_work/overrides.json` 回放。用 probe_plot_parameters 一次抽查 2–4 项有代表性的视觉参数，优先检查容易混淆的同名前缀、图层颜色与字号。用 context 固定必要开关。若无变化，先核对数据覆盖与取整，再检查绑定。只报告实测项，最后核对默认出图及关键数据表；\n"
                     "4) 先在完整原图上核对目标边界，保留旋转轴标题、图例、单位和全部子图。需要去掉角标时只排除角标，不能连同整列或整行裁掉。在工作目录保留完整原图，记录裁切坐标。使用 PDF 时先用 read_local_pdf 的 layout_page 查看目标页，优先按 4 倍分辨率原样渲染裁区并核对边界文字。**强制执行多模态视觉自检闭环**：调用 `visual_critique_figures(generated_image='jobs/" + slug + "/package/example_output/preview.png', reference_image='jobs/" + slug + "/package/figure_ref/original_figure.png', output_dir='jobs/" + slug + "/_work/visual_audit', round_index=1, ...)`；"
-                    "根据差异热点与 blocking_defects 修改绘图代码。每次修订默认图后，都要对当前文件调用 visual_critique_figures，轮次自动递增。visual_compare_figures 只生成对照图。按实际剩余步数推进，优先完成重绘及复核，再整理交接。保留有科学依据的数据差异。当前阶段只处理数据、绘图、参数和回放。双语手册与完整交付审计由后续阶段执行。验证后列出产物、视觉结论及数据边界并结束本阶段。"
+                    "根据差异热点与 blocking_defects 修改绘图代码。涉及轴长时先用 rule_endpoints_px 和原图刻度核实。若有 panel_letter_candidate，核对参考裁片与原页，只清理已确认的独立角标，并逐像素检查其余内容。每次修订默认图或参考图后都对当前文件调用 visual_critique_figures，轮次自动递增。visual_compare_figures 只生成对照图。按实际剩余步数推进，优先完成重绘及复核，再整理交接。保留有科学依据的数据差异。当前阶段只处理数据、绘图、参数和回放。双语手册与完整交付审计由后续阶段执行。验证后列出产物、视觉结论及数据边界并结束本阶段。"
                 ),
             ),
             (
@@ -3167,6 +3208,7 @@ class ReActToolAgent:
         if isinstance(self.registry, ToolRegistry):
             self.registry._paper_evidence.clear()
             self.registry.active_work = work_dir
+            self.registry.figure_scope = figure_scope
             self.registry.allow_published_geometry = allow_published_geometry
             self.registry.reference_package = str(Path(reference_package).resolve()) if reference_package else ""
             if not reference_package and isinstance(saved_outline, dict):
@@ -3193,6 +3235,10 @@ class ReActToolAgent:
                     prompt += ("\n本任务采用 PUBLISHED_GEOMETRY。用可编辑的数据表独立重绘，保留分面、刻度和单位。"
                                "契约记录 input_mode、来源版本、页码或原图位置、校准及误差。手册用自然语言说明读数是出版图层近似。"
                                "不得用原图、像素矩阵或整页绘图指令冒充复现，禁止虚构样本、显著性或统计重算。")
+                    if stage_name == "stage2_reconstruction":
+                        prompt += ("每条路径按分面、组别、层和轮廓唯一分组。若浅色层遗漏、出现实心块或跨行连线，"
+                                   "先回查提取脚本和原生分辨率。对绘图区用 measure_published_panel 的 background 与 "
+                                   "tolerance 检查逐行色差损失。可从同一来源重新量取并更新校准记录，避免把提取误差固定为数据差异。")
                 earlier = previous.get(stage_name, {})
                 pending_issue = ""
                 if earlier and stage_name != "stage4_audit_release":
@@ -3219,7 +3265,10 @@ class ReActToolAgent:
                 self._budget.start_stage(stage_name)
                 history = []
                 stage_trace = []
-                goal = f"Paper: {paper_query} / {figure_id}. Case: jobs/{slug}/"
+                identity = f"Paper: {paper_query} / {figure_id}. Case: jobs/{slug}/"
+                goal = identity
+                if figure_scope:
+                    goal += f"\n用户指定的图形范围（原图裁区、复现图、手册和视觉复核均须遵守）：{figure_scope}"
                 task = f"{goal}\n{prior_handoff}\n{prompt}"
                 if panel:
                     task += (f"\n用户指定原图位于 jobs/{slug}/_work/{panel['filename']}。这是视觉参考，"
@@ -3264,7 +3313,7 @@ class ReActToolAgent:
                     try:
                         result = self.chat_turn(task, verbose=verbose)
                         if stage_name == "stage2_reconstruction":
-                            self._review_pending_render(result, goal)
+                            self._review_pending_render(result, identity)
                     except (QuotaExhausted, TokenBudgetReached) as exc:
                         status = "QUOTA_EXHAUSTED" if isinstance(exc, QuotaExhausted) else "TOKEN_BUDGET_REACHED"
                         history.append({"status": status, "issue": status, "error_type": type(exc).__name__,
@@ -3340,6 +3389,7 @@ class ReActToolAgent:
                     "case_name": slug,
                     "paper_query": paper_query,
                     "figure_id": figure_id,
+                    **({"figure_scope": figure_scope} if figure_scope else {}),
                     **({"provider": {"model": self.provider.model, "reasoning_effort": self.provider.reasoning_effort,
                                      "verify_response": self.provider.strict_model}}
                        if isinstance(self.provider, OpenAIProvider) else {}),
@@ -3359,6 +3409,7 @@ class ReActToolAgent:
             if isinstance(self.registry, ToolRegistry):
                 self.registry._paper_evidence.clear()
                 self.registry.active_work = None
+                self.registry.figure_scope = ""
                 self.registry.measurement_preview = None
                 self.registry.allow_published_geometry = False
                 self.registry.r_library = None

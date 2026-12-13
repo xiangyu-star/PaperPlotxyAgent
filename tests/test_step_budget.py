@@ -202,6 +202,8 @@ class BudgetTests(unittest.TestCase):
             budget.review_unavailable = True
             self.agent._review_pending_render(result, "Current task")
             budget.review_unavailable = False
+            with patch("agent.react_tool_agent.audit_pdf_text_collisions", side_effect=ValueError("Malformed PDF")):
+                self.agent._review_pending_render(result, "Current task")
             with patch("agent.react_tool_agent.audit_pdf_text_collisions",
                        return_value={"ok": True, "collision_count": 0, "clipped_count": 1}):
                 self.agent._review_pending_render(result, "Current task")

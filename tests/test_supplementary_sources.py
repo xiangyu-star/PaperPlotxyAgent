@@ -346,3 +346,29 @@ class SupplementarySourcesTests(unittest.TestCase):
         self.assertEqual(candidate["jats_xml_url"], current)
         self.assertEqual(candidate["version"], "2")
         self.assertNotIn("pdf_url", candidate)
+
+    def test_title_candidates_do_not_hide_verified_preprint_relations(self):
+        published = "10.55555/synthetic"
+        linked = "10.55555/earlier"
+        other = "10.55555/partial-title"
+        for crossref_match in (True, False):
+            with self.subTest(crossref_match=crossref_match):
+                message = {"DOI": published}
+                if crossref_match:
+                    message["relation"] = {"has-preprint": [{"id-type": "doi", "id": linked}]}
+                payloads = [
+                    {"id": "W1", "title": "A shared title"},
+                    {"resultList": {"result": [{"doi": other}, {"doi": linked}]}},
+                    {"hits": {"hits": []}}, {"message": message},
+                    {"collection": [{"published_doi": published, "biorxiv_doi": linked}]},
+                ]
+                replies = [Mock(status_code=200, **{"json.return_value": payload}) for payload in payloads]
+                with patch("tools.literature_resolver._http_get", side_effect=replies) as get:
+                    result = search_preprint_and_oa(doi=published)
+                self.assertEqual(get.call_args_list[1].kwargs["params"]["query"], 'SRC:PPR AND "A shared title"')
+                self.assertEqual(get.call_count, 4 if crossref_match else 5)
+                verified, candidate = result["preprints"]
+                self.assertEqual(verified["doi"], linked)
+                self.assertEqual(verified["matched_by"], "crossref_relation" if crossref_match else "published_doi")
+                self.assertEqual(candidate["doi"], other)
+                self.assertEqual(candidate["matched_by"], "title_search")

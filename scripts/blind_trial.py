@@ -139,6 +139,7 @@ def validate_receipt(record, report, progress):
     task = record["task"]
     status = report.get("overall_status")
     if (not status or progress.get("status") != status or report.get("case_name") != "trial"
+            or report.get("figure_scope") or report.get("source_panel")
             or report.get("paper_query") != task[1] or report.get("figure_id") != task[2]
             or report.get("allow_published_geometry") is not ("--allow-published-geometry" in task[3:])):
         raise RuntimeError("Final pipeline receipt does not match the assigned task or final progress.")

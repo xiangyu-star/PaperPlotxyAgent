@@ -29,6 +29,7 @@ from PIL import Image, ImageDraw, ImageFont
 from providers.llm_provider import APIError, QuotaExhausted, TokenBudgetReached
 from tools.crop_context import source_context
 from tools.pdf_text_audit import audit_pdf_text_collisions, render_text_collision_grid
+from tools.rule_geometry import rule_geometry
 
 
 # Apply the same floors to early PASS and late convergence. Never infer quality
@@ -440,6 +441,7 @@ def build_visual_diff_artifacts(
             "color_centers_pct_xy_from_top_left": {
                 "generated": color_layout(gen_arr), "reference": color_layout(ref_arr),
             },
+            "rule_endpoints_px": {"generated": rule_geometry(gen_arr), "reference": rule_geometry(ref_arr)},
             "generated_size": [gen_raw.width, gen_raw.height],
             "reference_size": [ref_raw.width, ref_raw.height],
             "aspect_ratio_generated": round(gen_raw.width / max(gen_raw.height, 1), 4),
@@ -586,6 +588,10 @@ def critique_figure_pair(
         "Do not mirror text, rasterize a fix or reverse the data to match a diagnostic. "
         "Use color centers to inspect reversed order, orientation or palette mapping. "
         "Centers can also shift with different data. Do not force coordinates or alter data to match them.\n"
+        "For suspected axis or divider length errors, check rule_endpoints_px first. These are long thin "
+        "neutral strokes on each individual canvas, inclusive pixel endpoints from its top-left corner. "
+        "Match by location and role. Do not request length changes when measured endpoints agree within "
+        "antialiasing tolerance. Unlisted strokes may still be present.\n"
         f"{label_hint}\n"
         f"Quantitative Alignment Metrics: {json.dumps(diff_info['metrics'], ensure_ascii=False)}\n"
         f"Deterministic PDF Text Collision & Clipping Audit: {json.dumps(text_audit_summary, ensure_ascii=False)}\n"
@@ -605,6 +611,13 @@ def critique_figure_pair(
     user_prompt += ("\nInspect all seven dimensions independently. Minimum scores for a pass: "
                     + json.dumps(SCORE_FLOORS) + ". For each below minimum, supply a visible "
                     "defect with its location and correction. Never raise a score to fit a threshold.")
+    if "PUBLISHED_GEOMETRY" in figure_context:
+        user_prompt += (
+            "\nThese are calibrated published marks. If a layer disappears or texture collapses into solid "
+            "bands, distinguish measurement loss from styling. Suggest rechecking the original marks, "
+            "contrast thresholds and grouping before changing opacity. Permit remeasurement from the same "
+            "verified source. Never request inferred observations, new random points or a pasted image."
+        )
     image_inputs = [
         ("equal_size_side_by_side (LEFT=Generated, RIGHT=Reference)", diff_info["artifacts"]["side_by_side"]),
         ("hotspot_grid (2x2 zoomed H1-H4 crops, LEFT=Generated, RIGHT=Reference)", diff_info["artifacts"]["hotspot_grid"]),
@@ -642,6 +655,13 @@ def critique_figure_pair(
         )
         outside_text = context.get("outside_text", [])
         outside_ink = context.get("outside_ink", [])
+        if context.get("panel_letter_candidate"):
+            user_prompt += (
+                "\nThe reference still contains a possible isolated corner tag: "
+                f"{context['panel_letter_candidate']}. Verify against the wider page. Distinguish a tag "
+                "remaining on the reference from one drawn on the generated figure. Do not assert it was "
+                "removed from both. A candidate alone is not a visual defect."
+            )
         if outside_text or outside_ink:
             user_prompt += (
                 f"\nInspect these features lying just outside the verified crop: "

@@ -78,12 +78,12 @@ def visual_status(job, review):
     audit = review.get("text_collision_audit") or {}
     counts = (audit.get("collision_count"), audit.get("clipped_count"))
     text = f"{counts[0]} / {counts[1]}" if audit.get("available") else "未检测"
+    reviewed = review.get("reviewed_files") or {}
+    if not matches_render(job, reviewed):
+        return "需重新评审", "上轮 " + text
     if (review.get("blocking_defects") or review.get("convergence_status") not in
             ("PASSED", "CONVERGED_READY_FOR_RELEASE") or any(counts)):
         return "待修正", text
-    reviewed = review.get("reviewed_files") or {}
-    if not matches_render(job, reviewed):
-        return "需重新评审", text
     return "视觉通过", text
 
 
@@ -134,7 +134,7 @@ def parameter_status(job, receipt):
     contexts = receipt.get("contexts", {})
     if not isinstance(overrides, dict) or not isinstance(contexts, dict):
         return "参数记录待核实"
-    checks = failed = 0
+    checks = failed = pending = 0
     for item in params:
         name = item["name"]
         if name not in status:
@@ -148,9 +148,13 @@ def parameter_status(job, receipt):
             checks += 1
         elif status[name] in ("no_effect", "unchanged", "error", "same_as_baseline"):
             failed += 1
+        elif status[name] in ("timeout", "not_run"):
+            pending += 1
     summary = f"已验证 {checks}/{len(keys)}"
     if failed:
         summary += f"，{failed} 项需复测"
+    if pending:
+        summary += f"，{pending} 项超时或未启动"
     return summary
 
 
@@ -291,6 +295,8 @@ def summarize(case):
     for event in budget.get("events", []):
         if event.get("event") == "planner_retry":
             events["请求重试"] += 1
+        elif event.get("event") == "handoff_review":
+            visual += " · 交接补评" + ("未完成" if event.get("outcome") == "review_unavailable" else "")
     if result.get("status") == "ERROR":
         latest = next(reversed(stages.values()), {})
         if latest.get("issue") in {"HTTP 429", "extended_cooldown"}:
@@ -309,7 +315,7 @@ def summarize(case):
                         elapsed = max(elapsed, (latest.st_mtime - progress["started"]) / 60)
             except OSError:
                 pass
-    status = {"ERROR": "执行异常", "MAX_STEPS_REACHED": "步数用尽",
+    status = {"ERROR": "执行异常", "MAX_STEPS_REACHED": "步数用尽", "INCOMPLETE": "交接未完成",
               "BLOCKED": "图号冲突，已停止" if review_label == "已核实图号冲突" else "任务受阻，已停止"}.get(status, status)
     counts = "，".join(f"{k} × {v}" for k, v in events.most_common())
     if usage.get("cooldown_seconds"):

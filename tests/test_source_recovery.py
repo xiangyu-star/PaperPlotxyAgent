@@ -67,6 +67,45 @@ class SourceRecoveryTests(unittest.TestCase):
         args["file_path"] = str(self.root / "other.pdf")
         self.assertIn("error", run())
 
+    def test_pdf_measurement_preserves_full_intersecting_labels_and_image_transform(self):
+        pdf = self.work / "embedded.pdf"
+        image = BytesIO()
+        Image.new("RGB", (10, 5), "blue").save(image, "PNG")
+        with pymupdf.open() as doc:
+            page = doc.new_page(width=240, height=160)
+            page.insert_text((15, 30), "visible label", fontsize=8)
+            page.insert_text((16, 115), "other label", fontsize=12)
+            xref = page.insert_image(pymupdf.Rect(50, 40, 110, 70), stream=image.getvalue())
+            page.insert_image(pymupdf.Rect(140, 110, 200, 140), xref=xref)
+            page.set_rotation(90)
+            doc.save(pdf)
+        result, _ = measure_panel(self.work, pdf, clip=[30, 20, 105, 80])
+        def single_row(key):
+            self.assertEqual(result[key]["rows"], 1)
+            with (self.work / result[key]["path"]).open(encoding="utf-8") as stream:
+                return next(csv.DictReader(stream, delimiter="\t"))
+        label = single_row("label_positions")
+        self.assertEqual(label["text_excerpt"], "visible label")
+        self.assertEqual([float(label[k]) for k in ("origin_x", "origin_y", "size_pt")], [15, 30, 8])
+        placement = single_row("image_placements")
+        self.assertEqual(int(placement["xref"]), xref)
+        self.assertEqual([float(placement[k]) for k in ("width_px", "height_px", *"abcdef")],
+                         [10, 5, 60, 0, 0, 30, 50, 40])
+
+    def test_contrast_reports_faint_rows_lost_at_an_absolute_cutoff(self):
+        png = self.work / "bands.png"
+        image = Image.new("RGB", (10, 8), "white")
+        image.putpixel((2, 3), (224, 255, 255))
+        image.putpixel((2, 5), (255, 138, 255))
+        image.putpixel((4, 5), (255, 255, 253))
+        image.save(png)
+        result, _ = measure_panel(self.work, png, background="#FFFFFF", clip=[2, 2, 9, 7], tolerance=35)
+        with (self.work / result["row_contrast"]["path"]).open(encoding="utf-8") as stream:
+            rows = list(csv.DictReader(stream, delimiter="\t"))
+        self.assertEqual([(float(row["y_center"]), float(row["discarded_fraction"])) for row in rows],
+                         [(3.5, 1), (5.5, 0.5)])
+        self.assertEqual(float(rows[0]["contrast_p50"]), 31)
+
     def test_only_untried_discovered_urls_survive_and_mismatch_exits(self):
         state = SourceRecovery()
         result = {"article_pdf_links": [{"url": "https://test.org/a.pdf"}],
@@ -220,3 +259,64 @@ class SourceRecoveryTests(unittest.TestCase):
         self.assertIn("calibration", issue())
         measure_panel(self.work, path)
         self.assertFalse(issue())
+
+    def test_resume_keeps_original_request_and_is_removed_after_success(self):
+        state = SourceRecovery()
+        source = "https://test.org/download?id=7#page=2"
+        resolved = "https://files.test.org/paper.pdf"
+        args = {"url": source, "rel_path": "jobs/demo/_work/paper.pdf", "max_mb": 256}
+        state.observe("extract_paper_sources", {}, json.dumps({
+            "article_pdf_links": [{"url": source}, {"url": resolved}]}))
+        state.observe("download_to_job", args, json.dumps({
+            "ok": False, "url": resolved, "partial_bytes": 4096, "resumable": True, "retryable": True}))
+        route, = state.remaining(self.work, False)["untried_links"]
+        self.assertEqual(route, {**args, "kind": "resume_download", "action": "download_to_job",
+                                 "partial_bytes": 4096})
+        self.assertIn("续传一次", state.hint(self.work, False))
+        state.observe("download_to_job", args, json.dumps({"ok": True, "url": resolved}))
+        state.observe("fetch_url", {"url": source}, json.dumps({
+            "source_url": resolved, "access_status": "binary_file"}))
+        self.assertFalse(state.hint(self.work, False))
+
+    def test_interrupted_transfer_gets_only_one_resume_even_after_rediscovery(self):
+        state = SourceRecovery()
+        args = {"url": "https://test.org/a.zip", "rel_path": "demo/_work/a.zip"}
+        for n in (1, 2, 3):
+            state.observe("download_to_job", args, json.dumps({
+                "ok": False, "resumable": True, "partial_bytes": 4096 * n,
+                "error": "Download interrupted (ChunkedEncodingError). Retry the same URL and path."}))
+            state.observe("extract_paper_sources", {}, json.dumps({
+                "supplementary_candidates": [{"url": args["url"], "matches_figure": True}]}))
+            self.assertEqual(bool(state.hint(self.work, False)), n == 1)
+
+    def test_no_resume_hint_for_invalid_or_non_retryable_partial_files(self):
+        args = {"url": "https://test.org/a.pdf", "rel_path": "demo/_work/a.pdf"}
+        legacy = {"ok": False, "partial_bytes": 420, "resumable": True,
+                  "error": "Incomplete file. Repeat the same download request."}
+        for change in ({"retryable": False}, {"partial_bytes": 0}, {"partial_bytes": True},
+                       {"resumable": False}, {"error": "File exceeds max_mb."},
+                       {"error": "Received an HTML page instead of the requested file."}):
+            with self.subTest(change=change):
+                state = SourceRecovery()
+                state.observe("download_to_job", args, json.dumps({**legacy, **change}))
+                self.assertFalse(state.hint(self.work, False))
+
+    def test_resume_hint_completes_the_original_partial_download(self):
+        registry = build_default_registry(self.root)
+        registry.active_work = self.work
+        state = SourceRecovery()
+        args = {"url": "https://test.org/data#part", "rel_path": "demo/_work/table.csv"}
+        first = Mock(status_code=200, url=args["url"], headers={"ETag": '"v1"', "Content-Length": "6"})
+        first.iter_content.return_value = [b"id\n"]
+        last = Mock(status_code=206, url=args["url"], headers={"ETag": '"v1"', "Content-Range": "bytes 3-5/6"})
+        last.iter_content.return_value = [b"10\n"]
+        with patch("requests.get", side_effect=[nullcontext(first), nullcontext(last)]) as get:
+            state.observe("download_to_job", args, registry.execute("download_to_job", args))
+            route, = state.remaining(self.work, False)["untried_links"]
+            retry = {key: route[key] for key in ("url", "rel_path")}
+            receipt = registry.execute(route["action"], retry)
+            state.observe(route["action"], retry, receipt)
+        self.assertEqual(get.call_args.kwargs["headers"]["Range"], "bytes=3-")
+        self.assertEqual(json.loads(receipt)["resumed_from"], 3)
+        self.assertEqual((self.work / "table.csv").read_bytes(), b"id\n10\n")
+        self.assertFalse(state.hint(self.work, False))

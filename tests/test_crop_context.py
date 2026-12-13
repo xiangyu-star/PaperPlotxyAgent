@@ -121,6 +121,83 @@ class CropChecks(unittest.TestCase):
         panel.save(self.reference)
         self.assertFalse(source_context(self.work, self.reference, path, [(source, 1)]))
 
+    def test_overprinted_corner_tags_use_the_clipped_pixmap_origin(self):
+        import pymupdf
+
+        for text in ("O.", "(A)", "b"):
+            with self.subTest(text=text):
+                source = self.work / "panels.pdf"
+                with pymupdf.open() as doc:
+                    page = doc.new_page(width=320, height=240)
+                    for offset in (0, .08):
+                        page.insert_text((37 + offset, 34), text, fontsize=11)
+                    page.draw_rect((84, 75, 256, 140), fill=(.3, .4, .7))
+                    page.draw_line((90, 78), (242, 135), color=(1, 1, 1), width=2)
+                    doc.save(source)
+                with pymupdf.open(source) as doc:
+                    pix = doc[0].get_pixmap(matrix=pymupdf.Matrix(4, 4),
+                                            clip=pymupdf.Rect(32.2, 19.6, 282, 202))
+                pix.save(self.reference)
+                original = self.reference.read_bytes()
+                dest = self.root / "context.png"
+                result = source_context(self.work, self.reference, dest, [(source, 1)])
+                candidate = result["panel_letter_candidate"]
+                self.assertEqual(self.reference.read_bytes(), original)
+                self.assertEqual(candidate["text"], text)
+                local = candidate["local_xyxy"]
+                absolute = candidate["pixmap_xyxy"]
+                self.assertEqual(absolute, [n + d for n, d in zip(local, [pix.x, pix.y] * 2)])
+                self.assertIn("set_rect", candidate["note"])
+                # A local rectangle misses the tag on a nonzero-origin pixmap.
+                pix.set_rect(pymupdf.IRect(local), (255, 255, 255))
+                self.assertEqual(pix.tobytes("png"), original)
+                pix.set_rect(pymupdf.IRect(absolute), (255, 255, 255))
+                pix.save(self.reference)
+                clean = source_context(self.work, self.reference, dest, [(source, 1)])
+                self.assertEqual(clean["omitted_panel_letter"], text.strip("()."))
+                self.assertNotIn("panel_letter_candidate", clean)
+                self.assertEqual(clean["crop_xyxy"], result["crop_xyxy"])
+
+    def test_tag_must_be_isolated_upright_and_outside_the_plot(self):
+        import pymupdf
+        from tools.crop_context import _corner_letter
+
+        for text, pos, angle, mark in [
+            ("O. species", (15, 23), 0, False),
+            ("A+", (15, 23), 0, False),
+            ("(AB)", (15, 23), 0, False),
+            ("1.", (15, 23), 0, False),
+            ("y", (24, 23), 90, False),
+            ("x", (117, 88), 0, False),
+            ("B", (15, 23), 0, True),
+        ]:
+            with self.subTest(text=text), pymupdf.open() as doc:
+                page = doc.new_page(width=260, height=180)
+                page.insert_text(pos, text, fontsize=11, rotate=angle)
+                if mark:
+                    page.draw_line((14, 24), (66, 24))
+                pix = page.get_pixmap(matrix=pymupdf.Matrix(3, 3), clip=pymupdf.Rect(10, 10, 235, 160))
+                image = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+                self.assertIsNone(_corner_letter(page, 3, tuple(pix.irect), image))
+
+    def test_tag_recheck_rejects_partial_erasure_and_unrelated_pixel_change(self):
+        import pymupdf
+        from tools.crop_context import _corner_letter, _omitted_letter
+
+        with pymupdf.open() as doc:
+            page = doc.new_page(width=260, height=180)
+            page.insert_text((15, 23), "A.", fontsize=11)
+            pix = page.get_pixmap(matrix=pymupdf.Matrix(3, 3), clip=pymupdf.Rect(10, 10, 235, 160))
+            bounds = tuple(pix.irect)
+            image = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+            x0, y0, x1, y1 = _corner_letter(page, 3, bounds, image)["local_xyxy"]
+            edited = image.copy()
+            edited.paste("white", (x0, y0, x1 - 2, y1))
+            self.assertIsNone(_omitted_letter(page, 3, bounds, image, edited))
+            edited.paste("white", (x0, y0, x1, y1))
+            edited.putpixel((x1 + 1, y1), (254, 254, 254))
+            self.assertIsNone(_omitted_letter(page, 3, bounds, image, edited))
+
     def test_white_edge_exclusion_restores_intact_context_and_does_not_verify_interior_changes(self):
         import pymupdf
         path = self.work / "panels.pdf"
