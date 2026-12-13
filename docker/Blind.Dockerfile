@@ -34,3 +34,69 @@ USER root
 RUN apt-get -o Acquire::Retries=2 update && apt-get -o Acquire::Retries=2 install -y --no-install-recommends r-recommended && rm -rf /var/lib/apt/lists/*
 USER 10001:10001
 RUN Rscript --vanilla -e 'stopifnot(all(vapply(c("survival","cluster","Matrix","mgcv","boot"), requireNamespace, logical(1), quietly=TRUE)))'
+
+# Use Debian's coherent ggplot2 stack instead of upgrading R packages inside each job.
+USER root
+RUN apt-get -o Acquire::Retries=2 update && \
+    apt-get -o Acquire::Retries=2 install -y --no-install-recommends \
+    r-cran-ape r-cran-patchwork r-cran-cowplot r-cran-ggrepel r-cran-ggridges \
+    r-cran-ggforce r-cran-ggsignif r-bioc-complexheatmap \
+    r-cran-gridgraphics r-cran-lazyeval r-cran-tidyr r-cran-dplyr r-cran-purrr r-cran-fs \
+    && rm -rf /var/lib/apt/lists/*
+
+# Pin extensions compatible with R 4.2, ggplot2 3.4 and Bioconductor 3.16.
+# Only distribution packages and verified upstream source enter the image.
+RUN <<'SHELL'
+set -eu
+cd "$(mktemp -d)"
+install_source() {
+    file="$1.tar.gz"
+    digest="$2"
+    case "$1" in
+        treeio_*|ggtree_*|ggtreeExtra_*)
+            url="https://bioconductor.org/packages/3.16/bioc/src/contrib/$file"
+            ;;
+        *)
+            url="https://cloud.r-project.org/src/contrib/Archive/${1%_*}/$file"
+            ;;
+    esac
+    curl -fsSL --retry 2 --connect-timeout 12 --max-time 60 "$url" -o "$file"
+    echo "$digest  $file" | sha256sum -c -
+    R CMD INSTALL --no-docs "$file"
+    rm "$file"
+}
+install_source yulab.utils_0.1.0 ef4fa9fc7e5fd458f84e0337cd08fd66961cb18be4508c59aa480d715e1fba10
+install_source ggfun_0.1.3 89232ea73b7bcf3262ce4f66c7f6d05b00c5c79927c9c16d3ba8f816332669ca
+install_source ggplotify_0.1.1 33385d1caa185ff98983a117e9a6949844e4a2d1b0067ea668ad6763a0b68ef4
+install_source aplot_0.2.2 c7f163fb0010e3a2d742f79d5a220cbfa5be2a40ae577ac56c422f2f59fe8b24
+install_source ggnewscale_0.4.8 c7fefa6941ecbc789507e59be13fa96327fe2549681a938c43beb06ca22a9700
+install_source tidytree_0.4.6 dba909ba767283fa76795a67e048ff1c8cd339c7e44f64c9698c70ecb3d92292
+install_source treeio_1.22.0 892283d09694dd4cc7111118647612d1f2fcd2b730bab1c7a5301de54f2288f6
+install_source ggtree_3.6.2 bdca865db5cfc5b4aa89f62e185b31d3f1de87658609a7bfe9e0769895c1f69c
+install_source ggtreeExtra_1.8.1 46b229e45fb0db4c6b16a0319e9fc3562e50c58fb07c4532bd457eb4259d7269
+SHELL
+USER 10001:10001
+RUN Rscript --vanilla - <<'RS'
+packages <- c("patchwork", "cowplot", "ggrepel", "ggridges", "ggforce", "ggsignif", "ComplexHeatmap", "circlize")
+stopifnot(all(vapply(packages, requireNamespace, logical(1), quietly = TRUE)))
+suppressPackageStartupMessages({
+    library(ggplot2)
+    library(ggtree)
+    library(ggtreeExtra)
+})
+tree <- ape::read.tree(text = "((a:1,b:1):1,c:2);")
+tips <- data.frame(id = tree$tip.label, value = 1:3)
+p <- ggtree(tree) + ggnewscale::new_scale_fill() +
+    geom_fruit(data = tips, geom = geom_tile, mapping = aes(y = id, x = 1, fill = value))
+layers <- ggplot_build(p)$data
+tiles <- layers[[length(layers)]]
+stopifnot(nrow(tiles) == 3, length(unique(tiles$y)) == 3, length(unique(tiles$fill)) == 3)
+out <- tempfile(fileext = ".pdf")
+pdf(out, width = 4, height = 4)
+print(p)
+links <- circlize::chordDiagram(matrix(1:4, 2))
+circlize::circos.clear()
+ComplexHeatmap::draw(ComplexHeatmap::Heatmap(matrix(1:4, 2)))
+dev.off()
+stopifnot(nrow(links) == 4, file.size(out) > 0)
+RS
