@@ -748,11 +748,13 @@ def critique_figure_pair(
 
     if context:
         artifacts_out["source_context"] = context["context"]
+    vision_model = getattr(provider, "model", None)
+    effort = getattr(provider, "reasoning_effort", None)
     result = {
         "reference_extent": extent,
         "vision_route": "primary",
-        "vision_model": getattr(provider, "model", None),
-        "reasoning_effort": getattr(provider, "reasoning_effort", None),
+        "vision_model": vision_model if isinstance(vision_model, str) else None,
+        "reasoning_effort": effort if isinstance(effort, str) else None,
         "source_crop": context,
         "ok": not invalid and not critique.get("parse_error", False),
         "below_minimum": weak,

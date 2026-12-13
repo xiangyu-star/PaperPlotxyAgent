@@ -6,6 +6,7 @@ from pathlib import Path
 import ssl
 import tempfile
 import unittest
+from contextlib import ExitStack
 from unittest.mock import Mock, call, patch
 
 from PIL import Image
@@ -39,11 +40,13 @@ def provider_reply(model, answer="ok", output=None):
 
 class OpenAITLSRecoveryTests(unittest.TestCase):
     def setUp(self):
-        self.enterContext(patch("providers.openai_provider.load_dotenv"))
-        self.enterContext(patch("providers.openai_provider.os.environ", {}))
-        self.post = self.enterContext(patch("providers.openai_provider.requests.post"))
-        self.sleep = self.enterContext(patch("providers.openai_provider.time.sleep"))
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        cleanup = ExitStack()
+        self.addCleanup(cleanup.close)
+        cleanup.enter_context(patch("providers.openai_provider.load_dotenv"))
+        cleanup.enter_context(patch("providers.openai_provider.os.environ", {}))
+        self.post = cleanup.enter_context(patch("providers.openai_provider.requests.post"))
+        self.sleep = cleanup.enter_context(patch("providers.openai_provider.time.sleep"))
+        self.root = Path(cleanup.enter_context(tempfile.TemporaryDirectory()))
         self.messages = [{"role": "user", "content": "check"}]
         self.tools = [{"type": "function", "function": {"name": "read_local_file"}}]
         self.image = self.root / "panel.png"
@@ -128,6 +131,22 @@ class OpenAITLSRecoveryTests(unittest.TestCase):
         self.assertEqual(request_failure(error.exception), ("tls_interrupted", True))
         self.assertEqual(self.post.call_count, 3)
         self.assertEqual(self.sleep.call_args_list, [call(2), call(8)])
+
+    def test_rate_limit_does_not_reset_transport_retry_budget(self):
+        busy = requests.Response()
+        busy.status_code = 429
+        busy.headers["Retry-After"] = "1"
+        busy._content = b"busy"
+        self.post.side_effect = [tls_eof(), busy, tls_eof(), tls_eof()]
+        provider = self.provider("gpt-4o")
+
+        with patch("providers.openai_provider.random.uniform", return_value=0.5):
+            with self.assertRaises(APIError):
+                provider.chat(self.messages)
+
+        self.assertEqual(self.post.call_count, 4)
+        self.assertEqual(provider.usage["rate_limits"], 1)
+        self.assertEqual(self.sleep.call_args_list, [call(2), call(1.5), call(8)])
 
     def test_planner_waits_once_per_stage_and_does_not_replay_an_executed_tool(self):
         model = "gpt-5"
