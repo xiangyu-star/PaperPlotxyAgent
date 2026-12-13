@@ -1081,6 +1081,35 @@ class ReproductionTests(unittest.TestCase):
         self.assertIn("measured widths", label_guidance(2, 0))
         self.assertEqual(label_guidance(0, 0), "")
 
+    @patch("agent.react_tool_agent.critique_figure_pair")
+    def test_identical_visual_reuses_only_an_intact_review(self, critique):
+        registry = build_default_registry(self.root, provider=Mock())
+        registry.active_work = self.work
+        audit = self.work / "visual_audit"
+        def review(**kw):
+            i = kw["round_index"]
+            receipt = audit / f"round_{i}" / f"critique_round_{i}.json"
+            receipt.parent.mkdir(parents=True)
+            receipt.write_text("{}")
+            return {"ok": True, "round_index": i, "verdict": "NEEDS_REFINEMENT"}
+        critique.side_effect = review
+        gen, pdf, ref = [self.work / s for s in ("test.png", "test.pdf", "source.png")]
+        for file in (gen, pdf, ref):
+            file.write_bytes(b"one")
+        def call(i):
+            return json.loads(registry.execute("visual_critique_figures", {
+                "generated_image": str(gen), "reference_image": str(ref),
+                "output_dir": str(audit), "round_index": i}))
+        self.assertEqual(call(1)["round_index"], 1)
+        self.assertTrue(call(2)["reused_review"])
+        self.assertFalse((audit / "round_2").exists())
+        (audit / "round_1/critique_round_1.json").write_text("changed")
+        self.assertEqual(call(3)["round_index"], 3)
+        for i, file in enumerate((gen, pdf, ref), 4):
+            file.write_bytes(b"two")
+            self.assertEqual(call(i)["round_index"], i)
+        self.assertEqual(critique.call_count, 5)
+
     def test_visual_binding(self):
         review = self.work / "visual_audit/round_1/critique_round_1.json"
         review.parent.mkdir(parents=True)

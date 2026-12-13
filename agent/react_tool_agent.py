@@ -1350,6 +1350,10 @@ def build_default_registry(
                 return {"ok": False, "error": "Use PDFs up to 64 MiB inside this case."}
         return compare_label_layouts(paths[0], paths[1:])
 
+    # Only one in-memory entry, scoped to this registry and case. Do not hydrate
+    # provider feedback from arbitrary JSON a plotting script may have written.
+    latest_visual = {}
+
     def _visual_critique_figures(
         generated_image: str,
         reference_image: str,
@@ -1378,7 +1382,19 @@ def build_default_registry(
                     figure_context = f"Recorded discovery status: {status[1].upper()}. {figure_context}"
             except (OSError, ValueError, TypeError, KeyError):
                 pass
-        return critique_figure_pair(
+        assets = (gen_p, gen_p.with_suffix(".pdf"), ref_p)
+        key = None
+        if registry.active_work is not None and all(path.is_file() for path in assets):
+            key = (registry.active_work.resolve(), out_p,
+                   tuple((path, hashlib.sha256(path.read_bytes()).digest()) for path in assets))
+            if latest_visual.get("key") == key:
+                receipt = latest_visual["receipt"]
+                if receipt.is_file() and hashlib.sha256(receipt.read_bytes()).digest() == latest_visual["digest"]:
+                    return {**latest_visual["review"], "reused_review": True,
+                            "next_action": "Identical PNG, PDF and reference. No new review was run. "
+                                           "Resolve the reported defects in the source before re-rendering."}
+        latest_visual.clear()
+        review = critique_figure_pair(
             provider=_get_vision_provider(),
             generated_image=gen_p,
             reference_image=ref_p,
@@ -1387,6 +1403,12 @@ def build_default_registry(
             source_dir=registry.active_work,
             figure_context=figure_context,
         )
+
+        receipt = out_p / f"round_{round_index}" / f"critique_round_{round_index}.json"
+        if key and review.get("ok") and receipt.is_file() and review.get("reference_extent") != "uncertain":
+            latest_visual.update(key=key, receipt=receipt, review=review,
+                                 digest=hashlib.sha256(receipt.read_bytes()).digest())
+        return review
 
     registry.register(
         name="get_skill_guidance",
@@ -2390,6 +2412,9 @@ class ReActToolAgent:
                                         "不要开始编写手册或交付审计。")
                         pivot = (budget.observe_layout(outcome)
                                  if budget and fn_name == "visual_critique_figures" else "")
+                        if fn_name == "visual_critique_figures" and outcome.get("reused_review"):
+                            guidance += ("这次图像和上次完全相同，已复用原评审。不要仅换轮次或改说明重复送审。"
+                                         "核实修改是否写入默认配置和实际出图代码，并检查新图指纹。")
                         if pivot == "typography_pivot":
                             guidance += ("无文字碰撞或裁切，但字体问题持续。先核对字形、字重、单位与裁图边界。"
                                          "等宽对照量取同一刻度的实际字高。若全部文字同方向偏小或偏大，"
