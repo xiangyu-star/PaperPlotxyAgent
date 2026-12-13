@@ -1,6 +1,34 @@
 """Bounded, line-oriented search of article XML and data catalogues."""
 from __future__ import annotations
 
+import hashlib
+from pathlib import Path
+from urllib.parse import parse_qsl, urlsplit
+
+
+def repeated_catalogue(url: str, current: Path) -> Path | None:
+    """Compare only interrupted, non-resumable HTML in the same job directory."""
+    try:
+        parts = urlsplit(url)
+        if not any(k.lower() in {"search", "q", "query", "keyword", "keywords"} and v
+                   for k, v in parse_qsl(parts.query, max_num_fields=100)):
+            return None
+        original = parts._replace(query="", fragment="").geturl()
+        slug = hashlib.sha256(original.encode()).hexdigest()[:16]
+        limit = 1024 * 1024
+        for old in current.parent.glob(f".*.{slug}.part"):
+            validator = old.with_suffix(".validator")
+            if (old == current or not old.name.lower().endswith((f".htm.{slug}.part", f".html.{slug}.part"))
+                    or old.is_symlink() or not old.is_file() or old.stat().st_size < 2 * limit
+                    or validator.is_symlink() or not validator.is_file() or validator.stat().st_size):
+                continue
+            with old.open("rb") as before, current.open("rb") as after:
+                if before.read(limit) == after.read(limit):
+                    return old
+    except (OSError, ValueError):
+        pass  # Optional hint. A missing previous transfer must not affect a new one.
+    return None
+
 
 def text_hits(stream, pattern, scope, *, chunk_size=262144, overlap=4096):
     """Yield one-based Unicode coordinates, keeping context across read boundaries."""

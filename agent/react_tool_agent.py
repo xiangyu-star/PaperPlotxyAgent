@@ -28,7 +28,7 @@ from typing import Any, Callable
 
 from tools.script_process import run_script
 from tools.parameter_probe import probe_parameters
-from tools.text_search import text_hits
+from tools.text_search import repeated_catalogue, text_hits
 from providers.openai_provider import OpenAIProvider, request_failure
 from skills_runtime.backend_skill_bridge import BackendSkillBridge
 from tools.job_manager import JobManager
@@ -848,7 +848,7 @@ def build_default_registry(
         return {"ok": True, "file_path": str(target), "bytes_written": len(content.encode("utf-8")),
                 "total_bytes": target.stat().st_size}
 
-    def _download_to_job(url: str, rel_path: str, max_mb: int = 150) -> dict:
+    def _download_to_job(url: str, rel_path: str, max_mb: int = 150, allow_matching_prefix: bool = False) -> dict:
         """Download a public file (Source Data xlsx/tsv/csv, reference figure png, etc.) strictly into jobs/ and record SHA-256."""
         import hashlib
         import requests
@@ -918,6 +918,10 @@ def build_default_registry(
                     return {**interrupted("File exceeds max_mb. Check disk space and choose a larger max_mb."),
                             "expected_bytes": total}
                 size = offset
+                check_catalogue = (not allow_matching_prefix and not offset and "?" in target_url
+                                   and "text/html" in ctype.lower() and target.suffix.lower() in {".htm", ".html"}
+                                   and total is None)
+                started = time.monotonic()
                 with partial.open("ab" if offset else "wb") as stream:
                     if not offset:
                         validator.write_text(current if encoding == "identity" else "", encoding="utf-8")
@@ -929,6 +933,17 @@ def build_default_registry(
                         stream.write(chunk)
                         if target.suffix.lower() in {".htm", ".html", ".xml", ".tsv", ".csv", ".txt"}:
                             received_text = True
+                        if check_catalogue and size >= 1024 * 1024:
+                            check_catalogue = False
+                            if time.monotonic() - started >= 30:
+                                stream.flush()
+                                earlier = repeated_catalogue(target_url, partial)
+                                if earlier:
+                                    return {**interrupted("Slow search response repeats the first MiB of the "
+                                                          "unfiltered catalogue. Later records may differ."),
+                                            "earlier_partial_text_path": str(earlier),
+                                            "next": "Search the larger earlier_partial_text_path first. Verify the "
+                                                    "filter or repeat with allow_matching_prefix=true for a full download."}
                 if not size or (total is not None and size != total):
                     return interrupted("Incomplete file. Repeat the same download request.")
                 document = {}
@@ -1805,6 +1820,7 @@ def build_default_registry(
             "type": "object",
             "properties": {
                 "url": {"type": "string", "description": "Verified HTTPS download URL."},
+                "allow_matching_prefix": {"type": "boolean", "description": "Continue a slow HTML search even when its first MiB duplicates an interrupted unfiltered catalogue."},
                 "max_mb": {"type": "integer", "minimum": 1, "maximum": 2048,
                            "description": "Default 150 MiB. Increase for verified large public data. Repeat the same URL and path to resume interrupted transfers."},
                 "rel_path": {"type": "string", "description": "Destination path relative to jobs/ (e.g., 'case1/source_data.xlsx')."},

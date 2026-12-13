@@ -393,6 +393,33 @@ class ReproductionTests(unittest.TestCase):
         self.assertFalse(_compression_hint(b"plain text"))
         self.assertFalse(_compression_hint(b"\x1f\x8bnot gzip"))
 
+    def test_repeated_slow_search_points_to_prior_catalogue_and_allows_explicit_completion(self):
+        from contextlib import nullcontext
+        registry = build_default_registry(self.root)
+        registry.active_work = self.work
+        base = "https://journal.test/index"
+        block = b"a" * 1048576
+        dest = self.work / "search.html"
+        dest.write_text("prior")
+        def download(url, name, chunks, elapsed=60, **kwargs):
+            response = Mock(status_code=200, url=url, headers={"Content-Type": "text/html"})
+            response.iter_content.return_value = chunks
+            with patch("requests.get", return_value=nullcontext(response)), patch("agent.react_tool_agent.time") as clock:
+                clock.monotonic.side_effect = [0, elapsed]
+                return json.loads(registry.execute("download_to_job", {
+                    "url": url, "rel_path": f"test/_work/{name}.html", "max_mb": 2, **kwargs}))
+        first = download(base, "list", [block, block, b"end"])
+        query = base + "?q=example"
+        repeated = download(query, "search", [block, b"tail"])
+        self.assertEqual(repeated["earlier_partial_text_path"], first["partial_text_path"])
+        self.assertNotIn("file_path", repeated)
+        self.assertEqual(dest.read_text(), "prior")
+        self.assertTrue(download(query, "search", [block, b"tail"], allow_matching_prefix=True)["ok"])
+        self.assertTrue(dest.read_bytes().endswith(b"tail"))
+        self.assertTrue(download(query, "search", [block, b"tail"], elapsed=2)["ok"])
+        self.assertTrue(download(query, "search", [b"other", block])["ok"])
+        self.assertTrue(download(base + "?page=2", "search", [block, b"tail"])["ok"])
+
     def test_partial_catalogue_is_only_searchable_explicitly_and_never_complete(self):
         from contextlib import nullcontext
         registry = build_default_registry(self.root)
