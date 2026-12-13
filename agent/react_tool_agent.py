@@ -1672,6 +1672,7 @@ class ReActToolAgent:
         self.messages: list[dict] = [{"role": "system", "content": self.system_prompt}]
         self.trace: list[dict] = []
         self._active_figure = ""
+        self.progress_callback = None
 
     def reset(self) -> None:
         self.messages = [{"role": "system", "content": self.system_prompt}]
@@ -1683,6 +1684,8 @@ class ReActToolAgent:
         turn_trace: list[dict] = []
 
         for step in range(1, self.max_steps + 1):
+            if self.progress_callback:
+                self.progress_callback(step=step, tool=None)
             assistant_msg = self.provider.chat_with_tools(
                 messages=bounded_context(self.messages),
                 tools=self.registry.openai_tools(),
@@ -1721,6 +1724,8 @@ class ReActToolAgent:
                 if verbose:
                     print(f"[Step {step} | TOOL CALL] {fn_name}({json.dumps(parsed_args, ensure_ascii=False)})", flush=True)
 
+                if self.progress_callback:
+                    self.progress_callback(step=step, tool=fn_name)
                 observation = self.registry.execute(fn_name, parsed_args)
                 if verbose:
                     preview = observation.replace("\n", " ")[:220]
@@ -1889,6 +1894,8 @@ class ReActToolAgent:
                 task = f"{goal}\n{prior_handoff}\n{prompt}"
                 for attempt in range(2):
                     self.max_steps = step_budget if not attempt else (16 if stage_name == "stage2_reconstruction" else 10)
+                    if self.progress_callback:
+                        self.progress_callback(stage=stage_name, attempt=attempt + 1, step=0, tool=None)
                     if verbose:
                         print(f"[PIPELINE] {stage_name}, attempt {attempt + 1}", flush=True)
                     try:

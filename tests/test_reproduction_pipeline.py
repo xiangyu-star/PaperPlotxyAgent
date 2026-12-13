@@ -97,6 +97,29 @@ class ReproductionTests(unittest.TestCase):
         line["spans"] = line["spans"][1:]
         self.assertEqual(audit["_body_sizes"](line), [4.2])
 
+    def test_pipeline_process_lock_and_abrupt_exit(self):
+        from tools.pipeline_status import pipeline_session, pipeline_status
+        self.assertEqual(pipeline_status(self.work)["status"], "UNTRACKED")
+        with pipeline_session(self.work) as record:
+            record(stage="stage2_reconstruction", step=3, tool="run_job_script")
+            with self.assertRaises(RuntimeError), pipeline_session(self.work):
+                pass
+            status = pipeline_status(self.work)
+            self.assertTrue(status["active"])
+            self.assertEqual(status["step"], 3)
+            record(status="BLOCKED")
+        self.assertFalse(pipeline_status(self.work)["active"])
+        self.assertEqual(pipeline_status(self.work)["status"], "BLOCKED")
+        command = ("import os,sys; from pathlib import Path; "
+                   "from tools.pipeline_status import pipeline_session; "
+                   "ctx=pipeline_session(Path(sys.argv[1])); ctx.__enter__(); os._exit(23)")
+        proc = subprocess.run([sys.executable, "-B", "-c", command, str(self.work)], cwd=ROOT)
+        self.assertEqual(proc.returncode, 23)
+        self.assertEqual(pipeline_status(self.work)["status"], "INTERRUPTED")
+        with pipeline_session(self.work) as record:
+            record(status="COMPLETED")
+        self.assertEqual(pipeline_status(self.work)["status"], "COMPLETED")
+
     def test_windows_subprocess_unicode(self):
         from skills_runtime.backend_skill_bridge import BackendSkillBridge
         bridge = BackendSkillBridge(self.root)

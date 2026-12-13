@@ -107,6 +107,14 @@ python main.py react-chat
 python main.py react-pipeline "A dependency map enhanced with next-generation 3D cancer models" "Figure 4d" --case-name nature2026_3d_fig4d
 ```
 
+同一任务只允许一个流水线进程执行。另开终端查看任务状态，输出包含进程是否存活、阶段、步骤、工具名和最后更新时间。
+
+```bash
+python main.py pipeline-status --case-name nature2026_3d_fig4d
+```
+
+进程意外退出时，系统释放任务锁。状态查询会将未写入结束状态的任务标为 `INTERRUPTED`，旧版没有进程记录的任务标为 `UNTRACKED`。重跑原命令时加上 `--resume`，会核对论文、图号、交付模式和已有文件，从首个未通过的阶段继续。参考包可用 `--reference-package` 传入 ZIP 或目录。
+
 ### 5. 单次命令模式
 
 ```bash

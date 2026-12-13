@@ -244,18 +244,30 @@ def cmd_react_chat(args):
         print(f"Trace saved to: {out}")
 
 
+def cmd_pipeline_status(args):
+    from agent.react_tool_agent import _safe_slug
+    from tools.pipeline_status import pipeline_status
+    work = PROJECT_ROOT / "jobs" / _safe_slug(args.case_name) / "_work"
+    print(json.dumps(pipeline_status(work), indent=2, ensure_ascii=False))
+
+
 def cmd_react_pipeline(args):
-    from agent.react_tool_agent import ReActToolAgent
-    agent = ReActToolAgent(project_root=PROJECT_ROOT)
-    result = agent.run_staged_reproduction(
-        paper_query=args.paper,
-        figure_id=args.figure,
-        case_name=args.case_name,
-        delivery_profile=args.profile,
-        reference_package=args.reference_package,
-        resume=args.resume,
-        verbose=True,
-    )
+    from agent.react_tool_agent import ReActToolAgent, _safe_slug
+    from tools.pipeline_status import pipeline_session
+    work = PROJECT_ROOT / "jobs" / _safe_slug(args.case_name) / "_work"
+    with pipeline_session(work) as record:
+        agent = ReActToolAgent(project_root=PROJECT_ROOT)
+        agent.progress_callback = record
+        result = agent.run_staged_reproduction(
+            paper_query=args.paper,
+            figure_id=args.figure,
+            case_name=args.case_name,
+            delivery_profile=args.profile,
+            reference_package=args.reference_package,
+            resume=args.resume,
+            verbose=True,
+        )
+        record(status=result["overall_status"], tool=None)
     print(f"\n[PIPELINE DONE] status={result['overall_status']} | handoff={result['handoff_file']}")
 
     if result["overall_status"] != "COMPLETED":
@@ -329,6 +341,8 @@ def main():
     p_chat.add_argument("--max-steps", type=int, default=48, help="Maximum tool-calling steps per turn (default 48)")
     p_chat.add_argument("--save-trace", default="", help="Optional JSON path to save session trace on exit")
 
+    p_status = sub.add_parser("pipeline-status", help="Check actual case ownership and last tool activity")
+    p_status.add_argument("--case-name", required=True)
     p_rpipe = sub.add_parser("react-pipeline", help="Run the 4-stage auto-handoff ReAct reproduction pipeline")
     p_rpipe.add_argument("paper", help="Paper title or DOI")
     p_rpipe.add_argument("figure", help="Target figure/panel (e.g., 'Figure 4d')")
@@ -358,6 +372,7 @@ def main():
         "skill-audit": cmd_skill_audit,
         "react-run": cmd_react_run,
         "react-chat": cmd_react_chat,
+        "pipeline-status": cmd_pipeline_status,
         "react-pipeline": cmd_react_pipeline,
     }
 
