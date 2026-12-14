@@ -29,6 +29,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from tools.script_process import run_script
 from agent import layout_plan as drawing_plan
+from agent.revision_memory import RevisionMemory
 from tools.parameter_probe import probe_parameters
 from tools.text_search import repeated_catalogue, text_hits
 from providers.openai_provider import OpenAIProvider, request_failure, wait_for_retry
@@ -2642,6 +2643,7 @@ def manual_contract_notes(package: Path, reports: list[str]) -> str:
 
 
 STALE_VISUAL_REVIEW = "The preview or reference has changed. Repeat the visual review."
+BLOCKED_VISUAL_REVIEW = "Resolve the blocking defects and repeat visual review."
 
 
 def repair_context(case: Path, stage: str) -> str:
@@ -2705,7 +2707,18 @@ def repair_context(case: Path, stage: str) -> str:
             if isinstance(review, dict):
                 tasks.append(str(review.get("summary_zh", ""))[:500])
                 tasks.extend(_review_fix_lines(review.get("blocking_defects"), 3000))
-        tasks.append("先核对当前代码是否已修正上轮问题。重跑默认入口后复核当前图，勿按旧意见重复改动或调整科学数据。")
+                if feedback == BLOCKED_VISUAL_REVIEW and review.get("ok") is True:
+                    # visual_issue verified all three files and any table evidence.
+                    # Reconstruct advice only. Do not seed progress, scores or release eligibility.
+                    memory = RevisionMemory()
+                    memory.record(review["reviewed_files"][REFERENCE_PNG], review, 0)
+                    tasks.append(memory.hint())
+                    tasks.append("当前 PNG、PDF 和参考图与上次未通过的评审一致。先检查现有代码和 _work 中的局部试验，"
+                                 "将已证实的修复落实到默认绘图路径。若代码已修正但尚未出图，直接验证该改动。"
+                                 "不要原样重跑或重复送评。小改动可用 write_job_file 的 replace_once。"
+                                 "修改后重绘并复核，保留有依据的科学数据。")
+                    return "\n".join(tasks)
+        tasks.append("先核对已有文件和代码。缺少默认图或存在待验证的改动时再重绘，复核当前图，勿调整科学数据。")
     return "\n".join(tasks)
 
 
@@ -2953,7 +2966,7 @@ def visual_issue(package: Path) -> str:
     if "table_witness" in review and not current_witness(package.parent, review["table_witness"]):
         return STALE_VISUAL_REVIEW
     if review.get("blocking_defects"):
-        return "Resolve the blocking defects and repeat visual review."
+        return BLOCKED_VISUAL_REVIEW
     if not review.get("ok") or review.get("convergence_status") not in ("PASSED", "CONVERGED_READY_FOR_RELEASE"):
         return "Resolve the visual review findings and rerun visual_critique_figures."
     return ""

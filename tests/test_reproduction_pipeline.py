@@ -1450,6 +1450,41 @@ class ReproductionTests(unittest.TestCase):
         (self.work / "data.tsv").write_text("x\n1")
         self.assertFalse(stage_issue("stage1_discovery", self.case, result))
 
+    def test_resume_routes_an_intact_blocked_render_to_a_fix_before_redrawing(self):
+        from agent.react_tool_agent import repair_context
+
+        files = {}
+        for rel in ("example_output/preview.png", "example_output/preview.pdf", "figure_ref/original_figure.png"):
+            path = self.package / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"current")
+            files[rel] = hashlib.sha256(path.read_bytes()).hexdigest()
+        receipt = self.work / "visual_audit/round_1/critique_round_1.json"
+        receipt.parent.mkdir(parents=True)
+        receipt.write_text(json.dumps({
+            "ok": True, "reviewed_files": files, "overall_score": 33,
+            "metrics": {"ring_geometry": {"interior": {"check_missing_layer": True}}},
+            "blocking_defects": [{"category": "tracks_and_layers_hierarchy",
+                                  "generated_observation": "Interior is blank."}],
+        }))
+        before = receipt.read_bytes()
+        with patch("tools.pdf_text_audit.audit_pdf_text_collisions", return_value={}):
+            prompt = repair_context(self.case, "stage2_reconstruction")
+            self.assertIn("不要原样重跑", prompt)
+            self.assertIn("transparency", prompt)
+            self.assertIn("replace_once", prompt)
+            self.assertIn("blocking defects", visual_issue(self.package))
+            self.assertEqual(before, receipt.read_bytes())
+            for rel in files:
+                with self.subTest(changed=rel):
+                    path = self.package / rel
+                    path.write_bytes(b"updated")
+                    prompt = repair_context(self.case, "stage2_reconstruction")
+                    self.assertNotIn("不要原样重跑", prompt)
+                    self.assertNotIn("transparency", prompt)
+                    self.assertIn("has changed", prompt)
+                    path.write_bytes(b"current")
+
     def test_extra_repair_turn_requires_changed_artifacts(self):
         from agent.react_tool_agent import repair_context
         self.package.mkdir()
