@@ -23,6 +23,10 @@ _LABELS = {
 
 
 _ADVICE = {
+    "verify_radial_capacity": ("环周多处相邻字距小于字高。先比对 ring_geometry 与 radial_capacity，"
+                               "复查目标面板的筛选、扇区顺序、两端权重、空白占位及刻度。"
+                               "确认名单后保持方位与字号，用 get_skill_guidance(stage='radial_layout') "
+                               "中的函数按实测字宽试排文字层，核对内外边界。不要逐字平移或删名。"),
     "verify_reference_extent": "先对照完整原图核实四边及面板范围，确定裁图正确后再改绘图代码。",
     "verify_review": "先核对评审缺项和低分维度，不凭缺失信息修改图形。",
     "verify_orientation": ("方向指标和评审均提示顺序问题。核对两端标签、坐标原点和图层顺序，"
@@ -169,6 +173,9 @@ def _next_action(row: dict, previous: dict, review: dict, repeated: set, persist
                 r"颠倒|反向|顺序|对调|左右|上下|相反", _text(d)) for d in defects)):
         return "verify_color_order"
     if sum(row.get("overlap_clip", ())):
+        radial = review["text_collision_audit"].get("radial_capacity")
+        if isinstance(radial, dict) and radial.get("systemic_crowding") is True:
+            return "verify_radial_capacity"
         if ("compare_layouts" in row["actions"] and "overlap_clip" in previous
                 and sum(row["overlap_clip"]) >= sum(previous["overlap_clip"])):
             return "inspect_label_bounds"

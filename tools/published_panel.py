@@ -301,6 +301,12 @@ def measure_panel(work: Path, path: Path, *, page=1, clip=None, colour="", toler
         if page != 1:
             raise ValueError("Specify a page only for PDF input.")
         image, info, paths, labels, images = _raster_region(path, clip)
+    from tools.radial_layout import ring_evidence
+    ring = ring_evidence(image)
+    if ring:
+        info["ring_geometry"] = ring
+        info["ring_scope"] = ("Measured on this crop. Check the original selection and sector widths. "
+                              "Gaps and divisions are display features only, not observations.")
     if profile_bins is not None:
         if (not background or clip is None or not isinstance(profile_bins, list) or len(profile_bins) != 2
                 or any(type(n) is not int or not 1 <= n <= 160 for n in profile_bins)

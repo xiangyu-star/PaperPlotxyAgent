@@ -53,7 +53,8 @@ from tools.notebook_report_renderer import (
 )
 from tools.repo_checkout import checkout, checkout_info
 from tools.repo_scanner import figure_key, find_figure, scan_repository
-from tools.planner_view import measurement_message, prepare_source_panel, preview_message, source_panel_message
+from tools.planner_view import (measurement_message, prepare_source_panel, preview_message,
+                                reference_message, source_panel_message)
 from tools.source_document import prepare_source_pdf
 from tools.published_panel import LABEL_FIELDS, measure_panel, pdf_labels
 from tools.parameter_bindings import r_lookup_hints
@@ -400,7 +401,7 @@ def build_default_registry(
         if stage not in bridge.info()["stages"]:
             return {"error": "Unknown stage", "available_stages": bridge.info()["stages"]}
         offset = max(0, int(offset))
-        text = bridge.build_stage_prompt(stage=stage, include_skill_md=True)
+        text = bridge.build_stage_prompt(stage=stage, include_skill_md=stage != "radial_layout")
         end = offset + 48000
         outline = registry.manual_reference if stage == "manuals" and not offset else {}
         return {
@@ -1164,6 +1165,7 @@ def build_default_registry(
             return {
                 "available": True,
                 "total_labels": result.get("total_labels"),
+                **({"radial_capacity": result["radial_capacity"]} if result.get("radial_capacity") else {}),
                 "collision_count": result["collision_count"],
                 "clipped_count": result["clipped_count"],
                 "label_sizes_pt": result.get("label_sizes_pt", [])[:12],
@@ -2588,7 +2590,13 @@ def repair_context(case: Path, stage: str) -> str:
         if pdf.is_file():
             from tools.pdf_text_audit import audit_pdf_text_collisions
             try:
-                moves = audit_pdf_text_collisions(pdf).get("candidate_moves", [])
+                audit = audit_pdf_text_collisions(pdf)
+                capacity = audit.get("radial_capacity", {})
+                if capacity.get("systemic_crowding"):
+                    tasks.append("先核对环周容量与来源，避免逐字挪动。" + json.dumps(capacity))
+                    moves = []
+                else:
+                    moves = audit.get("candidate_moves", [])
             except (OSError, RuntimeError, ValueError):
                 moves = []
             if moves:
@@ -2888,6 +2896,7 @@ class ReActToolAgent:
         self._budget = None
         self._case = None
         self._shown_pairs = set()
+        self._shown_references = set()
         self._source_panel = {}
         self._recovery = SourceRecovery()
         self._allow_geometry = False
@@ -2915,6 +2924,9 @@ class ReActToolAgent:
             else:
                 preview = preview_message(Path(self._case), self._shown_pairs, responses=responses)
                 event = "planner_preview_attempt"
+                if not preview and not self._shown_pairs:
+                    preview = reference_message(Path(self._case), self._shown_references, responses=responses)
+                    event = "reference_before_render"
             if preview:
                 kwargs["planner_preview"] = preview
                 budget.events.append({"event": event, "stage": budget.stage, "step": budget.used})
@@ -3520,7 +3532,8 @@ class ReActToolAgent:
                     + (f"（reference_package='{reference_package}'）" if reference_package else "")
                     + "。原图已核实时，在同次调用的 layout_plan 写明分面及图例位置、方向顺序、配色与遮挡关系，"
                     "列出两三个可量取的锚点，如首末行位置、刻度间距或环形缺口方向。未核实时先看原图再编码，勿猜测。"
-                    "首图和修订稿按这些锚点核对，若计划与原图冲突则以原图为准。"
+                    "先单独生成并查看原图裁片，再写绘图函数。首图和修订稿按这些锚点核对，若计划与原图冲突则以原图为准。"
+                    "环图先读 get_skill_guidance(stage='radial_layout')。相邻面板即使列名相同，也要检查作者的筛选和分组是否一致。"
                     "图含统计标记时，先核对作者的检验总体、抽样规则、尾部和阈值。仅有筛选结果时，保留可证实的绘图层，"
                     "无法重算的统计量标为不可用。已有作者标注可注明出处单独展示，不能用改变总体或统计定义得到的数值替代"
                     + "；统一内部文件名：`figure_ref/original_figure.png`、`example_output/preview.png`、`example_output/preview.pdf`；\n"
@@ -3556,6 +3569,7 @@ class ReActToolAgent:
         if isinstance(self.provider, OpenAIProvider):
             self.provider.start_usage_window(max_reported_tokens)
         self._shown_pairs.clear()
+        self._shown_references.clear()
         self._budget = StepBudget(max_pipeline_steps)
         self._case = case
         self._source_panel = panel

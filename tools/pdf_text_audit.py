@@ -24,6 +24,8 @@ from typing import Any
 
 from PIL import Image, ImageDraw, ImageFont
 
+from tools.radial_layout import radial_capacity
+
 
 def _load_font(size: int = 15) -> ImageFont.ImageFont:
     for candidate in (
@@ -188,14 +190,41 @@ def _is_numeric_tick(text: str) -> bool:
     return cleaned.replace(".", "", 1).isdigit()
 
 
-def _baseline_runs(line: dict, direction: tuple[float, float]):
+# Allow for PDF writers that round the two components of a text matrix.
+_SAME_DIRECTION = math.cos(math.radians(0.25))
+
+
+def _trace_directions(page) -> dict:
+    """Recover individual baselines lost when rawdict coalesces nearby text.
+
+    Keep rawdict's character bounds and reading order. A trace may include
+    overprints or omit synthetic spaces, so never zip the two extraction APIs.
+    """
+    directions = {}
+    try:
+        for span in page.get_texttrace():
+            dx, dy = span["dir"]
+            length = math.hypot(dx, dy)
+            if not length:
+                continue
+            direction = dx / length, dy / length
+            for code, _, (x, y), *_ in span["chars"]:
+                key = code, round(x, 2), round(y, 2)
+                if directions.setdefault(key, direction) != direction:
+                    directions[key] = None  # Ambiguous overprint, use the raw line.
+    except (AttributeError, RuntimeError, TypeError, ValueError, KeyError):
+        return {}
+    return directions
+
+
+def _baseline_runs(line: dict, direction: tuple[float, float], trace_dirs=None):
     """Separate neighboring labels that MuPDF grouped into one text line.
 
     Even a single span can contain two rotated ticks. Compare glyph origins
     along the main baseline normal, ignoring ordinary advance, font
     changes at the same height and smaller inline sub/superscripts.
     """
-    ux, uy = direction
+    run_dir = direction
     run = []
     base_size = 0.0
     base_line = 0.0
@@ -204,16 +233,27 @@ def _baseline_runs(line: dict, direction: tuple[float, float]):
         for char in span.get("chars", []):
             if char["c"].strip():
                 x, y = char["origin"]
+                traced = None
+                if trace_dirs and len(char["c"]) == 1:
+                    traced = trace_dirs.get((ord(char["c"]), round(x, 2), round(y, 2)))
+                if not base_size:
+                    run_dir = traced or direction
+                ux, uy = run_dir
                 baseline = ux * y - uy * x
                 similar_size = min(size, base_size) >= 0.9 * max(size, base_size)
-                tolerance = (0.2 if similar_size else 0.75) * max(size, base_size)
+                # A changed angle alone can be ordinary curved lettering.
+                # Require an actual step perpendicular to the baseline too.
+                turned = traced and ux * traced[0] + uy * traced[1] < _SAME_DIRECTION
+                tolerance = (0.2 if similar_size or turned else 0.75) * max(size, base_size)
                 if base_size and abs(baseline - base_line) > max(0.1, tolerance):
                     yield run
                     run = []
                     base_size = 0.0
+                    run_dir = traced or direction
+                    baseline = run_dir[0] * y - run_dir[1] * x
                 if size > base_size:
                     base_line, base_size = baseline, size
-            run.append({**char, "_size": size})
+            run.append({**char, "_size": size, "_dir": run_dir})
     if run:
         yield run
 
@@ -275,7 +315,7 @@ def _merge_inline_superscript_lines(labels: list[dict[str, Any]]) -> list[dict[s
                 if used[j] or _is_annotation_marker(b["text"]):
                     continue
                 dot = g_dir[0] * b["dir"][0] + g_dir[1] * b["dir"][1]
-                if dot < 0.998:
+                if dot < _SAME_DIRECTION:
                     continue
                 b_size = b["font_size"]
                 # Must be a genuinely smaller superscript/subscript (or base of one)
@@ -534,6 +574,7 @@ def audit_pdf_text_collisions(
         page = doc[0]
         pw, ph = float(page.rect.width), float(page.rect.height)
         raw = _page_text(page, fitz, raw=True)
+        trace_dirs = _trace_directions(page)
         try:
             edge_ink = _edge_ink(page, raw, fitz)
         except (RuntimeError, ValueError, AttributeError):
@@ -551,14 +592,15 @@ def audit_pdf_text_collisions(
             dx, dy = line.get("dir", (1.0, 0.0))
             norm = math.hypot(dx, dy) or 1.0
             direction = (dx / norm, dy / norm)
-            for chars in _baseline_runs(line, direction):
+            for chars in _baseline_runs(line, direction, trace_dirs):
                 text = "".join(char["c"] for char in chars).strip()
                 if not text:
                     continue
-                corners, aabb = _chars_obb(direction, chars, tuple(line["bbox"]))
+                run_dir = next(char["_dir"] for char in chars if char["c"].strip())
+                corners, aabb = _chars_obb(run_dir, chars, tuple(line["bbox"]))
                 raw_labels.append({
                     "text": text,
-                    "dir": direction,
+                    "dir": run_dir,
                     "chars": chars,
                     "corners": corners,
                     "bbox": aabb,
@@ -651,6 +693,7 @@ def audit_pdf_text_collisions(
             "page_clearance_pt": {"left": round(x0, 2), "right": round(pw - x1, 2),
                                   "top": round(y0, 2), "bottom": round(ph - y1, 2)},
         }
+    capacity = radial_capacity(labels, hits, pw, ph)
     moves = []
     for key in sorted(affected, key=lambda key: hits[key], reverse=True)[:8]:
         move = suggest_text_move(affected[key], labels, pw, ph)
@@ -672,6 +715,7 @@ def audit_pdf_text_collisions(
         "stroke_label_hints": _stroke_label_hints(labels, strokes),
         "shared_anchors": list(shared.values()),
         "candidate_moves": moves,
+        **({"radial_capacity": capacity} if capacity else {}),
     }
 
 

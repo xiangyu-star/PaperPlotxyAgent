@@ -15,6 +15,7 @@ from pathlib import Path
 
 
 STAGE_REFERENCES = {
+    "radial_layout": ["references/radial-layout.md"],
     "source_discovery": [
         "references/source-and-evidence-model.md",
         "references/workflow-and-decision-gates.md",

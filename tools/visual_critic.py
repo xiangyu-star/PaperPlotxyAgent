@@ -30,6 +30,7 @@ from providers.llm_provider import APIError, QuotaExhausted, TokenBudgetReached
 from tools.crop_context import equal_width_typography, source_context
 from tools.pdf_text_audit import audit_pdf_text_collisions, render_text_collision_grid
 from tools.rule_geometry import rule_geometry
+from tools.radial_layout import ring_comparison
 
 
 # Apply the same floors to early PASS and late convergence. Never infer quality
@@ -438,6 +439,7 @@ def build_visual_diff_artifacts(
     return {
         "metrics": {
             "canvas_size": [cw, ch],
+            **ring_comparison(gen_raw, ref_raw),
             "orientation": orientation_check(gen_img, ref_img),
             "color_centers_pct_xy_from_top_left": {
                 "generated": color_layout(gen_arr), "reference": color_layout(ref_arr),
@@ -565,6 +567,8 @@ def critique_figure_pair(
             )
 
     text_audit_summary = {
+        **({"radial_capacity": {k: v for k, v in text_audit["radial_capacity"].items()
+                                if k != "next_check"}} if text_audit.get("radial_capacity") else {}),
         "available": text_audit.get("available", False),
         "total_labels": text_audit.get("total_labels", 0),
         "collision_count": text_audit.get("collision_count", 0),
@@ -616,6 +620,11 @@ def critique_figure_pair(
     user_prompt += ("\nInspect all seven dimensions independently. Minimum scores for a pass: "
                     + json.dumps(SCORE_FLOORS) + ". For each below minimum, supply a visible "
                     "defect with its location and correction. Never raise a score to fit a threshold.")
+    if diff_info["metrics"].get("ring_geometry"):
+        user_prompt += (
+            "\nFor the ring, check arc allocation, gaps, direction, track order, axis extents, label "
+            "alignment and text clearance. Inspect individual sector titles for internal clipping. "
+            "Only flag visible defects. Pixel counts cannot establish membership, significance or a sample size.")
     if table_witness:
         evidence = {k: table_witness[k] for k in
                     ("rows", "groups", "order", "rank", "columns", "counts", "scope")}
