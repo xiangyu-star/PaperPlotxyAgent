@@ -42,6 +42,24 @@ class ProviderProgressTests(unittest.TestCase):
             self.assertNotIn(marker, raw)
         return json.loads(raw)
 
+    @patch("providers.openai_provider.requests.post")
+    def test_responses_preserves_optional_fields_without_relaxing_model_check(self, post):
+        post.return_value = reply(200)
+        with patch.dict(os.environ, {"OPENAI_STRICT_MODEL": "1"}), patch("providers.openai_provider.load_dotenv"):
+            provider = OpenAIProvider(api_key="fixture", base_url="https://fixture.invalid/responses",
+                                      model="gpt-6.2-sol", reasoning_effort="high")
+        schema = {"type": "object", "required": ["path"],
+                  "properties": {"path": {"type": "string"}, "context": {"type": "object"}}}
+        tools = [{"type": "function", "function": {"name": "optional", "parameters": schema}},
+                 {"type": "function", "function": {"name": "fixed", "strict": True, "parameters": {
+                     "type": "object", "properties": {}, "required": [], "additionalProperties": False}}}]
+        provider.chat_with_tools([{"role": "user", "content": "test"}], tools=tools)
+        payload = post.call_args.kwargs["json"]
+        self.assertEqual([t["strict"] for t in payload["tools"]], [False, True])
+        self.assertEqual(payload["tools"][0]["parameters"], schema)
+        self.assertTrue(provider.strict_model)
+        self.assertEqual(provider.usage["verified_responses"], 1)
+
     def test_real_wait_boundaries_are_timed_without_publishing_content_or_new_steps(self):
         responses = iter((requests.ReadTimeout("private-read"), requests.ConnectionError("private-host"),
                           reply(429), reply(200)))

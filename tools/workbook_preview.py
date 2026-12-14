@@ -8,6 +8,14 @@ from xml.etree import ElementTree
 from openpyxl import load_workbook
 
 
+def _missing_sheet(names, member, kind):
+    """Return verified alternatives in the failed call. Never substitute another panel."""
+    return {"ok": False, "format": kind, "member": member, "sheet_count": len(names),
+            "names": list(names)[:200], "names_truncated": len(names) > 200, "previews": [],
+            "error": "Worksheet not found. Use an exact name from this index. Do not guess aliases or "
+                     "substitute an adjacent panel. If truncated, inspect the full index locally."}
+
+
 def workbook_inventory(entries: list[str]) -> dict:
     """Index all direct files, even if the download receipt truncates its member list."""
     books = [s for s in entries if s.lower().endswith((".xls", ".xlsx"))
@@ -30,7 +38,7 @@ def _legacy_preview(data, member, sheet, start_row, start_column):
     try:
         names = book.sheet_names()
         if sheet and sheet not in names:
-            raise ValueError("Worksheet not found. Omit sheet to list names.")
+            return _missing_sheet(names, member, "xls")
         preview = []
         for name in ([sheet] if sheet else names[:6]):
             ws = book.sheet_by_name(name)
@@ -56,7 +64,7 @@ def _large_workbook_index(parts, member, sheet):
     root = ElementTree.fromstring(parts.read(info))
     names = [s.get("name", "") for s in root.findall("./{*}sheets/{*}sheet")]
     if not names or (sheet and sheet not in names):
-        raise ValueError("Worksheet not found.")
+        return _missing_sheet(names, member, "xlsx")
     return {"ok": True, "format": "xlsx", "member": member, "sheet_count": len(names),
             "names": names[:200], "previews": [], "index_only": True,
             "note": "Expanded workbook exceeds 256 MiB. Sheet index only. Use a streaming script for cells."}
@@ -102,7 +110,7 @@ def workbook_preview(path: Path, member: str = "", sheet: str = "", start_row: i
     try:
         sheets = {s.title: s for s in book.worksheets}
         if sheet and sheet not in sheets:
-            raise ValueError("Worksheet not found. Omit sheet to list names.")
+            return _missing_sheet(sheets, member, "xlsx")
         names = [sheet] if sheet else list(sheets)[:6]
         preview = []
         for name in names:

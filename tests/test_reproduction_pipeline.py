@@ -349,7 +349,12 @@ class ReproductionTests(unittest.TestCase):
         result = workbook_preview(path)
         self.assertEqual(result["format"], "xlsx")
         self.assertEqual(result["previews"][0]["sample"][1][:2], ["second", "42"])
+        missing = workbook_preview(path, sheet="Sheet 2")
+        self.assertFalse(missing["ok"])
+        self.assertEqual(missing["names"], ["Sheet"])
+        self.assertFalse(missing["previews"])
         with zipfile.ZipFile(path) as parts:
+            self.assertEqual(_large_workbook_index(parts, "", "Other"), missing)
             info = _large_workbook_index(parts, "", "")
             self.assertTrue(info["index_only"])
             self.assertEqual(info["names"], ["Sheet"])
@@ -372,6 +377,11 @@ class ReproductionTests(unittest.TestCase):
         self.assertEqual(result["previews"][0]["sample"], [[None, "42"]])
         ws.row_values.assert_called_once_with(1, 2, 14)
         book.release_resources.assert_called_once()
+        with patch.dict(sys.modules, {"xlrd": legacy}):
+            missing = workbook_preview(path, sheet="Unknown")
+        self.assertFalse(missing["ok"])
+        self.assertEqual(missing["names"], ["Data"])
+        self.assertEqual(book.release_resources.call_count, 2)
 
     def test_workbook_preview_reads_selected_cells_inside_job_zip_only(self):
         from openpyxl import Workbook
@@ -1504,6 +1514,18 @@ class ReproductionTests(unittest.TestCase):
         self.assertFalse(GEOMETRY_PATTERN.search(_stage_excerpt(stage, text)))
         self.assertEqual(_stage_excerpt(stage, "short"), "short")
 
+    def test_discovery_keeps_routine_and_worksheet_instead_of_empty_headings(self):
+        from agent.react_tool_agent import _stage_excerpt
+        answer = ("STATUS: APPROXIMATE_PUBLIC_RECONSTRUCTION\n" + "inventory\n" * 210
+                  + "#### AUTHOR_DERIVED\nworksheet：Direction Matrix\n"
+                  + "仅是展示子集，不能替代检验总体。\njobs/case/_work/repo/plots/draw.R\n"
+                  + "#### PUBLIC_RECONSTRUCTION\n" + "catalogue\n" * 420)
+        result = _stage_excerpt("stage1_discovery", answer)
+        self.assertLessEqual(len(result), 4000)
+        for part in ("Direction Matrix", "不能替代检验总体", "repo/plots/draw.R"):
+            self.assertIn(part, result)
+        self.assertNotIn("#### AUTHOR_DERIVED", result)
+
     def test_resume_revalidates_scope(self):
         agent = ReActToolAgent(project_root=self.root, provider=Mock())
         (self.work / "inputs.tsv").write_text("x")
@@ -1783,6 +1805,29 @@ class ReproductionTests(unittest.TestCase):
                    side_effect=[audit(12, 0), audit(8, 0), audit(2, 1)]):
             result = compare_label_layouts(path, [path, path])
             self.assertEqual(result["best_index"], 0)
+
+        def wheel(count, measured=64, expected=64):
+            return {**audit(0, 0), "radial_capacity": {
+                "radial_labels": expected,
+                "ink": {"available": count is not None, "contact_count": count, "label_count": measured}}}
+
+        with patch("tools.pdf_text_audit.audit_pdf_text_collisions",
+                   side_effect=[wheel(7), wheel(None), wheel(2), wheel(0),
+                                {**wheel(0), "internal_clip_warnings": [{"edge": "left"}]}]):
+            result = compare_label_layouts(path, [path, path, path, path])
+            self.assertEqual(result["best_index"], 2)
+            self.assertIsNone(result["results"][0]["radial_ink_contacts"])
+            self.assertEqual(result["results"][3]["internal_clip_warnings"], 1)
+        with patch("tools.pdf_text_audit.audit_pdf_text_collisions",
+                   side_effect=[wheel(7), wheel(0, 2), wheel(0, 64, 80), wheel(3)]):
+            result = compare_label_layouts(path, [path, path, path])
+            self.assertEqual(result["best_index"], 2)
+            self.assertEqual(result["results"][0]["radial_ink_labels"], 2)
+        with patch("tools.pdf_text_audit.audit_pdf_text_collisions",
+                   side_effect=[{**wheel(0), "internal_clip_warnings": [{"edge": "right"}]},
+                                wheel(0), {**wheel(0), "internal_clip_check_complete": True}]):
+            result = compare_label_layouts(path, [path, path])
+            self.assertEqual(result["best_index"], 1)
 
     def test_compare_layouts_ignores_missing_labels_and_other_cases(self):
         import pymupdf

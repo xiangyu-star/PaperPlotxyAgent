@@ -283,8 +283,63 @@ def _ink_grid(image, info, background, tolerance, bins):
                    round(float(kept[x0:x1].sum()) / area, 6))
 
 
+def _ring_tables(image, info, output, fractions):
+    """Report visible boundaries and optional within-cell colours, never guessed categories."""
+    from tools.radial_layout import ring_evidence
+    if fractions is not None and (
+            not isinstance(fractions, list) or not 1 <= len(fractions) <= 12
+            or not all(type(x) in (float, int) and .1 <= x <= 1.1 for x in fractions)
+            or len(set(fractions)) != len(fractions)):
+        raise ValueError("Choose 1 to 12 distinct track radii from 0.1 to 1.1 times the fitted outer radius.")
+    ring = ring_evidence(image, include_positions=True)
+    positions = ring.pop("positions", [])
+    if ring:
+        info["ring_geometry"] = ring
+        info["ring_scope"] = ("Measured on this crop, clockwise from top. Angles may cross zero. "
+                              "Check the original selection and sector widths. Gaps and divisions are "
+                              "display features only. They cannot identify observations or significance.")
+    if fractions:
+        info["ring_tracks"] = fractions
+        if not positions:
+            info["ring_track_note"] = "No stable cell boundaries in this crop. No track readings returned."
+    if not positions:
+        return
+    fields = ["cell_index", "group_index", "index_in_group", "start_deg", "center_deg", "end_deg"]
+    output["ring_cells"] = (fields, ([cell[k] for k in fields] for cell in positions))
+    if not fractions:
+        return
+    import numpy as np
+
+    cx, cy = (pct * size / 100 for pct, size in zip(ring["center_pct_xy"], image.size))
+    rx, ry = ring["radii_px_xy"]
+    step = info["units_per_pixel"]
+    left, top = info["origin"]
+    pixels = np.asarray(image)
+    rows = []
+    for cell in positions:
+        theta = math.radians(cell["center_deg"])
+        ux, uy = math.sin(theta), -math.cos(theta)
+        rim = 1 / math.hypot(ux / rx, uy / ry)
+        for fraction in fractions:
+            x, y = cx + ux * rim * fraction, cy + uy * rim * fraction
+            ix, iy = math.floor(x), math.floor(y)
+            if not (1 <= ix < image.width - 1 and 1 <= iy < image.height - 1):
+                continue
+            patch = pixels[iy-1:iy+2, ix-1:ix+2]
+            rgb = np.median(patch, axis=(0, 1)).astype(int)
+            spread = int(np.max(np.ptp(patch, axis=(0, 1))))
+            rows.append([cell["cell_index"], fraction, round(left + step*x, 4), round(top + step*y, 4),
+                         "#%02X%02X%02X" % tuple(rgb), spread])
+    info["ring_track_note"] = (
+        "Use only calibrated track midlines. Join on cell_index. Coordinates use source units. RGB is "
+        "the median of a 3x3 pixel patch. Large channel range can indicate an edge or mixed colours. "
+        "Off-canvas patches are omitted. Verify the legend, track order and ambiguous cells before use.")
+    output["ring_samples"] = (["cell_index", "radius_fraction", "source_x", "source_y",
+                               "median_rgb", "max_channel_range"], rows)
+
+
 def measure_panel(work: Path, path: Path, *, page=1, clip=None, colour="", tolerance=12, background="",
-                  profile_bins=None):
+                  profile_bins=None, ring_tracks=None):
     work = work.resolve()
     path = path.resolve()
     relative = path.relative_to(work)
@@ -301,12 +356,7 @@ def measure_panel(work: Path, path: Path, *, page=1, clip=None, colour="", toler
         if page != 1:
             raise ValueError("Specify a page only for PDF input.")
         image, info, paths, labels, images = _raster_region(path, clip)
-    from tools.radial_layout import ring_evidence
-    ring = ring_evidence(image)
-    if ring:
-        info["ring_geometry"] = ring
-        info["ring_scope"] = ("Measured on this crop. Check the original selection and sector widths. "
-                              "Gaps and divisions are display features only, not observations.")
+    _ring_tables(image, info, output, ring_tracks)
     if profile_bins is not None:
         if (not background or clip is None or not isinstance(profile_bins, list) or len(profile_bins) != 2
                 or any(type(n) is not int or not 1 <= n <= 160 for n in profile_bins)

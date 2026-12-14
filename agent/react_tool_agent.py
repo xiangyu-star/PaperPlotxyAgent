@@ -53,8 +53,8 @@ from tools.notebook_report_renderer import (
 )
 from tools.repo_checkout import checkout, checkout_info
 from tools.repo_scanner import figure_key, find_figure, scan_repository
-from tools.planner_view import (measurement_message, prepare_source_panel, preview_message,
-                                reference_message, source_panel_message)
+from tools.planner_view import (downloaded_overview, measurement_message, prepare_source_panel, preview_message,
+                                reference_message, source_panel_message, unique_overview)
 from tools.source_document import prepare_source_pdf
 from tools.published_panel import LABEL_FIELDS, measure_panel, pdf_labels
 from tools.parameter_bindings import r_lookup_hints
@@ -372,6 +372,10 @@ def build_default_registry(
     registry = ToolRegistry()
     bridge = BackendSkillBridge(root)
     _vision_provider_holder: list[OpenAIProvider | None] = [provider]
+
+    def _preview_disabled() -> bool:
+        usage = getattr(provider, "usage", None)
+        return isinstance(usage, dict) and bool(usage.get("preview_disabled"))
 
     def _active_case() -> Path:
         if registry.active_work is None:
@@ -719,6 +723,20 @@ def build_default_registry(
             return {"error": "Access denied: reading .env files is forbidden."}
         if not p.is_file():
             return {"error": f"File not found: {p}"}
+        if p.suffix.lower() in {".png", ".jpg", ".jpeg"}:
+            if not registry.active_work:
+                return {"ok": False, "error": "Image previews need an active task."}
+            if _preview_disabled():
+                return {"ok": False, "error": "The planner cannot accept images in this session.",
+                        "next_action": "Use the source dimensions and caption. Check the saved crop in visual review."}
+            if registry.measurement_preview:
+                return {"ok": False, "error": "One image is already queued for the next planner turn."}
+            if p not in registry.image_downloads:
+                return {"ok": False, "error": "Only images downloaded by download_to_job in this run can be previewed.",
+                        "next_action": "On resume, verify the source and save the panel crop for automatic inspection."}
+            registry.measurement_preview = downloaded_overview(registry.active_work, p, registry.image_downloads)
+            return {"ok": True, **registry.measurement_preview[1],
+                    "note": "Full sheet queued for the next planner turn. Verify panel boundaries first."}
         start = max(1, int(start_line))
         end = min(start + 499, max(start, int(end_line)))
         column = max(1, int(start_column))
@@ -784,7 +802,7 @@ def build_default_registry(
     inspected_pdf_pages = []
 
     def _measure_published_panel(file_path: str, page: int = 1, clip=None, colour: str = "",
-                                 tolerance: int = 12, background: str = "", profile_bins=None):
+                                 tolerance: int = 12, background: str = "", profile_bins=None, ring_tracks=None):
         if not registry.allow_published_geometry or not registry.active_work:
             return {"ok": False, "error": "Published geometry was not enabled for this job."}
         path = _resolve_path(file_path)
@@ -793,8 +811,14 @@ def build_default_registry(
                     "next_action": "Use visual_compare_figures or a local diagnostic script for generated output. "
                                    "Never treat a preview as evidence for the published panel."}
         result, buffer = measure_panel(registry.active_work, path, page=page, clip=clip,
-                                       colour=colour, tolerance=tolerance, background=background, profile_bins=profile_bins)
-        registry.measurement_preview = (buffer, result)
+                                       colour=colour, tolerance=tolerance, background=background, profile_bins=profile_bins,
+                                       ring_tracks=ring_tracks)
+        if _preview_disabled():
+            result["preview_note"] = "Measurement succeeded. The planner cannot accept images in this session."
+        elif registry.measurement_preview:
+            result["preview_note"] = "Measurement succeeded. A previous image remains queued for the next turn."
+        else:
+            registry.measurement_preview = (buffer, result)
         if path.suffix.lower() == ".pdf":
             inspected_pdf_pages.append((path, page))
             del inspected_pdf_pages[:-3]
@@ -908,8 +932,25 @@ def build_default_registry(
             return {"ok": False, "error": "Write the first chunk without append."}
         with target.open("a" if append else "w", encoding="utf-8", newline="") as stream:
             stream.write(content)
-        return {"ok": True, "file_path": str(target), "bytes_written": len(content.encode("utf-8")),
-                "total_bytes": target.stat().st_size}
+        result = {"ok": True, "file_path": str(target), "bytes_written": len(content.encode("utf-8")),
+                  "total_bytes": target.stat().st_size}
+        if (registry.active_work and target.is_relative_to(registry.active_work.resolve())
+                and target.suffix.lower() in {".r", ".py"} and result["total_bytes"] <= 512_000):
+            # Advise at write time. After a timeout a wrapper may already have
+            # deleted the only successful preview to begin its next config.
+            try:
+                source = target.read_text(encoding="utf-8") if append else content
+                if ("--config" in source and re.search(r"\bmain\.(?:py|R)\b", source, re.I)
+                        and re.search(r"\bplot\.(?:py|R)\b", source, re.I)
+                        and re.search(r"\b(?:subprocess\.|system2?\s*\(|Popen\s*\()", source)):
+                    result["replay_hint"] = (
+                        "This wrapper appears to run both entries. Do not clear or overwrite the default output "
+                        "in a replay loop. Run the default main entry once, separately, then inspect it. "
+                        "probe_plot_parameters runs overrides in isolated copies after visual review. "
+                        "build_release_zip checks both clean entries including the empty config.")
+            except (OSError, UnicodeError):
+                pass
+        return result
 
     def _download_to_job(url: str, rel_path: str, max_mb: int = 150, allow_matching_prefix: bool = False) -> dict:
         """Download a public file (Source Data xlsx/tsv/csv, reference figure png, etc.) strictly into jobs/ and record SHA-256."""
@@ -1168,6 +1209,8 @@ def build_default_registry(
                 **({"radial_capacity": result["radial_capacity"]} if result.get("radial_capacity") else {}),
                 "collision_count": result["collision_count"],
                 "clipped_count": result["clipped_count"],
+                **({"internal_clip_warnings": result["internal_clip_warnings"][:6]}
+                   if result.get("internal_clip_warnings") else {}),
                 "label_sizes_pt": result.get("label_sizes_pt", [])[:12],
                 "pairs": [[x["label_a"], x["label_b"]] for x in result.get("top_collisions", [])[:5]],
                 "clipped": [x["text"] for x in result.get("clipped_labels", [])[:5]],
@@ -1933,7 +1976,8 @@ def build_default_registry(
 
     registry.register(
         name="read_local_file",
-        description="Read a specific line range of a local code/README/data file inside the PaperPlotxyAgent workspace (up to 500 lines per call).",
+        description=("Read up to 500 lines from a local code/README/data file. For a PNG/JPEG downloaded "
+                     "by download_to_job this task, show the full figure on the next turn. One image per turn."),
         parameters={
             "type": "object",
             "properties": {
@@ -1994,6 +2038,11 @@ def build_default_registry(
                 "clip": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4,
                          "description": "Left, top, right, bottom in unrotated points or original image pixels."},
                 "colour": {"type": "string", "description": "Optional #RRGGBB to measure vertical spans."},
+                "ring_tracks": {"type": "array", "minItems": 1, "maxItems": 12,
+                                "items": {"type": "number", "minimum": 0.1, "maximum": 1.1},
+                                "description": "Optional calibrated track midlines relative to fitted ring radii. "
+                                               "Inspect ring_geometry and ring_cells first. Returns centre colours "
+                                               "by cell_index when divisions are unambiguous. Verify against the legend."},
                 "profile_bins": {"type": "array", "minItems": 2, "maxItems": 2,
                                  "items": {"type": "integer", "minimum": 1, "maximum": 160},
                                  "description": "Optional [columns, rows] for mean contrast and coverage on a data-only clip. Needs background. Use coarse bins, at least 16 pixels each, up to 4096 total. Never sample counts."},
@@ -2353,14 +2402,23 @@ def _stage_excerpt(stage: str, answer: str) -> str:
             saved.append("STATUS: " + match[1].upper() if marker is STATUS_PATTERN else
                          "INPUT_MODE: PUBLISHED_GEOMETRY")
     terms = re.compile(r"AUTHOR_DERIVED|PUBLIC_RECONSTRUCTION|\b(?:missing|unavailable|omitted|"
-                       r"unpublished|approximate|blocked)\b|缺失|未公开|无法|不可用|未提供|未包含|不包含|近似|缺少", re.I)
-    for line in middle.splitlines():
-        line = line.strip()
-        if (not terms.search(line) or len(line) > 350 or line in saved
-                or "STATUS" in line.upper() or "INPUT_MODE" in line.upper()):
-            continue
-        if sum(len(s) + 1 for s in saved) + len(line) <= 900:
-            saved.append(line)
+                       r"unpublished|approximate|blocked|incomplete|subset)\b|缺失|未公开|无法|不可用|未提供|"
+                       r"未包含|不包含|近似|缺少|不直接|不能|不完整|并非|不是完整|子集|辅助输入", re.I)
+    evidence = re.compile(r"\b(?:worksheet|sheet|member)\s*[:：]|工作表[：:]|"
+                          r"(?:^|/)[^/]+\.(?:r|py|ipynb)\b|\.xlsx?\b|\.tsv\b|\.csv\b", re.I)
+    candidates = [s.strip() for s in middle.splitlines() if 0 < len(s.strip()) <= 350
+                  and not re.search(r"STATUS|INPUT_MODE", s, re.I)]
+    # Reserve space for an exact worksheet and routine path when inventory
+    # headings and repeated provenance keywords would displace the evidence.
+    chosen = set()
+    for pattern, limit in ((terms, 540), (evidence, 900), (terms, 900)):
+        for i, line in enumerate(candidates):
+            if (not pattern.search(line) or line in chosen or line in saved
+                    or line.lstrip("# -*") in ("AUTHOR_DERIVED", "PUBLIC_RECONSTRUCTION")):
+                continue
+            if sum(len(s) + 1 for s in [*saved, *chosen]) + len(line) <= limit:
+                chosen.add(line)
+    saved.extend(line for line in dict.fromkeys(candidates) if line in chosen)
     detail = "，详见 _work/stage_handoff.json 的 source_notes" if stage == "stage1_discovery" else ""
     return "\n".join([head, f"…（中段仅节选材料边界{detail}）", *saved, "…（交接结论）", tail])
 
@@ -2907,6 +2965,9 @@ class ReActToolAgent:
         if budget and isinstance(self.provider, OpenAIProvider) and kwargs.get("tools") and kwargs.get("tool_choice") != "none":
             kwargs["staged_planning"] = True
         measurement = self.registry.measurement_preview if isinstance(self.registry, ToolRegistry) else None
+        if (measurement and isinstance(self.provider, OpenAIProvider)
+                and getattr(self.provider, "usage", {}).get("preview_disabled")):
+            self.registry.measurement_preview = measurement = None
         if (budget and self._case and (budget.stage == "stage2_reconstruction" or measurement or
                 (budget.stage == "stage1_discovery" and self._source_panel and not any(
                     event.get("event") == "source_panel_attempt" for event in budget.events)))
@@ -2917,7 +2978,7 @@ class ReActToolAgent:
             if measurement:
                 preview = measurement_message(*measurement, responses=responses)
                 self.registry.measurement_preview = None
-                event = "published_panel_preview"
+                event = "source_overview" if measurement[1].get("overview_only") else "published_panel_preview"
             elif budget.stage == "stage1_discovery":
                 preview = source_panel_message(Path(self._case) / "_work", self._source_panel, responses=responses)
                 event = "source_panel_attempt"
@@ -3124,7 +3185,23 @@ class ReActToolAgent:
         if self._budget.stage != "stage2_reconstruction":
             deferred.add("compare_label_layouts")
             deferred.add("probe_plot_parameters")
-        return [tool for tool in tools if tool["function"]["name"] not in deferred]
+        offered = []
+        for tool in tools:
+            fn = tool["function"]
+            if fn["name"] in deferred:
+                continue
+            if fn["name"] == "visual_critique_figures" and isinstance(self.registry, ToolRegistry):
+                # Some Responses gateways require every advertised object.
+                # The first visual must run without a table or planner narrative.
+                # Copy the nested schema so a later valid query stays available.
+                params = fn["parameters"]
+                omit = {"figure_context", "round_index"}
+                if not self.registry.table_downloads or not self._budget.can_request_table_review():
+                    omit.add("table_check")
+                props = {k: v for k, v in params["properties"].items() if k not in omit}
+                tool = {**tool, "function": {**fn, "parameters": {**params, "properties": props}}}
+            offered.append(tool)
+        return offered
 
     def chat_turn(self, user_message: str, verbose: bool = True) -> dict:
         """Append a user turn to the ongoing conversation and run the ReAct tool loop."""
@@ -3150,6 +3227,20 @@ class ReActToolAgent:
             remaining = self.max_steps - step + 1
             if budget and budget.stage == "stage1_discovery" and budget.used - budget.stage_start in (13, 30):
                 guidance += self._recovery.hint(self._case / "_work", self._allow_geometry)
+            if budget and self._case and budget.stage == "stage2_reconstruction" and (
+                    budget.used - budget.stage_start in (8, 14, 20, 26)):
+                root = self._case / "package"
+
+                def nonempty(path):
+                    try:
+                        return path.resolve() == path and path.is_file() and path.stat().st_size > 0
+                    except (OSError, RuntimeError):
+                        return False
+
+                guidance += budget.before_first_render(
+                    has_reference=nonempty(root / REFERENCE_PNG),
+                    has_input=any(nonempty(p) for p in (root / "example_input").glob("*")),
+                    has_preview=nonempty(root / PREVIEW_PNG) and nonempty(root / PREVIEW_PDF))
             if self._active_figure and remaining == 4:
                 guidance += ("本轮窗口还剩 4 步。优先验证已写的脚本和本阶段结果。"
                              "保留已核准的图，明确未完成的工作。")
@@ -3254,6 +3345,9 @@ class ReActToolAgent:
                     # A rejected table query never reached the critic. Preserve both
                     # the previous availability state and any script awaiting execution.
                     table_rejected = isinstance(outcome, dict) and outcome.get("failure_kind") == "table_check_rejected"
+                    if table_rejected and fn_name == "visual_critique_figures":
+                        guidance += ("查表未执行。下一次常规视觉复核只传 generated_image、reference_image、output_dir "
+                                     "三个路径，完整省略 table_check 字段，不能填空表、空串或占位名称。")
                     if budget and fn_name == "visual_critique_figures" and not table_rejected:
                         if not invalid_call:
                             pending_scripts.clear()
@@ -3509,7 +3603,9 @@ class ReActToolAgent:
                     f"请严格把所有下载的源数据、参考图、克隆仓库和预处理脚本放在 jobs/{slug}/_work/ 下。\n"
                     "自主完成：1) 锁定 DOI/PMCID 与图注；2) 查找并下载官方参考图与 Source Data / 附表；"
                     "直接读取 saved_xml 或 saved_html。ZIP 看 workbook_count，仅对 Excel 文件调用 inspect_workbook，包内表格指定 member。先核实网页有表格还是图片；"
-                    "3) 找到作者发布的目标绘图脚本，完整阅读并记录其核心绘图 API、输入要求与统计逻辑。若已下载对应版本的脚本和数据，按需补齐依赖，避免重复克隆上游工具。"
+                    "3) 找到作者发布的目标绘图脚本，核对最终实参以及筛选、排序和计数的辅助函数定义。"
+                    "注意阈值和按组排名、最少保留量可能同时生效。交接时简列脚本路径、确切表名与数据范围。"
+                    "若已下载对应版本的脚本和数据，按需补齐依赖，避免重复克隆上游工具。"
                     "逐面板核对必要输入。辅助材料的读取失败应单独记录，不能中断独立可验证的目标数据处理。"
                     "交接结尾简列各图层的可用文件、缺失输入、作者方法和不能重算的统计量。不得把筛选后的展示子集当作检验背景。\n"
                     "4) **自主决定数据路径（严禁停下来让用户选方案）**：\n"
@@ -3532,14 +3628,19 @@ class ReActToolAgent:
                     + (f"（reference_package='{reference_package}'）" if reference_package else "")
                     + "。原图已核实时，在同次调用的 layout_plan 写明分面及图例位置、方向顺序、配色与遮挡关系，"
                     "列出两三个可量取的锚点，如首末行位置、刻度间距或环形缺口方向。未核实时先看原图再编码，勿猜测。"
+                    "用 read_local_file 直接查看本次下载的 PNG/JPEG 完整图件，不需输出字符画。"
                     "先单独生成并查看原图裁片，再写绘图函数。首图和修订稿按这些锚点核对，若计划与原图冲突则以原图为准。"
                     "环图先读 get_skill_guidance(stage='radial_layout')。相邻面板即使列名相同，也要检查作者的筛选和分组是否一致。"
                     "图含统计标记时，先核对作者的检验总体、抽样规则、尾部和阈值。仅有筛选结果时，保留可证实的绘图层，"
                     "无法重算的统计量标为不可用。已有作者标注可注明出处单独展示，不能用改变总体或统计定义得到的数值替代"
                     + "；统一内部文件名：`figure_ref/original_figure.png`、`example_output/preview.png`、`example_output/preview.pdf`；\n"
                     "2) 有作者脚本时沿用其核心绘图原语和统计逻辑。按已核实的原图还原图层、轨道、分面和顺序。设计并真实接入 **80–100 个有意义的 PlotXY 参数**，将实际参数逐项写到 backend_contract.json 的 parameters 数组（name、group、default、type、meaning、meaning_cn），移除模板占位参数（分 >=5 组），默认不画论文子图角标（`panel_tag=''`），普通轴线和边框默认 0.5–0.75 pt，按原图独立校准强调分隔线的可见粗细，核对相邻图层是否遮住边界的一半；\n"
-                    "3) 确保 plot 的 --config 支持外部空 JSON 对象 {} 使用默认值，两个入口均能在空 example_output 中独立复现。将测试覆盖值写入工作目录 _work/overrides.json，跑通默认入口与 `--config ../_work/overrides.json` 回放。默认图通过视觉复核后用 probe_plot_parameters 一次抽查 2–4 项有代表性的视觉参数，优先检查容易混淆的同名前缀、图层颜色与字号。修图时只按需要诊断可疑绑定，避免逐轮重复整批试绘。用 context 固定必要开关。若无变化，先核对数据覆盖与取整，再检查绑定。只报告当前版本实测项，最后核对默认出图及关键数据表；\n"
-                    "4) 先在完整原图上核对目标边界，保留旋转轴标题、图例、单位和全部子图。需要去掉角标时只排除角标，不能连同整列或整行裁掉。在工作目录保留完整原图，记录裁切坐标。使用 PDF 时先用 read_local_pdf 的 layout_page 查看目标页，优先按 4 倍分辨率原样渲染裁区并核对边界文字。**强制执行多模态视觉自检闭环**：调用 `visual_critique_figures(generated_image='jobs/" + slug + "/package/example_output/preview.png', reference_image='jobs/" + slug + "/package/figure_ref/original_figure.png', output_dir='jobs/" + slug + "/_work/visual_audit', round_index=1, ...)`；"
+                    "3) 确保 plot 的 --config 支持外部空 JSON 对象 {} 使用默认值，两个入口均能在空 example_output 中独立复现。"
+                    "准备数据与裁片后单独运行一次 main，复杂图设 timeout_seconds=300。先复核这张默认图，不在同一脚本循环清空输出和重绘。"
+                    "默认图通过视觉复核后，用 probe_plot_parameters 在隔离目录执行 --config 回放，一次抽查 2–4 项有代表性的视觉参数，"
+                    "优先检查容易混淆的同名前缀、图层颜色与字号。用 context 固定必要开关。若无变化，先核对数据覆盖与取整，再检查绑定。"
+                    "只报告当前版本实测项，核对默认出图和关键数据表。发布工具另行从解压副本验证默认和空配置入口；\n"
+                    "4) 先在完整原图上核对目标边界，保留旋转轴标题、图例、单位和全部子图。需要去掉角标时只排除角标，不能连同整列或整行裁掉。在工作目录保留完整原图，记录裁切坐标。使用 PDF 时先用 read_local_pdf 的 layout_page 查看目标页，优先按 4 倍分辨率原样渲染裁区并核对边界文字。正式视觉复核只需三个路径。调用 `visual_critique_figures(generated_image='jobs/" + slug + "/package/example_output/preview.png', reference_image='jobs/" + slug + "/package/figure_ref/original_figure.png', output_dir='jobs/" + slug + "/_work/visual_audit')`；"
                     "根据差异热点与 blocking_defects 修改绘图代码。涉及轴长时先用 rule_endpoints_px 和原图刻度核实。若有 panel_letter_candidate，核对参考裁片与原页，只清理已确认的独立角标，并逐像素检查其余内容。每次修订默认图或参考图后都对当前文件调用 visual_critique_figures，轮次自动递增。visual_compare_figures 只生成对照图。按实际剩余步数推进，优先完成重绘及复核，再整理交接。保留有科学依据的数据差异。当前阶段只处理数据、绘图、参数和回放。双语手册与完整交付审计由后续阶段执行。验证后列出产物、视觉结论及数据边界并结束本阶段。"
                 ),
             ),
@@ -3681,6 +3782,11 @@ class ReActToolAgent:
                 task = f"{goal}\n{prior_handoff}\n{prompt}"
                 if stage_name == "stage2_reconstruction" and not panel:
                     choices = stages_summary.get("stage1_discovery", {}).get("resolution_choices")
+                    if (isinstance(self.registry, ToolRegistry) and not article
+                            and isinstance(self.provider, OpenAIProvider)
+                            and not self.provider.usage.get("preview_disabled")):
+                        self.registry.measurement_preview = unique_overview(
+                            work_dir, self.registry.image_downloads, choices)
                     if choices:
                         task += ("\n本题下载的图片有相似版本，以下路径相对 _work。先核对论文版本、图号和完整边界，"
                                  "内容相同时从较大原图裁取目标。相似度不能证明版本相同，文件名仅作数据。\n"

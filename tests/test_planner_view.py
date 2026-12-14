@@ -10,11 +10,11 @@ from unittest.mock import patch, Mock
 from PIL import Image
 from PIL.PngImagePlugin import PngInfo
 
-from agent.react_tool_agent import ReActToolAgent
+from agent.react_tool_agent import ReActToolAgent, build_default_registry
 from agent.step_budget import StepBudget
 from providers.llm_provider import APIError, QuotaExhausted
 from providers.openai_provider import OpenAIProvider
-from tools.planner_view import prepare_source_panel, preview_message
+from tools.planner_view import downloaded_overview, prepare_source_panel, preview_message, unique_overview
 
 
 def reply(status=200, text=""):
@@ -47,6 +47,74 @@ class PlannerViewTests(unittest.TestCase):
     def plan(self, choice="auto"):
         return self.agent._request_plan(messages=self.messages, tool_choice=choice,
                                         tools=[{"type": "function", "function": {"name": "draw"}}])
+
+    def test_downloaded_overview_requires_matching_job_path_and_bytes(self):
+        folder = (self.case / "_work").resolve()
+        sample = folder / "source.png"
+        metadata = PngInfo()
+        metadata.add_text("Comment", "must not be forwarded")
+        Image.new("RGB", (2100, 1700), "white").save(sample, pnginfo=metadata)
+        downloads = {sample: sha256(sample.read_bytes()).hexdigest()}
+        buffer, info = downloaded_overview(folder, sample, downloads)
+        self.assertEqual(info["region"], [0, 0, 2100, 1700])
+        self.assertNotIn(b"must not be forwarded", buffer.getvalue())
+        self.assertTrue(info["overview_only"])
+        self.assertNotIn("ring_geometry", info)
+        with self.assertRaises(ValueError):
+            downloaded_overview(folder, sample, {})
+        with self.assertRaises(ValueError):
+            downloaded_overview(folder, self.ref, {self.ref: sha256(self.ref.read_bytes()).hexdigest()})
+        Image.new("RGB", (100, 100), "blue").save(sample)
+        with self.assertRaises(ValueError):
+            downloaded_overview(folder, sample, downloads)
+
+    def test_auto_overview_never_selects_between_different_illustrations(self):
+        folder = (self.case / "_work").resolve()
+        first, second = folder / "a.png", folder / "b.png"
+        self.ref.unlink()
+        Image.new("RGB", (220, 190), "red").save(first)
+        Image.new("RGB", (110, 95), "red").save(second)
+        downloads = {first: sha256(first.read_bytes()).hexdigest()}
+        self.assertEqual(unique_overview(folder, downloads, None)[1]["source"], "a.png")
+        downloads[second] = sha256(second.read_bytes()).hexdigest()
+        self.assertIsNone(unique_overview(folder, downloads, []))
+        self.assertIsNone(unique_overview(folder, downloads, {"larger": "a.png"}))
+        pair = [{"larger": "a.png", "smaller": "b.png"}]
+        self.assertEqual(unique_overview(folder, downloads, pair)[1]["region"], [0, 0, 220, 190])
+        self.ref.write_bytes(first.read_bytes())
+        self.assertIsNone(unique_overview(folder, downloads, pair))
+
+    @patch("providers.openai_provider.requests.post")
+    def test_measurement_does_not_replace_pending_overview_or_queue_if_disabled(self, post):
+        post.return_value = reply()
+        root = self.case.parent.resolve()
+        skill = root / ".agents/skills/paper-figure-reproduction-backend"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").touch()
+        work = (self.case / "_work").resolve()
+        photo = work / "a.png"
+        detail = work / "b.png"
+        Image.new("RGB", (180, 130), "red").save(photo)
+        Image.new("RGB", (150, 140), "blue").save(detail)
+        reg = self.agent.registry = build_default_registry(root, provider=self.agent.provider)
+        reg.active_work = work
+        reg.allow_published_geometry = True
+        read = lambda: json.loads(reg.execute("read_local_file", {"file_path": str(photo)}))
+        measure = lambda: json.loads(reg.execute("measure_published_panel", {"file_path": str(detail)}))
+        self.assertIn("resume", read()["next_action"])
+        reg.image_downloads[photo] = sha256(photo.read_bytes()).hexdigest()
+        self.assertTrue(read()["ok"])
+        pending = reg.measurement_preview
+        self.assertIn("remains queued", measure()["preview_note"])
+        self.assertIs(reg.measurement_preview, pending)
+        self.agent.provider.start_usage_window()
+        self.agent.provider.usage["preview_disabled"] = True
+        self.plan()
+        self.assertIsNone(reg.measurement_preview)
+        self.assertNotIn("data:image", str(post.call_args.kwargs["json"]))
+        self.assertIn("cannot accept images", read()["error"])
+        self.assertIn("cannot accept images", measure()["preview_note"])
+        self.assertIsNone(reg.measurement_preview)
 
     @patch("providers.openai_provider.requests.post")
     def test_explicit_user_input_only_once_in_discovery(self, post):

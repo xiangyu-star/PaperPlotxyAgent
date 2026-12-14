@@ -37,6 +37,16 @@ class RevisionRoutingTests(unittest.TestCase):
         self.assertEqual(self.observe(finding("review"), finding("reference_extent")), "verify_reference_extent")
         self.assertEqual(self.observe(finding("review"), reference_extent="unavailable"), "verify_review")
 
+    def test_check_empty_ring_before_labels_only_if_critic_reports_layer_issue(self):
+        metrics = {"ring_geometry": {"interior": {"check_missing_layer": True}}}
+        errors = dict(metrics=metrics, text_collision_audit=audit(24))
+        self.assertEqual(self.observe(finding(TYPE), **errors), "compare_label_layouts")
+        self.assertEqual(self.observe(finding(LAYERS, text="No chords visible"), **errors),
+                         "verify_ring_interior")
+        self.assertIn("transparency", self.memory.hint())
+        self.assertNotEqual(self.observe(finding(LAYERS, text="No chords visible")),
+                            "verify_ring_interior")
+
     def test_preflight_does_not_assume_missing_labels_are_better_layout(self):
         def render(n, overlap, clipped=0):
             return self.memory.preflight_hint(dict(ok=True, pdf_preflight={

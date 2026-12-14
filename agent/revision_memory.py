@@ -23,6 +23,9 @@ _LABELS = {
 
 
 _ADVICE = {
+    "verify_ring_interior": ("原图环内有明显图层，当前对应区域近乎空白。先核对两图圆心和裁区，再核对连线输入行数、"
+                             "可见开关、裁切、叠绘顺序和最终颜色。确认透明度单位及方向，例如 circlize 的 "
+                             "transparency 取 0 到 1，1 为完全透明。单独试绘连线层，再处理外圈标签。"),
     "verify_radial_capacity": ("环周多处相邻字距小于字高。先比对 ring_geometry 与 radial_capacity，"
                                "复查目标面板的筛选、扇区顺序、两端权重、空白占位及刻度。"
                                "确认名单后保持方位与字号，用 get_skill_guidance(stage='radial_layout') "
@@ -162,6 +165,14 @@ def _next_action(row: dict, previous: dict, review: dict, repeated: set, persist
         return "verify_review"
     defects = [d for d in review["blocking_defects"][:32] if isinstance(d, dict)]
     metrics = review.get("metrics")
+    ring = metrics.get("ring_geometry") if isinstance(metrics, dict) else None
+    interior = ring.get("interior") if isinstance(ring, dict) else None
+    if (isinstance(interior, dict) and interior.get("check_missing_layer") is True
+            and any(d.get("category") in {"tracks_and_layers_hierarchy", "color_palette_and_opacity",
+                                          "global_orientation_and_geometry"}
+                    and re.search(r"\b(?:chords?|ribbons?|connections?|links?|interior|blank|empty)\b|"
+                                  r"连线|弦线|连接带|空白|空心|环内", _text(d), re.I) for d in defects)):
+        return "verify_ring_interior"
     orientation = metrics.get("orientation") if isinstance(metrics, dict) else None
     if (isinstance(orientation, dict) and orientation.get("candidate") in ("left_right", "top_bottom", "both_axes")
             and any(d.get("category") == "global_orientation_and_geometry" and re.search(

@@ -10,7 +10,7 @@ from tools.ring_sectors import inspect_sectors
 
 
 def _drawing(groups, *, axes=(178, 164), start=6, fill=(42, 99, 170),
-             background=(255, 255, 255), small=1.1, large=6, irregular=False):
+             background=(255, 255, 255), small=1.1, large=6, irregular=False, taper=0.):
     """Rasterize concentric arcs using angle intervals in the unstretched plot."""
     w, h = 500, 410
     cx, cy = 210, 198
@@ -25,6 +25,7 @@ def _drawing(groups, *, axes=(178, 164), start=6, fill=(42, 99, 170),
     for count in groups:
         for i in range(count):
             width = cell * (1 + .65 * (-1) ** i) if irregular else cell
+            width *= 1 + (taper if i < count / 2 else -taper)
             paint |= (angle >= begin) & (angle < begin + width)
             begin += width + (large if i == count - 1 else small)
     rgb = np.full((h, w, 3), background, dtype=np.uint8)
@@ -87,9 +88,63 @@ class RingSectorTests(unittest.TestCase):
                 self.assertFalse(result["available"])
                 self.assertNotIn("estimated_cells", result)
 
+    def test_cell_positions_use_observed_edges_and_image_bearings(self):
+        groups = [12, 20, 8]
+        rx, ry = 189, 160
+        image, geometry = _drawing(groups, axes=(rx, ry), taper=.12)
+        summary = inspect_sectors(image, geometry)
+        self.assertNotIn("positions", summary)
+        report = inspect_sectors(image, geometry, include_positions=True)
+        rows = report.pop("positions")
+        self.assertEqual(summary, report)
+        self.assertEqual(json.loads(json.dumps(rows)), rows)
+        self.assertEqual(len(rows), sum(groups))
+        cell = (360 - 1.1 * (sum(groups) - len(groups)) - 6 * len(groups)) / sum(groups)
+        begin, index = 6., 0
+        for group, size in enumerate(groups, 1):
+            for i in range(size):
+                row = rows[index]
+                self.assertEqual((row["cell_index"], row["group_index"], row["index_in_group"]),
+                                 (index + 1, group, i + 1))
+                width = cell * (1.12 if i < size / 2 else .88)
+                # Unequal cell widths accumulate a substantial shift halfway
+                # through each group if centers are extrapolated from a pitch.
+                actual = [row["start_deg"], row["center_deg"], row["end_deg"]]
+                angles = np.deg2rad([begin, begin + width / 2, begin + width])
+                expected = np.degrees(np.arctan2(rx * np.sin(angles), ry * np.cos(angles)))
+                self.assertLess(np.max(np.abs((actual - expected + 180) % 360 - 180)), .4)
+                begin += width + (6 if i == size - 1 else 1.1)
+                index += 1
+
+    def test_cell_at_north_wraps_without_splitting_or_reordering(self):
+        for groups, start in (([60], -2), ([6, 10, 12, 15], -3)):
+            with self.subTest(groups=groups):
+                image, geometry = _drawing(groups, start=start)
+                report = inspect_sectors(image, geometry, include_positions=True)
+                rows = report["positions"]
+                self.assertEqual(len(rows), sum(groups))
+                self.assertEqual(sum(r["start_deg"] > r["end_deg"] for r in rows), 1)
+                centers = np.array([r["center_deg"] for r in rows])
+                self.assertAlmostEqual(np.sum((np.roll(centers, -1) - centers) % 360), 360)
+                for row in rows:
+                    width = (row["end_deg"] - row["start_deg"]) % 360
+                    self.assertTrue(0 < (row["center_deg"] - row["start_deg"]) % 360 < width)
+                self.assertEqual([sum(r["group_index"] == i for r in rows)
+                                  for i in range(1, len(groups) + 1)], report["group_counts"])
+
+    def test_matching_counts_but_displaced_edges_withhold_positions(self):
+        outer, geometry = _drawing([40], axes=(180, 180), start=0, small=1.4, large=1.4)
+        inner, _ = _drawing([40], axes=(131, 131), start=4, small=1.4, large=1.4)
+        image = Image.fromarray(np.minimum(np.asarray(outer), np.asarray(inner)))
+        report = inspect_sectors(image, geometry, include_positions=True)
+        self.assertEqual(report["estimated_cells"], 40)
+        self.assertEqual(report["positions"], [])
+        self.assertEqual(report["position_reason"], "inconsistent_boundaries")
+
     def test_missing_geometry_and_cropped_ring_abstain(self):
         image, geometry = _drawing([20])
         for bad in ({}, {"available": False}, {"available": True},
                     {**geometry, "center_pct_xy": [2, 2]},
                     {**geometry, "radii_px_xy": [1, 1]}):
             self.assertFalse(inspect_sectors(image, bad)["available"])
+            self.assertEqual(inspect_sectors(image, bad, include_positions=True)["positions"], [])

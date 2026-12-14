@@ -41,7 +41,7 @@ Knit; an identical external CSS file alone does not establish style conformity.
 
 For repeated repair patterns involving compact reports, author objects, typography, sparse labels, palettes or ridge layers, read [user-driven repair patterns](references/user-driven-repair-patterns.md). It records reusable decisions without turning one figure's values into universal defaults.
 
-For Python, also read [Python architecture](references/python-architecture.md). For a circular plot, read the circular section in [lessons learned](references/lessons-learned.md). Read the matching file in `examples/` when the case shares its data boundary or failure pattern.
+For Python, also read [Python architecture](references/python-architecture.md). For a circular plot, use the [radial layout checks and solver](references/radial-layout.md) and the circular section in [lessons learned](references/lessons-learned.md). Read the matching file in `examples/` when the case shares its data boundary or failure pattern.
 
 For multi-panel scope, mixed violin styles or stale report previews, read [panel, style and cache checks](references/panel-style-and-cache.md).
 

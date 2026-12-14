@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 import pymupdf
+from PIL import Image, ImageDraw
 
 from tools.published_panel import measure_panel
 
@@ -36,6 +37,32 @@ class PublishedStrokeTests(unittest.TestCase):
     @staticmethod
     def coords(row):
         return tuple(float(row[key]) for key in ("start_x_pt", "start_y_pt", "end_x_pt", "end_y_pt"))
+
+    def test_optional_track_medians_are_calibrated_and_scoped_to_the_clip(self):
+        path = self.work / "panel.png"
+        image = Image.new("RGB", (600, 500), "white")
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((292, 62, 310, 82), fill="#112233")
+        draw.rectangle((292, 102, 310, 122), fill="#BA3456")
+        image.save(path)
+        measured = {"positions": [{"cell_index": 1, "group_index": 1, "index_in_group": 1,
+                                    "start_deg": 359.8, "center_deg": 0, "end_deg": .2}],
+                    "center_pct_xy": [50, 50], "radii_px_xy": [180, 200]}
+        with patch("tools.radial_layout.ring_evidence", return_value=measured) as detector:
+            result, _ = measure_panel(self.work, path, clip=[90, 42, 510, 462], ring_tracks=[.9, .7])
+        self.assertTrue(detector.call_args.kwargs["include_positions"])
+        self.assertEqual(len(self.rows(result, "ring_cells")), 1)
+        self.assertNotIn("positions", result["ring_geometry"])
+        a, b = self.rows(result, "ring_samples")
+        self.assertEqual([a["median_rgb"], b["median_rgb"]], ["#112233", "#BA3456"])
+        self.assertEqual([float(a["source_y"]), float(b["source_y"])], [72, 112])
+        self.assertEqual(a["max_channel_range"], "0")
+        missing, _ = measure_panel(self.work, path, ring_tracks=[.9])
+        self.assertNotIn("ring_samples", missing)
+        self.assertIn("No stable cell", missing["ring_track_note"])
+        for invalid in ([], [True], [.5, .5], [0], [1.3], [None], [float("nan")]):
+            with self.assertRaises(ValueError):
+                measure_panel(self.work, path, ring_tracks=invalid)
 
     def test_opposite_diagonals_share_bounds_but_not_endpoints_or_direction(self):
         self.page.draw_line((10, 10), (110, 110), stroke_opacity=.35)

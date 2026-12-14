@@ -68,3 +68,18 @@ class LayoutPlanTests(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertIn("visual_compare_figures", result["next_action"])
         self.assertFalse((self.work / "panel_measurements").exists())
+
+    def test_warn_for_multi_entry_wrapper_before_it_overwrites_default(self):
+        def save(text, append=False, path="demo/_work/run.py"):
+            return json.loads(self.registry.execute("write_job_file", {
+                "rel_path": path, "content": text, "append": append}))
+        main = "import subprocess\nsubprocess.run(['Rscript', 'main.R'])\n"
+        cli = "subprocess.run(['Rscript', 'plot.R', '--config', 'args.json'])\n"
+        self.assertNotIn("replay_hint", save(main))
+        self.assertIn("isolated copies", save(cli, append=True)["replay_hint"])
+        self.assertEqual((self.work / "run.py").read_text(), main + cli)
+        self.assertNotIn("replay_hint", save("s = 'main.py plot.py --config'"))
+        self.assertNotIn("replay_hint", save(main + cli, path="demo/package/main.py"))
+        self.assertIn("replay_hint", save('system2("python", "main.py")\n'
+                                         'system2("python", c("plot.py", "--config", "x"))',
+                                         path="demo/_work/run.R"))

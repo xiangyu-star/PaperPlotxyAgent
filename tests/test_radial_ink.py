@@ -1,0 +1,119 @@
+"""Offline checks for rendered radial PDF labels, independent of layout scoring."""
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import pymupdf
+from PIL import Image
+
+from tools.pdf_text_audit import render_text_collision_grid
+from tools.text_clip import inspect_radial_ink
+
+
+class RadialInkTests(unittest.TestCase):
+    def setUp(self):
+        self.doc = pymupdf.open()
+        self.addCleanup(self.doc.close)
+        self.page = self.doc.new_page(width=360, height=300)
+        self.center = (110, 150)
+
+    def measure(self):
+        result = inspect_radial_ink(self.page, pymupdf, self.center)
+        self.assertEqual(result, json.loads(json.dumps(result, allow_nan=False)))
+        return result
+
+    def write(self, label, x, y, angle=0, **options):
+        origin = pymupdf.Point(x, y)
+        self.page.insert_text(origin, label, fontsize=12,
+                              morph=(origin, pymupdf.Matrix(angle)), **options)
+
+    def test_distinct_rotated_ink_has_measurable_area(self):
+        self.write("WW", 240.11, 150)
+        self.write("MM", 240.37, 156, -2.5)
+        before = self.page.read_contents()
+        result = self.measure()
+        self.assertTrue(result["available"])
+        self.assertEqual(result["contact_count"], 1)
+        hit = result["examples"][0]
+        self.assertEqual({hit["text_a"], hit["text_b"]}, {"MM", "WW"})
+        self.assertGreater(hit["overlap_area_pt2"], .1)
+        x0, y0, x1, y1 = hit["bbox_pt"]
+        self.assertTrue(239 < x0 < x1 < 266 and 145 < y0 < y1 < 151)
+        self.assertEqual(self.page.read_contents(), before)
+
+    def test_skipped_clip_does_not_hide_loss_of_coverage(self):
+        for i, y in enumerate((150, 154, 160, 170)):
+            self.write(f"ALPHA{i}", 240, y)
+        before = self.measure()
+        self.assertEqual(before["label_count"], 4)
+        self.assertGreater(before["contact_count"], 0)
+        for ref in self.page.get_contents()[:2]:
+            self.doc.update_stream(ref, b"q 0 0 m 360 0 l 360 300 l 0 299 l h W n\n"
+                                   + self.doc.xref_stream(ref) + b"\nQ")
+        after = self.measure()
+        self.assertEqual(after["label_count"], 2)
+        self.assertEqual(after["contact_count"], 0)
+        self.assertEqual(self.page.get_text().count("ALPHA"), 4)
+
+    def test_proof_crop_resolves_ink_when_box_audit_is_clear(self):
+        self.write("WW", 240.11, 150)
+        self.write("MM", 240.37, 156, -2.5)
+        audit = {"radial_capacity": {"ink": self.measure()}}
+        with tempfile.TemporaryDirectory() as folder:
+            source, target = Path(folder) / "input.pdf", Path(folder) / "proof.png"
+            self.doc.save(source)
+            self.assertEqual(render_text_collision_grid(source, audit, target), str(target))
+            with Image.open(target) as im:
+                # At the high-resolution focus the two characters fill most
+                # of the tile. Test the rendered text, excluding the title.
+                detail = im.crop((14, 48, 534, 468)).convert("L")
+                self.assertGreater(sum(detail.histogram()[:45]), 10_000)
+
+    def test_boxes_overlap_but_strokes_are_separate(self):
+        self.write("WW", 240, 150)
+        self.write("MM", 240, 159)
+        a, b = self.page.get_texttrace()
+        self.assertTrue(pymupdf.Rect(a["bbox"]).intersects(b["bbox"]))
+        self.assertEqual(self.measure(), {"available": True, "label_count": 2,
+                                          "contact_count": 0, "examples": []})
+
+    def test_clipped_intersection_is_not_visible(self):
+        self.write("WW", 240, 150)
+        self.write("MM", 240, 156)
+        ref = self.page.get_contents()[-1]
+        # Show the second label only below y=151 in displayed coordinates.
+        self.doc.update_stream(ref, b"q 100 120 240 29 re W n\n" + self.doc.xref_stream(ref) + b"\nQ")
+        result = self.measure()
+        self.assertTrue(result["available"])
+        self.assertEqual(result["contact_count"], 0)
+
+    def test_duplicate_paint_invisible_and_tangential_runs_are_excluded(self):
+        self.write("WW", 240, 150)
+        self.write("WW", 240, 150)
+        self.write("Other", 240, 156, render_mode=3)
+        self.write("Tangent", 250, 150, 90)
+        self.write("Next", 240, 165)
+        result = self.measure()
+        self.assertEqual(result["label_count"], 2)
+        self.assertEqual(result["contact_count"], 0)
+
+    def test_cap_examples_without_truncating_count(self):
+        for i in range(7):
+            self.write("Layer" + str(i), 240, 150 + .2 * i)
+        result = self.measure()
+        self.assertGreater(result["contact_count"], 8)
+        self.assertEqual(len(result["examples"]), 8)
+        areas = [item["overlap_area_pt2"] for item in result["examples"]]
+        self.assertEqual(areas, sorted(areas, reverse=True))
+
+    def test_unavailable_or_exhausted_pass_does_not_report_zero(self):
+        self.assertFalse(self.measure()["available"])
+        self.write("WW", 240, 150)
+        self.write("MM", 240, 156)
+        for center in (None, (), [1], [float("nan"), 50], [1, -1]):
+            self.assertFalse(inspect_radial_ink(self.page, pymupdf, center)["available"])
+        self.assertFalse(inspect_radial_ink(self.page, object(), self.center)["available"])
+        with patch("tools.text_clip._MAX_INK_PIXELS", 1):
+            self.assertEqual(self.measure(), {"available": False, "contact_count": None, "examples": []})

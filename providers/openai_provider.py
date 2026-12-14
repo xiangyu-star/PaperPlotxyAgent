@@ -378,6 +378,11 @@ class OpenAIProvider(LLMProvider):
                         "type": "function",
                         "name": fn["name"],
                         "description": fn.get("description", ""),
+                        # Responses can normalize optional inputs to required fields.
+                        # Preserve the registry's optional/default arguments and
+                        # free-form parameter maps unless a tool explicitly opts in.
+                        # This setting is independent of model/effort verification.
+                        "strict": fn.get("strict", False),
                         "parameters": fn.get("parameters", {"type": "object", "properties": {}}),
                     }
                 )

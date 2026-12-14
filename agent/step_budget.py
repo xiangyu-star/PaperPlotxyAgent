@@ -99,6 +99,30 @@ class StepBudget:
                 "stage_steps": self.used - self.stage_start, "events": list(self.events),
                 "revisions": self.revisions.snapshot()}
 
+    def before_first_render(self, *, has_reference: bool, has_input: bool, has_preview: bool) -> str:
+        """Request concrete missing artifacts once, without forcing a choice of data source."""
+        if self.stage != "stage2_reconstruction" or has_preview or self._reviewed_candidate:
+            return ""
+        elapsed = self.used - self.stage_start
+        action = ""
+        if elapsed >= 8 and not has_reference:
+            action = "inspect_source_extent"
+            hint = ("先核对本题完整图件和目标范围。已有原图时优先把目标裁片单独写到 "
+                    "package/figure_ref/original_figure.png，下一轮查看实图。"
+                    "整张 PNG/JPEG 可用 read_local_file 查看，不必反复试 OCR 或输出字符画。")
+        elif elapsed >= 14 and has_reference and not has_input:
+            action = "verify_drawing_input"
+            hint = ("已有目标裁片。对照来源交接，先写并运行最小的数据整理脚本，核对输出的分组、数量与顺序。"
+                    "如果仍缺少关键对象，只核实会影响本图的具体缺项，保留无法重算的边界。")
+        elif elapsed >= 20 and has_reference and has_input:
+            action = "render_verified_layers"
+            hint = ("已具备参考裁片和输入文件。先核实输入，再执行已确认图层的参数化绘图并复核。"
+                    "若有未完成的脚本，先补全并运行。不要反复检索同一套来源。")
+        if not action or any(e.get("event") == action for e in self.events):
+            return ""
+        self.events.append({"stage": self.stage, "step": self.used, "event": action})
+        return hint
+
     def observe_read(self, observation: str) -> bool | None:
         """Did a read expose new numbered lines, even when request ranges change?
 
@@ -206,16 +230,21 @@ class StepBudget:
         candidate = self._review_candidate(review)
         return candidate if candidate not in self._reviewed_candidates else None
 
+    def can_request_table_review(self) -> bool:
+        """Show the optional evidence query only after an actionable review."""
+        return bool(self.stage == "stage2_reconstruction" and self._reviewed_candidate
+                    and all(self._reviewed_candidate) and not self._table_reviewed
+                    and not self.review_unavailable
+                    and any(row.get("reported") for row in self.revisions.snapshot()[-1:]))
+
     def observe_table_review(self, review: dict) -> bool:
         """Replace the latest finding once. Extra evidence is not a new rendering."""
         candidate = self._review_candidate(review)
         witness = review.get("table_witness")
         defects = review.get("blocking_defects")
-        if (self.stage != "stage2_reconstruction" or self._table_reviewed
-                or not candidate or not all(candidate) or candidate != self._reviewed_candidate
+        if (not self.can_request_table_review() or candidate != self._reviewed_candidate
                 or not isinstance(witness, dict) or witness.get("ok") is not True
-                or not isinstance(defects, list)
-                or not any(row.get("reported") for row in self.revisions.snapshot()[-1:])):
+                or not isinstance(defects, list)):
             return False
         self._table_reviewed = True
         self.revisions.replace_latest(candidate[2], review, self.used)

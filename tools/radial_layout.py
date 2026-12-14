@@ -8,7 +8,7 @@ from tools.ring_geometry import inspect_ring
 from tools.ring_sectors import inspect_sectors
 
 
-def ring_evidence(image: Image.Image) -> dict:
+def ring_evidence(image: Image.Image, *, include_positions=False) -> dict:
     """Abstain on ambiguous geometry, and never let an optional diagnostic stop QA."""
     try:
         if image.width * image.height > 50_000_000:
@@ -16,13 +16,42 @@ def ring_evidence(image: Image.Image) -> dict:
         ring = inspect_ring(image)
         if not ring.get("available"):
             return {}
-        cells = inspect_sectors(image, ring)
+        cells = inspect_sectors(image, ring, include_positions=include_positions)
         if cells.get("available"):
             ring["visible_divisions"] = {k: cells[k] for k in (
                 "estimated_cells", "estimated_groups", "confidence") if k in cells}
+            if include_positions and cells.get("positions"):
+                ring["positions"] = cells["positions"]
+                ring["division_evidence"] = cells["evidence"]
         return ring
     except (ValueError, OSError, ArithmeticError, np.linalg.LinAlgError):
         return {}
+
+
+def _interior_coverage(image: Image.Image, fit: dict) -> float | None:
+    """Measure contrast in the central 40% of a fitted or projected ring radius."""
+    w, h = image.size
+    if min(w, h) < 100 or w * h > 50_000_000:
+        return None
+    scale = min(1., 640 / max(w, h))
+    size = (round(w * scale), round(h * scale))
+    if min(size) < 80:
+        return None
+    frame = image.resize(size, Image.Resampling.BILINEAR).convert("RGBA")
+    rgb = Image.new("RGB", frame.size, "white")
+    rgb.paste(frame, mask=frame.getchannel("A"))
+    px = np.asarray(rgb, dtype=np.int16)
+    border = np.concatenate((px[0], px[-1], px[:, 0], px[:, -1]))
+    background = np.median(border, axis=0)
+    if np.mean(np.max(np.abs(border - background), axis=1) < 15) < .75:
+        return None
+    x, y = (v * extent / 100 for v, extent in zip(fit["center_pct_xy"], frame.size))
+    radius = .4 * min(frame.size) * fit["radius_pct_short_side"] / 100
+    if radius < 8 or radius > min(x, y, frame.width - x, frame.height - y):
+        return None
+    yy, xx = np.ogrid[:frame.height, :frame.width]
+    disk = (xx + .5 - x) ** 2 + (yy + .5 - y) ** 2 <= radius ** 2
+    return round(float(np.mean(np.max(np.abs(px[disk] - background), axis=1) > 20)), 4)
 
 
 def ring_comparison(generated: Image.Image, reference: Image.Image) -> dict:
@@ -30,8 +59,19 @@ def ring_comparison(generated: Image.Image, reference: Image.Image) -> dict:
     ref = ring_evidence(reference)
     if not ref:
         return {}
+    gen = ring_evidence(generated)
+    a = _interior_coverage(reference, ref)
+    b = _interior_coverage(generated, gen or ref)
+    detail = {}
+    if a is not None and b is not None:
+        detail["interior"] = {
+            "reference_coverage": a, "generated_coverage": b,
+            "center_source": "independent_fits" if gen else "reference_projected",
+            "check_missing_layer": bool(a >= .2 and b < .01),
+            "scope": "Foreground fraction within 40% radius. A projected location may miss a shifted ring. "
+                     "Verify alignment, visible links, transparency units, clipping and layer order."}
     return {"ring_geometry": {
-        "reference": ref, "generated": ring_evidence(generated) or {"available": False},
+        "reference": ref, "generated": gen or {"available": False}, **detail,
         "scope": "Visible band gaps and estimated divisions only. Verify sector weights and source "
                  "selection independently. A division is not a sample or proof of a missing label."}}
 

@@ -10,6 +10,7 @@ import unittest
 from PIL import Image, ImageDraw
 
 from agent.revision_memory import RevisionMemory
+from agent.step_budget import StepBudget
 from tools.planner_view import reference_message
 from tools.radial_layout import radial_capacity, ring_comparison
 from skills_runtime.backend_skill_bridge import BackendSkillBridge
@@ -30,6 +31,26 @@ def wheel(n, height=4, center=(167, 201), tangential=False):
 
 
 class RadialDiagnostics(unittest.TestCase):
+    def test_preparation_prompts_are_bounded_and_cannot_grant_steps(self):
+        budget = StepBudget(used=18)
+        budget.start_stage("stage2_reconstruction")
+        def hint(step, ref=False, data=False, preview=False):
+            budget.used = 18 + step
+            return budget.before_first_render(has_reference=ref, has_input=data, has_preview=preview)
+        self.assertFalse(hint(7))
+        self.assertIn("original_figure.png", hint(8))
+        self.assertFalse(hint(14))
+        self.assertIn("数据整理", hint(14, True))
+        self.assertFalse(hint(20, True))
+        self.assertIn("参数化绘图", hint(20, True, True))
+        self.assertFalse(hint(26, True, True))
+        self.assertEqual(budget.used, 44)
+        self.assertEqual(len(budget.events), 3)
+        budget = StepBudget(stage="stage2_reconstruction")
+        self.assertFalse(hint(21, True, True, True))
+        budget.start_stage("stage3_manuals")
+        self.assertFalse(hint(30))
+
     def test_crowded_wheel_with_outliers_and_wrapped_seam(self):
         labels = wheel(240)
         hits = {id(label): 2 for label in labels}
@@ -53,6 +74,21 @@ class RadialDiagnostics(unittest.TestCase):
         self.assertEqual(radial_capacity(wheel(120, tangential=True), {}, 500, 400), {})
         self.assertEqual(radial_capacity(wheel(120)[:32], {}, 500, 400), {})
         self.assertEqual(radial_capacity([wheel(1)[0]] * 40, {}, 500, 400), {})
+
+    def test_empty_interior_requires_contrasting_reference_not_a_donut(self):
+        ring = Image.new("RGBA", (400, 360), (0, 0, 0, 0))
+        ImageDraw.Draw(ring).ellipse((40, 20, 360, 340), outline="#225a7a", width=12)
+        dense = ring.copy()
+        ImageDraw.Draw(dense).rectangle((152, 138, 248, 222), fill="#853429")
+        check = lambda gen, ref: ring_comparison(gen, ref)["ring_geometry"]["interior"]
+        self.assertFalse(check(ring, ring)["check_missing_layer"])
+        self.assertFalse(check(dense, dense)["check_missing_layer"])
+        self.assertTrue(check(ring, dense)["check_missing_layer"])
+        blank = Image.new("RGB", (440, 440), "white")
+        result = check(blank, dense)
+        self.assertEqual(result["center_source"], "reference_projected")
+        self.assertTrue(result["check_missing_layer"])
+        self.assertNotIn("interior", ring_comparison(blank.resize((8000, 100)), dense)["ring_geometry"])
 
     def test_reference_is_metadata_only_plus_pixels_no_receipt(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -88,6 +124,22 @@ stopifnot(all(p$radius_pt[2:3] == 100), p$overflow_pt == 3,
           diff(range(p$radius_pt[c(1,4)])) >= 9)
 s <- place_radial_labels(c(0,90,180,270), w, h, 100, 130)
 stopifnot(all(s$radius_pt == 100), s$overflow_pt == 0)
+# One of two neighbours has less physical space. Reverse the binding
+# constraint without changing angles, then test a non-uniform dense ring.
+t <- place_radial_labels(c(0,1), c(10,12), c(5,5), 100, c(150,113), 1)
+stopifnot(t$overflow_pt == 0, t$radius_pt[2] == 100, t$radius_pt[1] >= 113)
+set.seed(246)
+a <- (seq(0,359) + runif(360, -.18, .18)) %% 360
+w <- runif(360, 5, 24)
+h <- runif(360, 3, 5)
+r <- place_radial_labels(a, w, h, 180, 320, .45)$radius_pt
+stopifnot(length(r) == length(a), all(is.finite(r)), all(r >= 180))
+for (i in seq_along(r)) {
+  d <- abs(a-a[i])
+  reach <- atan2((h + .45)/2, r)
+  near <- which(seq_along(r) != i & pmin(d,360-d)*pi/180 < reach + reach[i] - 1e-8)
+  stopifnot(all(r[i]+w[i]+.45 <= r[near]+1e-8 | r[near]+w[near]+.45 <= r[i]+1e-8))
+}
 """
         subprocess.run(["Rscript", "--vanilla", "-"], input=function+test, text=True, check=True,
                        capture_output=True, timeout=20, encoding="utf-8")

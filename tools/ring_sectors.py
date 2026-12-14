@@ -11,7 +11,7 @@ import numpy as np
 from PIL import Image
 
 
-def _measure(mask: np.ndarray, circumference: float):
+def _measure(mask: np.ndarray, circumference: float, include_positions: bool):
     """Measure circular runs, including a possible cell crossing the top."""
     starts = np.flatnonzero(mask & ~np.roll(mask, 1))
     if len(starts) < 12 or mask.mean() < .35:
@@ -45,17 +45,73 @@ def _measure(mask: np.ndarray, circumference: float):
         indices = np.r_[indices[-1] - len(starts), indices[:-1]]
         start = 0.
     counts = tuple(np.diff(np.r_[indices, indices[0] + len(starts)]).tolist())
-    return counts, float(error.mean()), start, float(cell), float(gap)
+    # A transition lies halfway between two samples. Preserve both observed
+    # edges, including the cell that may cross the angular seam.
+    edges = None
+    if include_positions:
+        edges = np.roll(np.column_stack((starts, stops)), -int(indices[0]), axis=0) - .5
+    return (counts, float(error.mean()), start, float(cell), float(gap)), edges
 
 
-def inspect_sectors(image: Image.Image, geometry: dict) -> dict:
+def _cell_positions(edges, counts, n, rx, ry):
+    """Return the consensus bearings, or no positions if any cell is ambiguous."""
+    # Profiles with the same counts may start on opposite sides of north.
+    # Pick a representative starting edge using circular distance, then
+    # reindex only when the rotation preserves the measured group pattern.
+    def delta(values):
+        return (values + n / 2) % n - n / 2
+
+    anchors = np.array([profile[0, 0] for profile in edges])
+    reference = edges[np.abs(delta(anchors[:, None] - anchors)).sum(axis=1).argmin()]
+    boundaries = np.zeros(len(reference), dtype=bool)
+    boundaries[np.cumsum((0,) + counts[:-1])] = True
+    aligned = []
+    for profile in edges:
+        offset = int(np.abs(delta(profile[:, 0] - reference[0, 0])).argmin())
+        if len(counts) > 1 and not np.array_equal(np.roll(boundaries, -offset), boundaries):
+            continue
+        aligned.append(reference + delta(np.roll(profile, -offset, axis=0) - reference))
+
+    # Measure every edge separately. Extrapolating even a well-fitted pitch
+    # would accumulate angular error around a long track.
+    consensus = np.median(aligned, axis=0)
+    starts, ends = consensus.T
+    widths = (ends - starts) % n
+    pitch = (np.roll(starts, -1) - starts) % n
+    if not np.isclose(pitch.sum(), n) or np.any(widths >= pitch) or np.any(widths <= 0):
+        return []
+    tolerance = np.maximum(1., .30 * widths[:, None])
+    support = (np.abs(aligned - consensus) <= tolerance).sum(axis=0)
+    if np.any(support < .7 * len(edges)):
+        return []
+
+    angles = np.column_stack((starts, starts + widths / 2, ends)) * (2 * np.pi / n)
+    bearings = np.degrees(np.arctan2(rx * np.sin(angles), ry * np.cos(angles)))
+    rows = []
+    for group, size in enumerate(counts, 1):
+        for offset in range(1, size + 1):
+            start, center, end = np.round(bearings[len(rows)], 3) % 360
+            rows.append({"cell_index": len(rows) + 1, "group_index": group,
+                         "index_in_group": offset, "start_deg": float(start),
+                         "center_deg": float(center), "end_deg": float(end)})
+    return rows
+
+
+def inspect_sectors(image: Image.Image, geometry: dict, *, include_positions=False) -> dict:
     """Inspect a PIL image and the corresponding result from inspect_ring.
 
     Confidence describes agreement of pixel measurements, not statistical
     confidence. The fitted ellipse is sampled at equal *parametric* angles
     so a stretched image still has equal-width cells in its source frame.
+
+    With include_positions, report 1-based cell and group indices and image
+    bearings clockwise from north in [0, 360). Rows follow the group sequence.
+    A cell crossing north has start_deg > end_deg. Inconsistent boundaries
+    suppress the position list without invalidating the aggregate estimates.
     """
     absent = {"available": False, "confidence": 0.0}
+    if include_positions:
+        absent["positions"] = []
     if not geometry or not geometry.get("available"):
         return {**absent, "reason": "no_fitted_ring"}
     w, h = image.size
@@ -81,6 +137,7 @@ def inspect_sectors(image: Image.Image, geometry: dict) -> dict:
     theta = np.arange(n) * (2 * np.pi / n)
     dx, dy = rx * np.sin(theta), -ry * np.cos(theta)
     votes = defaultdict(list)
+    edge_profiles = defaultdict(list)
     for fraction in np.arange(.50, 1.017, .008):
         # Average across several radii to suppress JPEG noise and aliasing.
         strip = np.linspace(fraction - .008, fraction + .008, 9)[:, None]
@@ -99,10 +156,12 @@ def inspect_sectors(image: Image.Image, geometry: dict) -> dict:
         distance = np.max(np.abs(pixels - fill), axis=1) / strength
         distance = (np.roll(distance, 1) + 2 * distance + np.roll(distance, -1)) / 4
         for threshold in (.25, .32, .40):
-            result = _measure(distance < threshold, 2 * np.pi * radius * fraction)
+            result = _measure(distance < threshold, 2 * np.pi * radius * fraction, include_positions)
             if result is not None:
-                counts, error, start, width, gap = result
+                (counts, error, start, width, gap), edges = result
                 votes[counts].append((fraction, threshold, error, start, width, gap))
+                if include_positions:
+                    edge_profiles[counts].append(edges)
 
     # Demand reproducibility of the entire group sequence, not just the sum.
     supported = []
@@ -121,7 +180,7 @@ def inspect_sectors(image: Image.Image, geometry: dict) -> dict:
 
     fraction, _, error, start, width, gap = np.median(profiles, axis=0)
     bearing = np.degrees(np.arctan2(rx * np.sin(2 * np.pi * start), ry * np.cos(2 * np.pi * start)))
-    return {
+    report = {
         "available": True,
         "confidence": round(float((1 - error) * min(.99, .75 + .025 * support)), 3),
         "estimated_cells": sum(counts),
@@ -137,3 +196,8 @@ def inspect_sectors(image: Image.Image, geometry: dict) -> dict:
             "median_separator_deg_unstretched": round(float(360 * gap / n), 3),
         },
     }
+    if include_positions:
+        report["positions"] = _cell_positions(edge_profiles[counts], counts, n, rx, ry)
+        if not report["positions"]:
+            report["position_reason"] = "inconsistent_boundaries"
+    return report

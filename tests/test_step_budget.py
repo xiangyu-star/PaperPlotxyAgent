@@ -655,6 +655,32 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual(critique.call_count, 2)
         self.assertEqual(visual_issue(pkg), "")
 
+    def test_gated_review_schema_keeps_first_call_to_three_paths(self):
+        agent = self.agent
+        def props(tools):
+            fn = next(t["function"] for t in tools if t["function"]["name"] == "visual_critique_figures")
+            return set(fn["parameters"]["properties"])
+        original = props(agent.registry.openai_tools())
+        paths = {"generated_image", "reference_image", "output_dir"}
+        self.assertIn("table_check", original)
+        agent._budget = budget = StepBudget(stage="stage2_reconstruction")
+        self.assertEqual(props(agent._planner_tools()), paths)
+        agent.registry.table_downloads[self.work / "table.csv"] = "digest"
+        self.assertEqual(props(agent._planner_tools()), paths)
+        review = self._scored_review("png", "pdf")
+        budget.observe_layout(review)
+        self.assertEqual(props(agent._planner_tools()), paths | {"table_check"})
+        budget.review_unavailable = True
+        self.assertEqual(props(agent._planner_tools()), paths)
+        budget.review_unavailable = False
+        self.assertTrue(budget.observe_table_review({**review, "table_witness": {"ok": True}}))
+        self.assertEqual(props(agent._planner_tools()), paths)
+        budget.observe_layout(self._scored_review("fresh", "fresh_pdf", blocking_defects=[]))
+        self.assertEqual(props(agent._planner_tools()), paths)
+        self.assertEqual(props(agent.registry.openai_tools()), original)
+        agent._budget = None
+        self.assertEqual(props(agent._planner_tools()), original)
+
     @patch("agent.react_tool_agent.critique_figure_pair")
     def test_rejected_table_check_keeps_same_batch_script_pending(self, critique):
         from agent.step_budget import PREVIEW_PDF, PREVIEW_PNG, REFERENCE_PNG

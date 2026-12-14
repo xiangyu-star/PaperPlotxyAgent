@@ -8,20 +8,32 @@
 
 弦图要分别核对端点权重，有些轴表示全集，但可见边只表示交集。沿作者代码查有没有不可见边、自连接、固定刻度或预留角度。双端都计宽的自连接若用于补足已知差额，每端只分配差额的一半。缺少总量时不能把宽度估计标为精确计数。先在工作区输出有序扇区的小表，核对每段起止角和刻度范围，再渲染昂贵的连线。避免依赖字符自动排序。
 
+## 按需测量环带
+
+先检查环内是否真的有弦线。若端点存在但连线消失，打印最终的边数、权重范围、可见性、颜色和透明度。核对每个绘图库的单位。R 的 `circlize::chordDiagram` 使用 0 到 1 的 `transparency`，0 为不透明，1 为全透明，百分数应先除以 100。已有颜色通道也可能带透明度。检查裁区、图层遮挡和边的绘制顺序。先确认连线和轨道，再试排标签。
+
+先用 `read_local_file` 查看本次下载的整张图。把原图裁片单独写入 `figure_ref/original_figure.png`，在下一轮确认方向和边界。不要把字符画当作原图。
+
+只有本次任务明确允许按出版图层近似重绘时，才用 `measure_published_panel` 从原始文件读取可解释的图层。裁区要覆盖完整一圈。若多条剖面一致，`ring_cells.tsv` 会列出每格的起点、中心和终点。跨正上方的区间终点可能小于起点。测出各环带中线相对外环的半径，作为 `ring_tracks` 再次传入。按 `cell_index` 连接 `ring_samples.tsv`，检查颜色、组内一致性和图例。小幅改变半径后复核，若读数变化，回查是否压到边缘、间隙或邻带。分隔线、色样和位置都不能确定标签身份或显著性。单元数据要有明确含义，不能把采样像素表交付为绘图输入。
+
 ## 按实际字号试排
 
 分别处理长标题、轴刻度、外围短标签及显著性。轴标题按原图拆行、保留上下标，旋转前检查朝向。确认普通字和强调字的字形和字号。把所有长度换算到同一物理单位。相邻标签在内缘的距离约为半径乘以角差的弧度值，低于字高时，统一微移或整体旋转无法解决拥挤。先检查可用弧长和原图是否为单排。只有必要时才在固定角度上交错半径，保持标签与对应扇区对齐。
 
 下方 R 函数用于径向文字，输入角度为度数，长度为 pt。它固定所有角度并返回与输入同序的内缘半径。用最终设备的 `strwidth(..., units = "inches") * 72` 和字形高度计算尺寸，斜体和上下标要预留余量。宽度沿半径，高度沿切向。单行能排下时半径保持不变。若给定外缘不够，检查超出量并调整布局，不能静默截断。Python 可按相同的区间避让方法用实际 renderer 的文字包围盒计算。
 
+`outer_pt` 可按每个方向给出不同的上限。若圆心到四边的距离分别为左、右、上、下，按水平距离除以该方向余弦的绝对值，垂直距离除以正弦的绝对值，取两者较小值并扣除余量。检查画图区内部裁切以及标题、刻度占用的空间。角度使用数学极角时，正弦为正指向上方。
+
+R 设备的 `strheight` 可能只返回大写字高。对含下伸部的拉丁字母要计算基线两侧的实际距离。没有逐字字形度量时，Helvetica 斜体可从 `strheight` 加 `0.4 * 字号` 的对称包围高度起试，仅对含 `[gjpqy]` 的词增加这部分余量。再按字体和导出结果校准。用 PDF 复核 `radial_capacity.ink` 和 `internal_clip_warnings`。没有可用测量时查看放大的字形，不可直接判为无冲突。
+
 ```r
 place_radial_labels <- function(angle_deg, width_pt, height_pt, inner_pt,
                                 outer_pt = Inf, gap_pt = 0.6) {
   n <- length(angle_deg)
   stopifnot(n > 0L, n <= 5000L, length(width_pt) == n, length(height_pt) == n,
-            length(inner_pt) == 1L, length(outer_pt) == 1L, length(gap_pt) == 1L,
+            length(inner_pt) == 1L, length(outer_pt) %in% c(1L, n), length(gap_pt) == 1L,
             all(is.finite(c(angle_deg, width_pt, height_pt, inner_pt, gap_pt))),
-            inner_pt > 0, outer_pt > inner_pt, gap_pt >= 0,
+            inner_pt > 0, all(outer_pt > inner_pt), gap_pt >= 0,
             all(width_pt > 0), all(height_pt > 0))
   a <- angle_deg %% 360 * pi / 180
   half <- atan2((height_pt + gap_pt) / 2, inner_pt)
@@ -29,6 +41,14 @@ place_radial_labels <- function(angle_deg, width_pt, height_pt, inner_pt,
   idx <- order(a)
   starts <- which.max(diff(c(a[idx], a[idx[1L]] + 2 * pi)))
   idx <- idx[(starts + seq_len(n) - 1L) %% n + 1L]
+  # 角区间互不相交的部分可分别择优，避免单个长标签改变整圈位置。
+  unwrapped <- cumsum(c(0, diff(a[idx]) %% (2 * pi)))
+  left <- unwrapped - half[idx]
+  right <- unwrapped + half[idx]
+  components <- rep(1L, n)
+  if (n > 1L && max(right) - min(left) < 2 * pi) {
+    components[idx] <- cumsum(c(1L, cummax(right)[-n] < rev(cummin(rev(left)))[-1L]))
+  }
   fit <- function(sequence) {
     r <- rep(NA_real_, n)
     for (i in sequence) {
@@ -37,18 +57,71 @@ place_radial_labels <- function(angle_deg, width_pt, height_pt, inner_pt,
       base <- inner_pt
       for (j in near[order(r[near])]) {
         if (base + width_pt[i] + gap_pt <= r[j]) break
+        # 径向错开后，可用的环向间距也会增加。
+        occupied <- atan2((height_pt[j] + gap_pt) / 2, r[j])
+        free <- min(delta[j], 2 * pi - delta[j]) - occupied
+        if (free > 0) {
+          clear_at <- (height_pt[i] + gap_pt) / (2 * tan(free))
+          if (clear_at <= r[j] + width_pt[j] + gap_pt) {
+            base <- max(base, clear_at)
+            next
+          }
+        }
         base <- max(base, r[j] + width_pt[j] + gap_pt)
       }
       r[i] <- base
     }
     r
   }
-  plans <- lapply(list(idx, rev(idx), order(-width_pt, a)), fit)
-  extent <- vapply(plans, function(r) max(r + width_pt), numeric(1))
-  best <- which.min(extent)
-  list(radius_pt = plans[[best]], required_outer_pt = extent[best],
-       overflow_pt = max(0, extent[best] - outer_pt))
+  limit <- rep_len(outer_pt, n)
+  plans <- lapply(list(idx, rev(idx), order(-width_pt, a), order(-height_pt, -width_pt),
+                       order(limit - width_pt, -height_pt), order(-height_pt, a)), fit)
+  # 有越界时在每组内优先放置受限标签，限定迭代次数。
+  priority <- idx
+  groups <- split(seq_len(n), components)
+  for (attempt in seq_len(6L)) {
+    worst <- unlist(lapply(groups, function(g) {
+      overflow <- vapply(plans, function(r) max(r[g] + width_pt[g] - limit[g]), numeric(1))
+      if (min(overflow) <= 0) return(integer())
+      chosen <- plans[[which.min(overflow)]]
+      g[which.max(chosen[g] + width_pt[g] - limit[g])]
+    }))
+    if (!length(worst)) break
+    priority <- c(worst, setdiff(priority, worst))
+    plans <- c(plans, list(fit(priority), fit(c(worst, setdiff(rev(idx), worst)))))
+  }
+  result <- numeric(n)
+  for (g in groups) {
+    score <- vapply(plans, function(r) {
+      edge <- r[g] + width_pt[g]
+      c(max(0, edge - limit[g]), max(edge), sum(r[g]))
+    }, numeric(3))
+    best <- order(score[1, ], score[2, ], score[3, ])[1L]
+    result[g] <- plans[[best]][g]
+  }
+  list(radius_pt = result, required_outer_pt = max(result + width_pt),
+       overflow_pt = max(0, result + width_pt - limit))
 }
 ```
 
 先用相同画布单绘文字与刻度，在工作区核对角度、上下两端外缘和画图区内部裁切。用 `compare_label_layouts` 比较同一套文字，确认没有删名或缩小字号，再将函数放进交付的 `plot.R`。不要依赖工作区文件。用 circlize 时按单元真实径长换算 y 值，清理环图状态后再关闭设备。耗时的默认图与各次参数回放分开运行。最终 PDF、PNG 和参考图仍须一起通过正式复核。
+
+## 耗时的 R 图
+
+先独立运行一次默认入口，检查 PDF 和 PNG。需要同时导出两种格式时，可在同一 R 进程内记录绘图操作，向等尺寸的 PNG 设备回放一次。以下示例的 `draw()` 绘制一页，负责在返回前清理 circlize 状态，不负责开关设备。每种配置都需重新计算。不要把记录对象写进交付目录。
+
+```r
+render_pair <- function(draw, pdf_file, png_file, width_in, height_in, dpi) {
+  grDevices::pdf(pdf_file, width = width_in, height = height_in, useDingbats = FALSE)
+  drawing <- tryCatch({
+    grDevices::dev.control(displaylist = "enable")
+    draw()
+    grDevices::recordPlot()
+  }, finally = grDevices::dev.off())
+  grDevices::png(png_file, width = width_in, height = height_in, units = "in", res = dpi)
+  tryCatch(grDevices::replayPlot(drawing), finally = grDevices::dev.off())
+  invisible(NULL)
+}
+```
+
+将相同背景色、字体和字号传到两个设备。用同参数独立绘出的 PNG 核对字形、颜色和尺寸。设备相关的布局可能变化，无法接受时分别绘制。两种方式都要用干净副本确认 main 与空配置的输出一致。

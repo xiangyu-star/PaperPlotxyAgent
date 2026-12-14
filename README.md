@@ -88,6 +88,7 @@ flowchart LR
 | [修订记忆](agent/revision_memory.py) · [步数分配](agent/step_budget.py) | 比较相邻回执、识别重复操作、为后续验收保留预算 |
 | [来源恢复](agent/source_recovery.py) · [出版图层测量](tools/published_panel.py) | 查找遗漏的公开来源，记录校准依据 |
 | [视觉评审](tools/visual_critic.py) · [PDF 文字检查](tools/pdf_text_audit.py) | 独立对照与可重复的几何检测 |
+| [环图结构与文字排布](docs/architecture.md#环图的结构和文字) | 检查环带方位、分格、扇区留白、文字间距与实际笔画接触 |
 | [参数探测](tools/parameter_probe.py) | 在临时副本上重复基准渲染并逐项改值 |
 | [绘图 Skill](.agents/skills/paper-figure-reproduction-backend/SKILL.md) | 包结构、绘图规范、手册模板及审计脚本 |
 

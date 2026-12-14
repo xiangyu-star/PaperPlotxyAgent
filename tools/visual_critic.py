@@ -559,6 +559,8 @@ def critique_figure_pair(
         text_audit = audit_pdf_text_collisions(sibling_pdf)
         if text_audit.get("available") and (
             text_audit.get("collision_count", 0) > 0 or text_audit.get("clipped_count", 0) > 0
+            or text_audit.get("internal_clip_warnings")
+            or text_audit.get("radial_capacity", {}).get("ink", {}).get("examples")
         ):
             collision_grid_path = render_text_collision_grid(
                 sibling_pdf,
@@ -567,6 +569,9 @@ def critique_figure_pair(
             )
 
     text_audit_summary = {
+        "internal_clip_check_complete": text_audit.get("internal_clip_check_complete", False),
+        **({"internal_clip_warnings": text_audit["internal_clip_warnings"][:8]}
+           if text_audit.get("internal_clip_warnings") else {}),
         **({"radial_capacity": {k: v for k, v in text_audit["radial_capacity"].items()
                                 if k != "next_check"}} if text_audit.get("radial_capacity") else {}),
         "available": text_audit.get("available", False),
@@ -620,9 +625,24 @@ def critique_figure_pair(
     user_prompt += ("\nInspect all seven dimensions independently. Minimum scores for a pass: "
                     + json.dumps(SCORE_FLOORS) + ". For each below minimum, supply a visible "
                     "defect with its location and correction. Never raise a score to fit a threshold.")
+    if text_audit.get("internal_clip_warnings"):
+        user_prompt += (
+            "\nCheck internal_clip_warnings against the rendered figure. A plotting viewport can truncate ink "
+            "inside the page. Confirm the intended text, visible part, duplicates and masks before flagging.")
+    if text_audit.get("radial_capacity", {}).get("ink", {}).get("contact_count"):
+        user_prompt += (
+            "\nInspect radial_capacity.ink examples even if the coarse box count is zero. Two separate "
+            "radial text masks touch at 16 pixels per point. Check descenders, intended composite labels, "
+            "overprints and masks against the preview. Do not add this count to the box count.")
+    if text_audit.get("radial_capacity", {}).get("ink", {}).get("partial_coverage"):
+        user_prompt += (
+            "\nOnly some radial labels could be measured. A zero contact count does not clear "
+            "unmeasured labels. Inspect the remaining ring visually.")
     if diff_info["metrics"].get("ring_geometry"):
         user_prompt += (
-            "\nFor the ring, check arc allocation, gaps, direction, track order, axis extents, label "
+            "\nFor the ring, check whether links are actually visible inside the ring. If the interior "
+            "is empty, verify alignment, visibility flags, transparency range and masks before label spacing. "
+            "Check arc allocation, gaps, direction, track order, axis extents, label "
             "alignment and text clearance. Inspect individual sector titles for internal clipping. "
             "Only flag visible defects. Pixel counts cannot establish membership, significance or a sample size.")
     if table_witness:
@@ -653,7 +673,8 @@ def critique_figure_pair(
     ]
     if collision_grid_path:
         image_inputs.append(
-            ("text_collision_grid (2x2 zoomed T1-T4 PDF text-overlap/clipping crops with red boxes)", collision_grid_path)
+            ("text_collision_grid (T1-T4 PDF text crops, red boxes locate evidence. CHECK INK and "
+             "CHECK CLIP are candidates to verify, not confirmed failures.)", collision_grid_path)
         )
 
     context = {}

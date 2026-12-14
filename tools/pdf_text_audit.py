@@ -25,6 +25,7 @@ from typing import Any
 from PIL import Image, ImageDraw, ImageFont
 
 from tools.radial_layout import radial_capacity
+from tools.text_clip import inspect_radial_ink, inspect_text_clips
 
 
 def _load_font(size: int = 15) -> ImageFont.ImageFont:
@@ -575,6 +576,8 @@ def audit_pdf_text_collisions(
         pw, ph = float(page.rect.width), float(page.rect.height)
         raw = _page_text(page, fitz, raw=True)
         trace_dirs = _trace_directions(page)
+        clip_coverage = {}
+        internal_clips = inspect_text_clips(page, fitz, coverage=clip_coverage)
         try:
             edge_ink = _edge_ink(page, raw, fitz)
         except (RuntimeError, ValueError, AttributeError):
@@ -694,6 +697,17 @@ def audit_pdf_text_collisions(
                                   "top": round(y0, 2), "bottom": round(ph - y1, 2)},
         }
     capacity = radial_capacity(labels, hits, pw, ph)
+    if capacity and len(collisions) <= 12:
+        # A cheap broad-phase pass has already located the ring. Only inspect
+        # actual ink when isolated descender contacts could change the diagnosis.
+        try:
+            with fitz.open(str(pdf_p)) as document:
+                capacity["ink"] = inspect_radial_ink(document[0], fitz, capacity["center_pt_xy"])
+                ink = capacity["ink"]
+                if ink.get("available") and ink["label_count"] < capacity["radial_labels"]:
+                    ink["partial_coverage"] = True
+        except (OSError, RuntimeError, ValueError, IndexError):
+            capacity["ink"] = {"available": False, "contact_count": None, "examples": []}
     moves = []
     for key in sorted(affected, key=lambda key: hits[key], reverse=True)[:8]:
         move = suggest_text_move(affected[key], labels, pw, ph)
@@ -709,6 +723,8 @@ def audit_pdf_text_collisions(
         "label_sizes_pt": [{"pt": value, "count": count} for value, count in sorted(sizes.items())],
         "collision_count": len(collisions),
         "clipped_count": len(clipped),
+        "internal_clip_check_complete": clip_coverage["complete"],
+        **({"internal_clip_warnings": internal_clips} if internal_clips else {}),
         "clipped_labels": clipped[:15],
         "top_collisions": collisions[:25],
         "all_collisions": collisions,
@@ -746,6 +762,18 @@ def compare_label_layouts(baseline: Path, candidates: list[Path]) -> dict:
     if not base_audit.get("ok"):
         raise ValueError("Baseline PDF audit unavailable.")
     base_total = base_audit["collision_count"] + base_audit["clipped_count"]
+
+    def warnings(audit):
+        ring = audit.get("radial_capacity", {})
+        ink = ring.get("ink", {})
+        measured = ink.get("label_count") if ink.get("available") else None
+        expected = ring.get("radial_labels")
+        return {"internal_clip_warnings": len(audit.get("internal_clip_warnings", [])),
+                "internal_clip_check_complete": audit.get("internal_clip_check_complete", False),
+                "radial_ink_labels": measured, "radial_labels": expected,
+                "radial_ink_contacts": ink.get("contact_count") if measured else None}
+
+    original = warnings(base_audit)
     results = []
     for index, path in enumerate(candidates):
         try:
@@ -758,6 +786,7 @@ def compare_label_layouts(baseline: Path, candidates: list[Path]) -> dict:
             clipped = audit["clipped_count"]
             results.append({
                 "candidate": index, "file": path.name, "collisions": collisions, "clipped": clipped,
+                **warnings(audit),
                 "missing_glyphs": missing, "extra_glyphs": sum((observed - chars).values()),
                 "median_pt": round(font, 2), "same_canvas": extent == page,
                 "comparable": not missing and extent == page and font >= size * .9,
@@ -771,16 +800,43 @@ def compare_label_layouts(baseline: Path, candidates: list[Path]) -> dict:
                             "error_type": type(exc).__name__})
     # A lower sum can hide a new crop or trade a clipped label for a collision.
     # Keep all candidates visible, but only recommend a strict improvement.
-    eligible = [r for r in results if r["comparable"]
+    def improves(row):
+        if not row["comparable"]:
+            return False
+        old_ink, new_ink = original["radial_ink_contacts"], row["radial_ink_contacts"]
+        if old_ink is not None and (new_ink is None or new_ink > old_ink):
+            return False
+        # A different clip or unsupported text run can hide a contact without
+        # moving any ink. Compare both absolute coverage and the ring fraction.
+        if old_ink is not None:
+            measured, prior = row["radial_ink_labels"], original["radial_ink_labels"]
+            expected, prior_expected = row["radial_labels"], original["radial_labels"]
+            if (measured < prior or not expected or not prior_expected
+                    or min(measured, expected) * prior_expected < min(prior, prior_expected) * expected):
+                return False
+        if row["internal_clip_warnings"] > original["internal_clip_warnings"]:
+            return False
+        if ((original["internal_clip_warnings"] or original["internal_clip_check_complete"])
+                and not row["internal_clip_check_complete"]):
+            return False
+        return (row["collisions"] + row["clipped"] < base_total
+                or (old_ink is not None and new_ink < old_ink and measured >= expected)
+                or (row["internal_clip_check_complete"]
+                    and row["internal_clip_warnings"] < original["internal_clip_warnings"]))
+
+    eligible = [r for r in results if improves(r)
                 and r["collisions"] <= base_audit["collision_count"]
-                and r["clipped"] <= base_audit["clipped_count"]
-                and r["collisions"] + r["clipped"] < base_total]
+                and r["clipped"] <= base_audit["clipped_count"]]
     best = min(eligible, key=lambda r: (r["collisions"] + r["clipped"], r["clipped"],
+                                        r["internal_clip_warnings"], r["radial_ink_contacts"] is None,
+                                        r["radial_ink_contacts"] or 0,
                                         abs(r["median_pt"] - size)), default=None)
     return {"ok": True, "best_index": best["candidate"] if best else None, "results": results,
+            "baseline_warnings": original,
             "baseline_median_pt": round(size, 2), "baseline_issues": base_total,
             "baseline_collisions": base_audit["collision_count"], "baseline_clipped": base_audit["clipped_count"],
             "note": "Zero-based input index. Glyph counts are only a screen for missing text. "
+                    "Reduced measurement coverage is not evidence of better spacing. "
                     "Check label identity, order, plot size and readability against the original. "
                     + ("Apply the improved settings to source, redraw and run visual_critique_figures."
                        if best else "No strict improvement without regressions. Keep the baseline and inspect "
@@ -796,7 +852,9 @@ def render_text_collision_grid(
     """Render a 2x2 zoomed inspection sheet of the worst text-collision/clipping clusters."""
     collisions = audit_result.get("all_collisions") or []
     clipped = audit_result.get("clipped_labels") or []
-    if not collisions and not clipped:
+    ink = audit_result.get("radial_capacity", {}).get("ink", {}).get("examples", [])
+    internal = audit_result.get("internal_clip_warnings", [])
+    if not any((collisions, clipped, ink, internal)) or max_panels < 1:
         return None
 
     try:
@@ -814,13 +872,27 @@ def render_text_collision_grid(
     with fitz.open(str(pdf_p)) as doc:
         page = doc[0]
         pw, ph = float(page.rect.width), float(page.rect.height)
-        scale = 3.0  # crisp 216 DPI zoom proof
-        pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
-        img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
 
-    # Pick up to 4 spatially separated cluster centers (min distance 18% of canvas)
+    # Include both kinds of advisory evidence before filling remaining slots
+    # with conventional overlaps. Never let a viewport outline hide the ink.
     clusters: list[dict[str, Any]] = []
+    from itertools import zip_longest
+    detail_limit = max(1, max_panels - int(bool(collisions)) - int(bool(clipped)))
+    for pair in zip_longest(ink, internal):
+        for ex in pair:
+            if not ex or not ex.get("bbox_pt") or len(clusters) >= detail_limit:
+                continue
+            bx0, by0, bx1, by1 = ex["bbox_pt"]
+            cx, cy = (bx0 + bx1) / (2 * pw), (by0 + by1) / (2 * ph)
+            if any(math.hypot(cx - c["cx"], cy - c["cy"]) < .04 for c in clusters):
+                continue
+            title = (f"CHECK CLIP: {ex['text'][:22]} ({ex['edge']})" if "edge" in ex else
+                     f"CHECK INK: {ex['text_a'][:15]} / {ex['text_b'][:15]}")
+            clusters.append({"cx": cx, "cy": cy, "title": title,
+                             "boxes_pt": [ex["bbox_pt"]], "detail": True})
     for col in collisions:
+        if len(clusters) >= max_panels - int(bool(clipped) and max_panels > 1):
+            break
         cx, cy = col["center_norm"]
         if all(math.hypot(cx - c["cx"], cy - c["cy"]) >= 0.18 for c in clusters):
             clusters.append(
@@ -834,7 +906,7 @@ def render_text_collision_grid(
         else:
             # Attach to nearest cluster for red highlighting
             nearest = min(clusters, key=lambda c: math.hypot(cx - c["cx"], cy - c["cy"]))
-            if len(nearest["boxes_pt"]) < 12:
+            if not nearest.get("detail") and len(nearest["boxes_pt"]) < 12:
                 nearest["boxes_pt"].append(col["bbox_pt"])
         if len(clusters) >= max_panels:
             break
@@ -859,26 +931,31 @@ def render_text_collision_grid(
 
     tile_w, tile_h = 520, 420
     banner_h = 34
-    crop_half_w = int(img.width * 0.13)
-    crop_half_h = int(img.height * 0.105)
     font_hdr = _load_font(15)
 
     tiles: list[Image.Image] = []
     for idx, cl in enumerate(clusters, 1):
-        cx_px = int(round(cl["cx"] * img.width))
-        cy_px = int(round(cl["cy"] * img.height))
-        x0 = max(0, min(img.width - 2 * crop_half_w, cx_px - crop_half_w))
-        y0 = max(0, min(img.height - 2 * crop_half_h, cy_px - crop_half_h))
-        x1 = min(img.width, x0 + 2 * crop_half_w)
-        y1 = min(img.height, y0 + 2 * crop_half_h)
-        sub = img.crop((x0, y0, x1, y1)).copy()
+        # Render directly from vector data. The ordinary 216 DPI overview
+        # cannot resolve a descender contact smaller than one display pixel.
+        aspect = tile_w / tile_h
+        a, b, u, v = cl["boxes_pt"][0]
+        minimum = 28 if cl.get("detail") else min(.26 * pw, .21 * ph * aspect)
+        width = min(pw, ph * aspect, max(minimum, (u-a) + 14, (v-b + 12) * aspect))
+        height = width / aspect
+        x0 = max(0., min(pw - width, cl["cx"] * pw - width / 2))
+        y0 = max(0., min(ph - height, cl["cy"] * ph - height / 2))
+        scale = min(32., 1.5 * tile_w / width)
+        with fitz.open(str(pdf_p)) as doc:
+            pix = doc[0].get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False,
+                                    clip=fitz.Rect(x0, y0, x0+width, y0+height))
+            sub = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
         draw_sub = ImageDraw.Draw(sub)
         for bx0, by0, bx1, by1 in cl["boxes_pt"]:
-            rx0 = bx0 * scale - x0
-            ry0 = by0 * scale - y0
-            rx1 = bx1 * scale - x0
-            ry1 = by1 * scale - y0
-            draw_sub.rectangle([rx0 - 2, ry0 - 2, rx1 + 2, ry1 + 2], outline=(220, 38, 38), width=2)
+            rx0, ry0 = bx0 * scale - pix.x, by0 * scale - pix.y
+            rx1, ry1 = bx1 * scale - pix.x, by1 * scale - pix.y
+            margin = max(7, scale * .75) if cl.get("detail") else 3
+            draw_sub.rectangle([rx0 - margin, ry0 - margin, rx1 + margin, ry1 + margin],
+                               outline=(220, 38, 38), width=2)
         sub = sub.resize((tile_w, tile_h), Image.Resampling.LANCZOS)
         panel = Image.new("RGB", (tile_w, tile_h + banner_h), (255, 255, 255))
         dp = ImageDraw.Draw(panel)
