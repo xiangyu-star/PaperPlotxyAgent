@@ -1,0 +1,83 @@
+"""Offline comparisons. Never call or evaluate code from the research checkout."""
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from agent.react_tool_agent import build_default_registry
+from tools.plot_calls import _calls, compare_calls
+
+
+class PlotCallTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.work = self.root / "jobs/test/_work"
+        self.repo = self.work / "repo"
+        self.repo.mkdir(parents=True)
+        self.registry = build_default_registry(self.root)
+        self.registry.active_work = self.work
+
+    def read(self, path, **args):
+        return json.loads(self.registry.execute("read_local_file", {"file_path": str(path), **args}))
+
+    def write(self, code, name="plot.R", **args):
+        result = json.loads(self.registry.execute("write_job_file", {
+            "rel_path": "test/package/" + name, "content": code, **args}))
+        self.assertTrue(result.get("ok"), result)
+        return result
+
+    def test_advises_before_render_only_after_inspection_and_tracks_repairs(self):
+        source = self.repo / "figure.R"
+        source.write_text('chordDiagram(m, group=g, order=ord, link.visible=keep, col=rep("x", times=3))\n'
+                          'circos.axis()\nhighlight.sector(a)\n')
+        code = 'circlize::chordDiagram(m, order=z, col="blue")'
+        self.assertNotIn("plot_call_check", self.write(code))
+        hint = self.read(source)["plot_call_check"]
+        self.assertEqual(hint["check_calls"], ["circos.axis", "highlight.sector"])
+        self.assertEqual(hint["check_arguments"], {"chordDiagram": ["group", "link.visible"]})
+        self.assertNotIn("plot_call_check", self.write(code, "main.R"))
+        self.assertEqual(hint, self.write(code)["plot_call_check"])
+        self.assertNotIn("plot_call_check", self.write(source.read_text(), replace_once=code))
+
+    def test_named_arguments_ignore_strings_nested_calls_comments_and_equality(self):
+        source = '''# geom_violin(ignored=x)
+ggplot(df, aes(x=x, y=y)) + geom_point() + facet_wrap(~ f)
+a <- "geom_boxplot(args=x)"
+chordDiagram(tab, group=g, flag = list(secret=z), x==1, link.visible=ok)'''
+        calls = _calls(source, ".r")
+        self.assertEqual(calls["ggplot"], set())
+        self.assertEqual(calls["chordDiagram"], {"group", "flag", "link.visible"})
+        self.assertNotIn("geom_boxplot", calls)
+        self.assertNotIn("geom_violin", calls)
+        self.assertEqual(compare_calls(calls, _calls("ggplot(x) + geom_point()", ".r"))["check_calls"],
+                         ["facet_wrap"])
+
+    def test_python_no_execution_and_no_cross_family_or_stale_hints(self):
+        source = self.repo / "panels.py"
+        source.write_text('raise RuntimeError()\nax.scatter(x,y, alpha=.5, s=4)\nax.set_yscale("log")\n')
+        self.read(source)
+        self.assertNotIn("plot_call_check", self.write("ax.bar(x,y)", "plot.py"))
+        self.assertNotIn("plot_call_check", self.write("ax.scatter(", "plot.py"))
+        hint = self.write("ax.scatter(x,y,s=4)", "plot.py")["plot_call_check"]
+        self.assertEqual(hint["check_arguments"], {"scatter": ["alpha"]})
+        self.assertEqual(hint["check_calls"], ["set_yscale"])
+        self.assertNotIn("plot_call_check", self.write("ggplot(x)", "plot.R"))
+        source.write_text("pass")
+        self.assertNotIn("plot_call_check", self.write("ax.scatter(x,y)", "plot.py"))
+
+    def test_only_reads_the_requested_excerpt_of_the_current_checkout(self):
+        other = self.root / "jobs/elsewhere/_work/repo"
+        other.mkdir(parents=True)
+        for folder in (other, self.work, self.repo):
+            path = folder / "old.R"
+            path.write_text("ggplot(df)\ngeom_violin()\n")
+            self.read(path, end_line=1 if folder == self.repo else 2)
+        self.assertNotIn("plot_call_check", self.write("ggplot(df)"))
+        self.assertIn("plot_call_check", self.read(self.repo / "old.R"))
+        self.registry.active_work = other.parent
+        result = json.loads(self.registry.execute("write_job_file", {
+            "rel_path": "elsewhere/package/plot.R", "content": "ggplot(df)"}))
+        self.assertTrue(result["ok"])
+        self.assertNotIn("plot_call_check", result)

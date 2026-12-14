@@ -59,6 +59,7 @@ from tools.planner_view import (checkpoint_overviews, downloaded_overview, measu
 from tools.source_document import prepare_source_pdf
 from tools.published_panel import LABEL_FIELDS, measure_panel, pdf_labels
 from tools.parameter_bindings import r_lookup_hints
+from tools.plot_calls import PlotCallHistory
 from tools.mark_granularity import geometry_hint
 from tools.reference_resolution import resolution_choices
 from tools.reference_outline import outline_issues, parameter_table_issues, reference_outline
@@ -178,6 +179,7 @@ class ToolRegistry:
         self.table_downloads: dict[Path, str] = {}
         self.image_downloads: dict[Path, str] = {}
         self.resume_images: dict[Path, str] = {}
+        self.plot_calls = PlotCallHistory()
         self._schemas: dict[str, dict] = {}
         self._handlers: dict[str, Callable[..., Any]] = {}
 
@@ -787,11 +789,16 @@ def build_default_registry(
             total += int(trailing)
         if cursor is None and end < min(total, int(end_line)):
             cursor = {"start_line": end + 1, "start_column": 1}
+        content = "".join(parts)
+        check = {}
+        if registry.active_work and column == 1 and p.suffix.lower() in (".r", ".py"):
+            check = registry.plot_calls.inspect(registry.active_work, p, re.sub(r"(?m)^\d+: ", "", content), start)
         return {
+            **check,
             "file_path": str(p),
             "total_lines": total,
             "shown_lines": f"{start}-{last}" if parts else "",
-            "content": "".join(parts),
+            "content": content,
             "next_read": {**cursor, "end_line": int(end_line)} if cursor else None,
         }
 
@@ -961,6 +968,8 @@ def build_default_registry(
         result = {"ok": True, "file_path": str(target), "bytes_written": len(content.encode("utf-8")),
                   **({"replaced_once": True} if replace_once is not None else {}),
                   "total_bytes": target.stat().st_size}
+        if registry.active_work and target.name in ("plot.R", "plot.py"):
+            result.update(registry.plot_calls.check(registry.active_work, target))
         if (registry.active_work and target.is_relative_to(registry.active_work.resolve())
                 and target.suffix.lower() in {".r", ".py"} and result["total_bytes"] <= 512_000):
             # Advise at write time. After a timeout a wrapper may already have
@@ -3739,6 +3748,7 @@ class ReActToolAgent:
             self.registry.table_downloads.clear()
             self.registry.image_downloads.clear()
             self.registry.resume_images.clear()
+            self.registry.plot_calls = PlotCallHistory()
             self.registry.active_work = work_dir
             self.registry.paper_query = paper_query
             self.registry.figure_id = figure_id
@@ -4026,6 +4036,7 @@ class ReActToolAgent:
                 self.registry.scaffold_citations.clear()
                 self.registry.image_downloads.clear()
                 self.registry.resume_images.clear()
+                self.registry.plot_calls = PlotCallHistory()
             if library:
                 library.cleanup()
             self._active_figure = ""
