@@ -1,5 +1,6 @@
 """Run one fresh Docker trial. Only the engine, bundled skill and pinned style ZIP enter."""
 import argparse
+from contextlib import contextmanager
 import hashlib
 import io
 import json
@@ -7,6 +8,7 @@ import os
 from pathlib import Path, PurePosixPath
 import subprocess
 import tempfile
+import threading
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -182,7 +184,7 @@ def record_result(target, status):
         with archive.open("rb") as stream:
             for block in iter(lambda: stream.read(1 << 20), b""):
                 digest.update(block)
-        if checksum.read_text("utf8").split() != [digest.hexdigest(), archive.name]:
+        if checksum.read_text("utf8").strip().split(maxsplit=1) != [digest.hexdigest(), archive.name]:
             raise ValueError("Release checksum or filename mismatch.")
         files = {}
         for path in package.rglob("*"):
@@ -209,13 +211,34 @@ def record_result(target, status):
     pending.replace(target / "result.json")
 
 
+@contextmanager
+def _host_heartbeat(target):
+    """A host-only marker for standalone runs, never mounted in the worker."""
+    marker = target / "host.running"
+    stopped = threading.Event()
+
+    def refresh():
+        while not stopped.wait(20):
+            try:
+                marker.touch()
+            except OSError:
+                return  # Telemetry must not retry or cancel an inference.
+
+    marker.touch(exist_ok=False)
+    thread = threading.Thread(target=refresh, daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        stopped.set()
+        thread.join()
+        marker.unlink(missing_ok=True)
+
+
 def trial(paper, figure, style, target, preflight=False, *, allow_published_geometry=False):
     target = target.resolve()
-    target.mkdir(parents=True, exist_ok=False)
-    jobs = target / "jobs"
-    jobs.mkdir()
-    if os.name != "nt":
-        jobs.chmod(0o777)
+    if target.exists():
+        raise FileExistsError(str(target))
     commit = git("rev-parse", "HEAD").decode().strip()
     image_id = subprocess.check_output(["docker", "image", "inspect", IMAGE, "--format", "{{.Id}}"]).decode().strip()
     task = ["--preflight"] if preflight else ["react-pipeline", paper, figure, "--case-name", "trial",
@@ -241,14 +264,27 @@ def trial(paper, figure, style, target, preflight=False, *, allow_published_geom
                 "reasoning_effort": credentials.get("OPENAI_REASONING_EFFORT", "high").strip(),
                 "verify_response": credentials.get("OPENAI_STRICT_MODEL") == "1",
             }
+        # Failed prerequisites must not consume a fresh evaluation slot.
+        target.mkdir(parents=True, exist_ok=False)
+        jobs = target / "jobs"
+        jobs.mkdir()
+        if os.name != "nt":
+            jobs.chmod(0o777)
         (target / "inputs.json").write_text(json.dumps(record, indent=2), encoding="utf-8")
-        with (target / "run.log").open("xb") as log:
-            proc = subprocess.run(command(runtime, jobs, image_id, task),
-                                  input=(json.dumps(credentials)+"\n").encode(), stdout=log, stderr=log)
-        if proc.returncode and (preflight or proc.returncode != 1 or not (jobs / "trial/_work/stage_handoff.json").exists()):
-            raise RuntimeError(f"Trial exited {proc.returncode}. See {target / 'run.log'}")
-    if preflight:
-        return "PREFLIGHT"
+        with _host_heartbeat(target):
+            with (target / "run.log").open("xb") as log:
+                proc = subprocess.run(command(runtime, jobs, image_id, task),
+                                      input=(json.dumps(credentials)+"\n").encode(), stdout=log, stderr=log)
+            if proc.returncode and (preflight or proc.returncode != 1
+                                    or not (jobs / "trial/_work/stage_handoff.json").exists()):
+                raise RuntimeError(f"Trial exited {proc.returncode}. See {target / 'run.log'}")
+            if preflight:
+                return "PREFLIGHT"
+            return finish_trial(target, record, proc.returncode)
+
+
+def finish_trial(target, record, returncode):
+    jobs = target / "jobs"
     work = jobs / "trial/_work"
     report = json.loads((work / "stage_handoff.json").read_bytes())
     progress = json.loads((work / "progress.json").read_bytes())
@@ -256,7 +292,7 @@ def trial(paper, figure, style, target, preflight=False, *, allow_published_geom
     with (target / "run.log").open("rb") as log:
         log.seek(max(0, log.seek(0, 2) - 2048))
         expected = f"[PIPELINE DONE] status={status} |".encode()
-        if expected not in log.read() or (proc.returncode == 0) != (status == "COMPLETED"):
+        if expected not in log.read() or (returncode == 0) != (status == "COMPLETED"):
             raise RuntimeError("Missing final pipeline receipt. Check run.log for an unexpected exit.")
     record_result(target, status)
     return status

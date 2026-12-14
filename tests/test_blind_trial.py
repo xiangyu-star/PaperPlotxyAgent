@@ -52,6 +52,8 @@ class BlindTrialTests(unittest.TestCase):
             blind.record_result(case, "COMPLETED")
             self.assertEqual(summarize(case)[2], "交付校验通过")
             self.assertEqual(json.loads((case / "result.json").read_bytes())["detail"], digest)
+            checksum.write_text(digest + "  other.zip")
+            self.assertEqual(summarize(case)[2], "交付校验异常")
 
     def test_host_summary_separates_conflict_rate_limit_and_exhausted_quota(self):
         from scripts.blind_summary import summarize
@@ -138,6 +140,8 @@ class BlindTrialTests(unittest.TestCase):
             page = render(root)
             for label in ["test%20%231.zip", "test%20figure_cn.html", "&lt;paper&gt;", "fixture / high"]:
                 self.assertIn(label, page)
+            archive.with_suffix(".zip.sha256").write_text(digest + "  test #1.zip")
+            self.assertIn("test%20%231.zip", render(root))
             archive.write_bytes(b"changed")
             self.assertNotIn('>ZIP</a>', render(root))
 
@@ -332,6 +336,40 @@ class BlindTrialTests(unittest.TestCase):
                 manifest = blind.snapshot(dest, style, "HEAD")
             self.assertEqual(set(manifest), set(approved + [blind.STYLE]))
             self.assertEqual(set(manifest), {p.relative_to(dest).as_posix() for p in dest.rglob("*") if p.is_file()})
+
+    def test_failed_image_or_style_preflight_leaves_the_slot_free(self):
+        from subprocess import CalledProcessError
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "case05"
+            with patch.object(blind, "git", return_value=b"abc"), \
+                    patch.object(blind.subprocess, "check_output", side_effect=CalledProcessError(1, "docker")), \
+                    self.assertRaises(CalledProcessError):
+                blind.trial("", "", None, path, preflight=True)
+            self.assertFalse(path.exists())
+            with patch.object(blind, "git", return_value=b"abc"), \
+                    patch.object(blind.subprocess, "check_output", return_value=b"image"), \
+                    patch.object(blind, "snapshot", side_effect=ValueError("template")), self.assertRaises(ValueError):
+                blind.trial("", "", None, path, preflight=True)
+            self.assertFalse(path.exists())
+
+    def test_standalone_heartbeat_is_host_only_and_expires(self):
+        from scripts.blind_summary import following, request_status
+        import time
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            case = root / "case03"
+            case.mkdir()
+            progress = {"status": "RUNNING", "step": 7, "updated": time.time()}
+            marker = case / "host.running"
+            with self.assertRaisesRegex(RuntimeError, "stopped"), blind._host_heartbeat(case):
+                self.assertTrue(following(root))
+                self.assertNotIn("最后记录", request_status(case, progress))
+                os.utime(marker, (1, 1))
+                self.assertFalse(following(root))
+                self.assertIn("最后记录", request_status(case, progress))
+                raise RuntimeError("stopped")
+            self.assertFalse(marker.exists())
 
     def test_trial_does_not_reuse_an_output_directory(self):
         with tempfile.TemporaryDirectory() as tmp:

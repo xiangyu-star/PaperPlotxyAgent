@@ -16,7 +16,7 @@ python scripts/blind_trial.py --paper "10.1016/j.ccell.2025.01.007" --figure "Fi
 python scripts/blind_summary.py jobs/eval-001
 ~~~
 
-打开 `jobs/eval-001/summary.html` 查看任务状态、用量、评审历史和交付文件。汇总脚本识别形如 `case01` 的目录。每次运行都要指定一个未使用过的输出目录。保留原脚本名以兼容已有命令。预检不会调用模型。
+执行期间可以在另一个终端运行 `python scripts/blind_summary.py jobs/eval-001 --follow`。主机每 20 秒更新一次运行标记，汇总页每 30 秒刷新一次。主机超过 120 秒没有更新时，只显示最后记录。打开 `jobs/eval-001/summary.html` 查看任务状态、用量、评审历史和交付文件。汇总脚本识别形如 `case01` 的目录。每次运行都要指定一个未使用过的输出目录。保留原脚本名以兼容已有命令。预检不会调用模型。
 
 - 运行快照只包含允许的运行代码、内置 Skill 和校验过的 GSEA 排版模板。任务目录初始为空。每个 Docker 引擎同时运行一组。
 - `inputs.json` 记录提交、镜像、任务范围、模型配置和输入文件哈希。`run.log` 留在容器外，可能含原始工具参数，分享前应检查内容。

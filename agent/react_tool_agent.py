@@ -3514,7 +3514,7 @@ class ReActToolAgent:
                                 status = "RECOVERABLE"
                                 self._budget.events.append({"stage": stage_name, "step": self._budget.used,
                                                             "event": "source_recovery"})
-                    elif status in ("completed", "max_steps_reached", "stalled"):
+                    elif status in ("completed", "max_steps_reached", "stalled", "INCOMPLETE"):
                         issue = stage_issue(stage_name, case, {**result, "trace": stage_trace,
                                                               "allow_published_geometry": allow_published_geometry,
                                                               "manual_reference": outline})

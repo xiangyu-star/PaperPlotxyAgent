@@ -67,7 +67,12 @@ def checksum(job, expected):
         return False
     path = archives[0]
     try:
-        declared = path.with_suffix(".zip.sha256").read_text("utf8").split()[0]
+        fields = path.with_suffix(".zip.sha256").read_text("utf8").strip().split(maxsplit=1)
+        # Legacy runs stored just a digest. Require an independent host receipt
+        # in that case. Never ignore an explicitly mismatched filename.
+        if not fields or (len(fields) == 1 and not expected) or (len(fields) == 2 and fields[1] != path.name):
+            return False
+        declared = fields[0]
         digest = hashlib.sha256()
         with path.open("rb") as stream:
             for block in iter(lambda: stream.read(1048576), b""):
@@ -258,6 +263,20 @@ def review_history(root, work):
     return f"<details><summary>逐轮对照</summary><ol>{''.join(rows)}</ol></details>"
 
 
+def _recent(path, now):
+    try:
+        return not path.is_symlink() and path.is_file() and 0 <= now - path.stat().st_mtime <= 120
+    except OSError:
+        return False
+
+
+def following(root):
+    now = time.time()
+    return _recent(root / "state.json", now) or any(
+        _recent(path, now) for path in root.glob("case[0-9]*/host.running")
+        if re.fullmatch(r"case[0-9]+", path.parent.name))
+
+
 def request_status(case, progress):
     """Elapsed time is a host observation, not a worker heartbeat."""
     step = progress.get("step")
@@ -268,11 +287,8 @@ def request_status(case, progress):
     match = re.fullmatch(r"case(\d{1,8})", case.name)
     active = read(state).get("active")
     now = time.time()
-    try:
-        live = (match and isinstance(active, list) and int(match[1]) in active
-                and 0 <= now - state.stat().st_mtime <= 120)
-    except OSError:
-        live = False
+    live = _recent(case / "host.running", now) or (
+        match and isinstance(active, list) and int(match[1]) in active and _recent(state, now))
     if not live:
         return "最后记录 " + label
     event = progress.get("provider_activity")
@@ -491,14 +507,15 @@ table{{border-collapse:collapse;width:100%}}td:last-child{{max-width:24em}}</sty
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
-    parser.add_argument("--follow", action="store_true", help="Follow an active queue until its heartbeat stops.")
+    parser.add_argument("--follow", action="store_true", help="Follow standalone runs or a queue until the host heartbeat stops.")
     args = parser.parse_args()
-    heartbeat = args.root / "state.json"
     while True:
+        # Check first so a run finishing during render gets one final refresh.
+        live = args.follow and following(args.root)
         tmp = args.root / "summary.html.tmp"
         tmp.write_text(render(args.root), encoding="utf8")
         tmp.replace(args.root / "summary.html")
-        if not args.follow or not heartbeat.exists() or time.time() - heartbeat.stat().st_mtime > 120:
+        if not live:
             return
         time.sleep(30)
 
