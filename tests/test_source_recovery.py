@@ -207,6 +207,31 @@ class SourceRecoveryTests(unittest.TestCase):
         state.observe("extract_paper_sources", {}, json.dumps(article))
         self.assertNotIn(index, [r["url"] for r in state.remaining(self.work, False)["untried_links"]])
 
+    def test_geo_full_record_deduplicates_query_order_without_hiding_other_series(self):
+        state = SourceRecovery()
+        result = json.dumps({"accessions": {"GEO": ["GSE4321", "GSE5678"]}})
+        state.observe("extract_paper_sources", {}, result)
+        prefix = "https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?"
+        state.observe("fetch_url", {"url": prefix + "acc=GSE5678&targ=self&view=brief&form=text"},
+                      '{"ok":true}')
+        state.observe("download_to_job", {"url": prefix + "view=full&targ=self&acc=gse4321&form=text"},
+                      '{"ok":true,"size_bytes":200}')
+        state.observe("extract_paper_sources", {}, result)
+        route, = state.remaining(self.work, False)["untried_links"]
+        self.assertIn("acc=GSE5678", route["url"])
+        self.assertIn("form=text", route["url"])
+        self.assertIn("view=full", route["url"])
+
+    def test_structured_blocker_never_treats_an_unverified_mismatch_as_recoverable(self):
+        from agent.source_recovery import source_blocker
+        state = SourceRecovery()
+        state.observe("fetch_url", {}, '{"article_pdf_links":[{"url":"https://test.org/paper.pdf"}]}')
+        answer = "**STATUS: BLOCKED**\n**BLOCKER：** PANEL_MISMATCH"
+        self.assertEqual(source_blocker(answer), "PANEL_MISMATCH")
+        self.assertFalse(state.hint(self.work, True, answer))
+        self.assertFalse(source_blocker("BLOCKER: custom private text"))
+        self.assertEqual(source_blocker("REASON: missing_evidence"), "MISSING_EVIDENCE")
+
     def test_organization_homepages_do_not_compete_with_deposits_or_project_links(self):
         article = _parse_epmc_xml("""<article><body><p>Data at 10.5281/
         zenodo. 12345, accession OMIX123456。软件 https://github.com/example/research/tree/main.
@@ -288,6 +313,7 @@ class SourceRecoveryTests(unittest.TestCase):
             self.assertEqual(agent.chat_turn.call_count, calls)
             self.assertEqual(report["overall_status"], "BLOCKED")
             self.assertEqual(report["allow_published_geometry"], allowed)
+            self.assertEqual(report["stages"]["stage1_discovery"]["issue"], "ACCESS")
             if allowed:
                 self.assertIn("target.jpg", agent.chat_turn.call_args.args[0])
                 self.assertEqual(report["budget"]["events"][-1]["event"], "source_recovery")

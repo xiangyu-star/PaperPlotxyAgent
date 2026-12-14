@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 import json
 from pathlib import Path
 import re
-from urllib.parse import unquote, urldefrag, urlsplit
+from urllib.parse import parse_qs, unquote, urldefrag, urlsplit
 
 from tools.literature_resolver import _doi_key
 from tools.repo_scanner import figure_key, find_figure
@@ -14,6 +14,31 @@ from tools.repo_scanner import figure_key, find_figure
 _GUIDE = re.compile(r"(?i)(?:^|[_. /-])(?:read[ _-]?me|manifest|index|data[ _-]?dictionary)(?=[_. /-]|$)")
 _CODE = re.compile(r"(?i)(?:^|[_. /-])(?:scripts?|code|notebooks?)(?=[_. /-]|$)|\.(?:r|rmd|ipynb|py)$")
 _MAX_LEADS = 96
+
+
+def source_blocker(answer):
+    """Keep only recognized reason codes, not arbitrary response text."""
+    match = re.search(
+        r"(?im)^[ \t>*#\x60-]*(?:BLOCKER|REASON)[*\x60 \t]*[:：][*\x60 \t]*"
+        r"(ACCESS|MISSING_EVIDENCE|PANEL_MISMATCH)\b", answer)
+    return match[1].upper() if match else ""
+
+
+def _geo_series_url(code):
+    # NCBI's complete, programmatic SOFT view of the series record.
+    return f"https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc={code}&targ=self&form=text&view=full"
+
+
+def _geo_equivalent(url):
+    parts = urlsplit(url)
+    if parts.hostname not in {"ncbi.nlm.nih.gov", "www.ncbi.nlm.nih.gov"} or parts.path != "/geo/query/acc.cgi":
+        return ""
+    query = parse_qs(parts.query, keep_blank_values=True)
+    codes = query.pop("acc", [])
+    if (len(codes) == 1 and re.fullmatch(r"GSE\d+", codes[0], re.I)
+            and query == {"form": ["text"], "targ": ["self"], "view": ["full"]}):
+        return _geo_series_url(codes[0].upper())
+    return ""
 
 
 def _url(value):
@@ -114,6 +139,9 @@ class SourceRecovery:
             return
         self.tried.add(url)
         self.leads.pop(url, None)
+        if equivalent := _geo_equivalent(url):
+            self.tried.add(equivalent)
+            self.leads.pop(equivalent, None)
 
     def _repositories(self, result, target):
         # A repository's own API response contains many internal links to other
@@ -160,7 +188,7 @@ class SourceRecovery:
                     self._offer(f"https://zenodo.org/api/records/{match[1]}", "repository_index", 1)
             for code in _strings(accessions.get("GEO")):
                 if re.fullmatch(r"GSE\d+", code):
-                    self._offer(f"https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc={code}", "accession", 4)
+                    self._offer(_geo_series_url(code), "accession", 4)
             for code in _strings(accessions.get("BioProject_EGA")):
                 if re.fullmatch(r"PRJNA\d+", code):
                     self._offer(f"https://www.ncbi.nlm.nih.gov/bioproject/{code}", "accession", 4)
@@ -264,7 +292,7 @@ class SourceRecovery:
         return remaining
 
     def hint(self, work, allow_geometry, answer=""):
-        if re.search(r"(?im)^\s*(?:BLOCKER|REASON)\s*:\s*PANEL_MISMATCH\b", answer):
+        if source_blocker(answer) == "PANEL_MISMATCH":
             return ""
         outstanding = self.remaining(work, allow_geometry)
         if not any(outstanding.values()):

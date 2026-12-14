@@ -71,6 +71,23 @@ class BlindTrialTests(unittest.TestCase):
                 blind.record_result(case, status)
                 self.assertIn(expected, summarize(case)[2])
 
+    def test_tool_throttling_is_not_model_throttling(self):
+        from scripts.blind_summary import summarize
+        with tempfile.TemporaryDirectory() as tmp:
+            case = Path(tmp)
+            work = case / "jobs/trial/_work"
+            work.mkdir(parents=True)
+            (case / "run.log").write_text(
+                '[Step 1 | OBSERVATION] {"ok":false,"http_status":429,"url":"private"}\n')
+            notes = summarize(case)[-1]
+            self.assertIn("工具请求 HTTP 429 × 1", notes)
+            self.assertNotIn("模型接口限流", notes)
+            (work / "progress.json").write_text(json.dumps({"budget": {"reported_tokens": {"rate_limits": 2}}}))
+            notes = summarize(case)[-1]
+            self.assertIn("工具请求 HTTP 429 × 1", notes)
+            self.assertIn("模型接口限流 × 2", notes)
+            self.assertNotIn("private", notes)
+
     def test_receipt_matches_assigned_paper_panel_and_geometry_mode(self):
         record, report, progress = self.receipts()
         self.assertEqual(blind.validate_receipt(record, report, progress), "COMPLETED")
@@ -251,6 +268,25 @@ class BlindTrialTests(unittest.TestCase):
             self.assertNotIn("图号冲突", summarize(case)[2])
             (case / "host_review.json").write_text(json.dumps(dict(record, commit="new")))
             self.assertIn("图号冲突", summarize(case)[2])
+
+    def test_source_stops_are_inspectable_without_a_render_or_private_log_dump(self):
+        from scripts.blind_summary import render
+        with tempfile.TemporaryDirectory() as tmp:
+            case = Path(tmp) / "case01"
+            work = case / "jobs/trial/_work"
+            work.mkdir(parents=True)
+            (case / "result.json").write_text('{"status":"BLOCKED"}')
+            (work / "stage1_source_handoff.md").write_text("private report")
+            for code, answer, text in (("", "STATUS: BLOCKED\nBLOCKER: ACCESS", "来源访问受限"),
+                                       ("MISSING_EVIDENCE", "", "缺少可核实材料"),
+                                       ("PANEL_MISMATCH", "", "图号或范围待核实")):
+                (work / "stage_handoff.json").write_text(json.dumps({"stages": {"stage1_discovery": {
+                    "status": "BLOCKED", "issue": code, "answer_excerpt": answer + "\nprivate note"}}}))
+                page = render(Path(tmp))
+                for label in (text, "阶段记录", "来源核查"):
+                    self.assertIn(label, page)
+                self.assertNotIn("private", page)
+                self.assertNotIn(">ZIP</a>", page)
 
     def test_summary_distinguishes_approximation_and_release_integrity(self):
         from scripts.blind_summary import render

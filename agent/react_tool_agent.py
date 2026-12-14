@@ -59,7 +59,7 @@ from tools.reference_outline import outline_issues, parameter_table_issues, refe
 from tools.visual_critic import critique_figure_pair, orientation_check
 from tools.pdf_text_audit import audit_pdf_text_collisions, compare_label_layouts
 from agent.step_budget import PREVIEW_PDF, PREVIEW_PNG, REFERENCE_PNG, StepBudget
-from agent.source_recovery import SourceRecovery
+from agent.source_recovery import SourceRecovery, source_blocker
 from providers.llm_provider import APIError, QuotaExhausted, TokenBudgetReached
 
 
@@ -3514,6 +3514,8 @@ class ReActToolAgent:
                                 status = "RECOVERABLE"
                                 self._budget.events.append({"stage": stage_name, "step": self._budget.used,
                                                             "event": "source_recovery"})
+                        if stage_name == "stage1_discovery" and status == "BLOCKED":
+                            issue = source_blocker(answer) or "SOURCE_BLOCKED"
                     elif status in ("completed", "max_steps_reached", "stalled", "INCOMPLETE"):
                         issue = stage_issue(stage_name, case, {**result, "trace": stage_trace,
                                                               "allow_published_geometry": allow_published_geometry,

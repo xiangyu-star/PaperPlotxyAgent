@@ -43,7 +43,7 @@ def incidents(log):
                 continue
             code = re.search(r'"http_status"\s*:\s*([45]\d\d)\b', line)
             if code:
-                counts["HTTP " + code[1]] += 1
+                counts["工具请求 HTTP " + code[1]] += 1
             elif re.search(r"captcha|blocked_or_paywalled", line, re.I):
                 counts["页面限制"] += 1
             elif '"missing_dependency"' in line:
@@ -367,7 +367,7 @@ def summarize(case):
     cached = usage.get("cached_input", 0) / max(1, usage.get("input", 0))
     events = incidents(case / "run.log")
     if usage.get("rate_limits"):
-        events["接口限流"] += usage["rate_limits"]
+        events["模型接口限流"] += usage["rate_limits"]
     for event in budget.get("events", []):
         if event.get("event") == "planner_retry":
             reason = PROVIDER_ISSUES.get(str(event.get("reason")))
@@ -377,9 +377,9 @@ def summarize(case):
     if result.get("status") == "ERROR":
         latest = next(reversed(stages.values()), {})
         if latest.get("issue") in {"HTTP 429", "extended_cooldown"}:
-            status = "接口限流中断"
+            status = "模型接口限流中断"
         elif latest.get("issue") == "HTTP 409":
-            status = "接口冲突中断（HTTP 409）"
+            status = "模型接口冲突中断（HTTP 409）"
     if not status or not result.get("status"):
         if progress.get("tool") == "download_to_job":
             try:
@@ -394,6 +394,16 @@ def summarize(case):
                         elapsed = max(elapsed, (latest.st_mtime - progress["started"]) / 60)
             except OSError:
                 pass
+    if status == "BLOCKED" and review_label != "已核实图号冲突":
+        discovery = stages.get(STAGES[0], {})
+        if discovery.get("status") == "BLOCKED":
+            code = discovery.get("issue")
+            if not code:  # Historical receipts kept the reason only in the answer.
+                reason = re.search(r"(?im)^[ \t>*#\x60-]*(?:BLOCKER|REASON)[*\x60 \t]*[:：][*\x60 \t]*"
+                                   r"(ACCESS|MISSING_EVIDENCE|PANEL_MISMATCH)\b", source)
+                code = reason[1].upper() if reason else ""
+            status = {"ACCESS": "来源访问受限", "MISSING_EVIDENCE": "缺少可核实材料",
+                      "PANEL_MISMATCH": "图号或范围待核实"}.get(str(code), status)
     status = {"ERROR": "执行异常", "MAX_STEPS_REACHED": "步数用尽", "INCOMPLETE": "交接未完成",
               "QUOTA_EXHAUSTED": "服务端报告额度耗尽", "TOKEN_BUDGET_REACHED": "本次用量达到上限",
               "STALLED": "连续重复操作，已停止",
@@ -435,6 +445,9 @@ def case_links(root, case, released):
             url = quote(path.relative_to(root).as_posix())
             links.append(f'<a href="{url}">{label}</a>')
 
+    if not released:
+        add(job / "_work/stage_handoff.json", "阶段记录")
+        add(job / "_work/stage1_source_handoff.md", "来源核查")
     add(package / "example_output/preview.png", "预览图" if released else "过程图")
     add(package / "figure_ref/original_figure.png", "原图")
     if released:
@@ -501,7 +514,7 @@ table{{border-collapse:collapse;width:100%}}td:last-child{{max-width:24em}}</sty
 看图请求成功仅代表服务端接受图文请求，无法证明模型理解了图片。“本轮未报”只记录评审差异，不证明问题已经修好。点击自动评审查看最近一次同尺寸对照。重叠与裁切取自该轮 PDF 检测。自动通过需核对当前文件指纹。独立看图单列，若发现缺陷，不能仅凭自动评分认定视觉验收通过。数据来源与交付校验单独记录，近似重建本身不构成视觉失败。交付校验核对 ZIP 的 SHA-256。
 展开“智能体调用”可查看同一阶段每次尝试从首次请求视觉评审起的写文件、脚本执行及送评步骤。数字为阶段内步号，同一步可调用多个工具。调用记录不表示执行成功，评分和对照图见“逐轮对照”。
 参数实测分母为契约声明项，分子为独立验证生效的绘图、导出或路径项。未测项不计为失败，单项未见变化会标记复测。点击可查记录。
-工具异常按日志摘要计数，包含已恢复的请求，不能直接视为任务失败。</p></html>"""
+工具请求的 HTTP 状态取自工具日志。模型接口限流次数取自模型用量回执，二者分别统计。已恢复的请求也会计数。</p></html>"""
 
 
 def main():
