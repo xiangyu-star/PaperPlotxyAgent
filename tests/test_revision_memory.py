@@ -1,0 +1,176 @@
+"""Local review routing uses structured evidence, never the case name or free-form summary."""
+import json
+import unittest
+
+from agent.revision_memory import RevisionMemory
+
+
+GEOMETRY = "global_orientation_and_geometry"
+LAYERS = "tracks_and_layers_hierarchy"
+TYPE = "labels_and_typography"
+STYLE = "color_palette_and_opacity"
+
+
+def finding(category=LAYERS, region="inner track", text=""):
+    return {"category": category, "region": region, "generated_observation": text}
+
+
+def audit(overlap, clipped=0):
+    return {"available": True, "collision_count": overlap, "clipped_count": clipped}
+
+
+class RevisionRoutingTests(unittest.TestCase):
+    def setUp(self):
+        self.memory = RevisionMemory()
+        self.step = 0
+
+    def observe(self, *defects, reference="reference", **fields):
+        self.step += 1
+        self.memory.record(reference, {"blocking_defects": list(defects), **fields}, self.step)
+        return self.memory.snapshot()[-1].get("next_action")
+
+    def test_crop_takes_priority_over_style_and_layout(self):
+        self.assertEqual(self.observe(finding(STYLE), finding(TYPE), reference_extent="uncertain",
+                                      text_collision_audit=audit(1)), "verify_reference_extent")
+        self.assertNotIn("get_drawings", self.memory.hint())
+        self.assertNotIn("compare_label_layouts", self.memory.hint())
+        self.assertEqual(self.observe(finding("review"), finding("reference_extent")), "verify_reference_extent")
+        self.assertEqual(self.observe(finding("review"), reference_extent="unavailable"), "verify_review")
+
+    def test_preflight_does_not_assume_missing_labels_are_better_layout(self):
+        def render(n, overlap, clipped=0):
+            return self.memory.preflight_hint(dict(ok=True, pdf_preflight={
+                **audit(overlap, clipped), "total_labels": n}))
+        self.assertFalse(render(120, 10))
+        self.assertFalse(self.memory.preflight_hint({"ok": True}))
+        self.assertFalse(self.memory.preflight_hint(dict(ok=False, pdf_preflight=audit(1))))
+        hint = render(32, 0)
+        self.assertIn("120 降至 32", hint)
+        self.assertIn("仅显示高亮项", hint)
+        self.assertFalse(self.memory.snapshot())
+        self.assertFalse(render(30, 0))
+        self.assertFalse(render(30, 4))
+        self.assertFalse(render(26, 0))
+        self.assertFalse(render(200, 30))
+        self.assertFalse(render(160, 0))
+        self.assertFalse(render(120, 4))
+        self.assertFalse(render(20, 2, 2))
+        self.assertFalse(render(None, 0))
+        self.assertFalse(render(2, 0))
+
+    def test_ordinal_variants_only_suggest_checking_an_aligned_row(self):
+        def item(where):
+            return finding(LAYERS, where, "Missing interval. Confirm source data.")
+
+        self.observe(item("Full panel, 21st labelled row from the top, interval"))
+        self.assertEqual(self.observe(item("plot, row 21 from the top")), "verify_source_mapping")
+        self.assertNotIn("same_region", self.memory.snapshot()[-1])
+        self.assertNotEqual(self.observe(item("row 21 from the bottom")), "verify_source_mapping")
+        self.assertNotEqual(self.observe(item("row 22 from the bottom")), "verify_source_mapping")
+        self.assertNotEqual(self.observe(item("panel B row 22 from the bottom")), "verify_source_mapping")
+        self.assertNotEqual(self.observe(item("panel A row 22 from the bottom")), "verify_source_mapping")
+        self.observe(item("第 22 行，从上数"))
+        self.assertEqual(self.observe(item("22nd row from top")), "verify_source_mapping")
+        self.assertNotEqual(self.observe(item("row 22 from top"), reference="new"), "verify_source_mapping")
+
+    def test_direction_requires_a_matching_finding_and_measured_candidate(self):
+        metrics = {"orientation": {"candidate": "top_bottom"}}
+        self.assertIsNone(self.observe(finding(GEOMETRY, "axis", "too short"), metrics=metrics,
+                                       summary_zh="颠倒"))
+        self.assertIsNone(self.observe(finding(TYPE, "title", "reversed"), metrics=metrics))
+        self.assertIsNone(self.observe(finding(GEOMETRY, "axis", "inverted"),
+                                       metrics={"orientation": {"candidate": None}}))
+        self.assertEqual(self.observe(finding(GEOMETRY, "axis", "order reversed"), metrics=metrics),
+                         "verify_orientation")
+        self.assertIn("禁止镜像", self.memory.hint())
+
+    def test_layout_comparison_requires_measured_counts_and_changes_after_unsuccessful_trial(self):
+        self.assertIsNone(self.observe(finding(TYPE, "left"), text_collision_audit=audit(True)))
+        self.assertIsNone(self.observe(finding(TYPE, "right"), text_collision_audit={"available": False}))
+        self.assertEqual(self.observe(finding(TYPE), text_collision_audit=audit(2)), "compare_label_layouts")
+        self.memory.note("compare_label_layouts", {"ok": False})
+        self.assertEqual(self.observe(finding(TYPE), text_collision_audit=audit(0, 2)), "compare_label_layouts")
+        self.memory.note("compare_label_layouts", {"ok": True})
+        self.assertEqual(self.observe(finding(TYPE), text_collision_audit=audit(1, 1)), "inspect_label_bounds")
+        self.memory.note("compare_label_layouts", {"ok": True})
+        self.assertEqual(self.observe(finding(TYPE), text_collision_audit=audit(1)), "compare_label_layouts")
+        self.assertIsNone(self.observe(text_collision_audit=audit(0)))
+        self.assertEqual(self.memory.hint(), "")
+
+    def test_relative_color_order_is_only_a_corroborated_diagnostic(self):
+        left = {"red": [10, 20], "cyan": [15, 21], "green": [40, 20], "blue": [45, 21]}
+        flipped = {key: [93 - pair[0], pair[1]] for key, pair in left.items()}
+        shifted = {key: [pair[0] + 30, pair[1]] for key, pair in left.items()}
+        def assess(ref, gen, category=GEOMETRY, extent="complete"):
+            self.memory = RevisionMemory()
+            return self.observe(finding(category, "body", "order reversed"),
+                                metrics={"color_centers_pct_xy_from_top_left":
+                                         {"generated": gen, "reference": ref}},
+                                reference_extent=extent, text_collision_audit=audit(3))
+        self.assertEqual(assess(left, flipped), "verify_color_order")
+        self.assertEqual(assess(left, shifted), "compare_label_layouts")
+        self.assertEqual(assess(left, flipped, STYLE), "compare_label_layouts")
+        self.assertEqual(assess(left, flipped, extent="uncertain"), "verify_reference_extent")
+        self.assertEqual(assess(left, {"red": [51, 1], "blue": [1, 1]}), "compare_label_layouts")
+        self.assertEqual(assess(left, {**flipped, "red": [True, 0]}), "compare_label_layouts")
+        self.assertEqual(assess(left, None), "compare_label_layouts")
+
+    def test_typography_hint_requires_a_matching_size_finding_and_measurements(self):
+        metrics = {"equal_width_typography": {"unique_matches": 3, "median_ratio": .83}}
+        self.assertIsNone(self.observe(finding(TYPE, "left", "font weight"), metrics=metrics))
+        self.assertIsNone(self.observe(finding(LAYERS, "right", "smaller circles"), metrics=metrics))
+        self.assertIsNone(self.observe(finding(TYPE, "left", "smaller text"),
+                                       metrics={"equal_width_typography": {"unique_matches": False}}))
+        self.assertEqual(self.observe(finding(TYPE, "right", "字号过小"), metrics=metrics), "verify_type_scale")
+        self.assertIn("equal_width_typography", self.memory.hint())
+        self.assertEqual(self.observe(finding(TYPE, "top", "smaller font"), metrics=metrics,
+                                      text_collision_audit=audit(1)), "compare_label_layouts")
+
+    def test_repeated_category_requires_same_region_and_successful_script(self):
+        self.assertIsNone(self.observe(finding(region="H1 Left")))
+        self.assertIsNone(self.observe(finding(region="H1 Right")))
+        self.assertNotIn("same_region", self.memory.snapshot()[-1])
+        self.memory.note("run_job_script", {"ok": False})
+        self.assertEqual(self.observe(finding(region="H3 right")), "verify_render_path")
+        self.memory.note("run_job_script", {"ok": True})
+        self.assertEqual(self.observe(finding(region=" RIGHT ")), "isolate_render_variable")
+        self.memory.note("run_job_script", {"ok": True})
+        self.assertEqual(self.observe(finding(region="Right")), "trace_render_path")
+        self.assertEqual(self.memory.snapshot()[-1]["same_region"], [LAYERS])
+        self.assertIsNone(self.observe(finding(TYPE, "Right")))
+
+    def test_hotspot_id_alone_or_a_changed_reference_cannot_indicate_repetition(self):
+        for region in ("H1", "H1", "global", "global", [], [], "top", "bottom"):
+            self.assertIsNone(self.observe(finding(region=region)))
+        self.assertIsNone(self.observe(finding(region="bottom"), reference="other"))
+        self.assertEqual(len(self.memory.snapshot()), 1)
+        self.memory.record("other", {"blocking_defects": None}, 40)
+        self.assertIsNone(self.observe(finding(region="bottom"), reference="other"))
+        self.memory.record("", {"blocking_defects": []}, 42)
+        self.assertFalse(self.memory.snapshot())
+        self.assertFalse(self.memory.hint())
+
+    def test_table_question_must_be_local_and_not_already_witnessed(self):
+        conflict = finding(region="Row 4", text="missing segment")
+        self.assertIsNone(self.observe(conflict))
+        self.assertEqual(self.observe(conflict, finding(STYLE)), "verify_source_mapping")
+        self.memory.replace_latest("reference", {"blocking_defects": [conflict], "table_witness": {"ok": True}}, 3)
+        self.assertEqual(self.memory.snapshot()[-1]["next_action"], "trace_render_path")
+        self.assertEqual(len(self.memory.snapshot()), 2)
+        other = finding(region="row 11", text="disagrees with source data")
+        self.assertIsNone(self.observe(other))
+        self.assertEqual(self.observe(other), "verify_source_mapping")
+        self.assertNotEqual(self.observe(finding(TYPE, "row 11", "text is missing")), "verify_source_mapping")
+
+    def test_snapshot_is_bounded_and_excludes_free_text(self):
+        for i in range(10):
+            self.memory.note("run_job_script", {"ok": True, "stdout": "private log"})
+            self.observe(finding(STYLE, "private location", "private note"), finding(["arbitrary"]),
+                         summary_zh="private summary", metrics=["private measurement"])
+        self.assertEqual(len(self.memory.snapshot()), 4)
+        self.assertNotIn("private", json.dumps(self.memory.snapshot()) + self.memory.hint())
+        self.assertNotIn("arbitrary", json.dumps(self.memory.snapshot()))
+
+
+if __name__ == "__main__":
+    unittest.main()

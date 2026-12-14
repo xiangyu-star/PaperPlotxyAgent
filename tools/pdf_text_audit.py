@@ -725,14 +725,22 @@ def compare_label_layouts(baseline: Path, candidates: list[Path]) -> dict:
         except (ValueError, RuntimeError, OSError, KeyError) as exc:
             results.append({"candidate": index, "file": path.name, "comparable": False,
                             "error_type": type(exc).__name__})
-    eligible = [r for r in results if r["comparable"] and r["collisions"] + r["clipped"] <= base_total]
+    # A lower sum can hide a new crop or trade a clipped label for a collision.
+    # Keep all candidates visible, but only recommend a strict improvement.
+    eligible = [r for r in results if r["comparable"]
+                and r["collisions"] <= base_audit["collision_count"]
+                and r["clipped"] <= base_audit["clipped_count"]
+                and r["collisions"] + r["clipped"] < base_total]
     best = min(eligible, key=lambda r: (r["collisions"] + r["clipped"], r["clipped"],
                                         abs(r["median_pt"] - size)), default=None)
     return {"ok": True, "best_index": best["candidate"] if best else None, "results": results,
             "baseline_median_pt": round(size, 2), "baseline_issues": base_total,
+            "baseline_collisions": base_audit["collision_count"], "baseline_clipped": base_audit["clipped_count"],
             "note": "Zero-based input index. Glyph counts are only a screen for missing text. "
                     "Check label identity, order, plot size and readability against the original. "
-                    "Apply the best settings to source, redraw and run visual_critique_figures."}
+                    + ("Apply the improved settings to source, redraw and run visual_critique_figures."
+                       if best else "No strict improvement without regressions. Keep the baseline and inspect "
+                       "local glyph bounds, spacing and rotation before another trial.")}
 
 
 def render_text_collision_grid(

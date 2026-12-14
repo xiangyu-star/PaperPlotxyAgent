@@ -50,9 +50,10 @@ class StepBudget:
     _layer_revisions: set[str] = field(default_factory=set)
     _reviewed_candidate: tuple[str, str, str] | None = None
     _reviewed_candidates: set[tuple[str, str, str]] = field(default_factory=set)
+    _table_reviewed: bool = False
     resumed_review_pairs: set[tuple[str, str]] = field(default_factory=set, repr=False)
     _last_review: tuple[str, float, int] | None = None
-    _improving_review: bool = False
+    _progress_reason: str = ""
     _borrowed: bool = False
     _baselines: set[str] = field(default_factory=set)
     review_unavailable: bool = False
@@ -74,9 +75,10 @@ class StepBudget:
         self._layer_revisions.clear()
         self._reviewed_candidate = None
         self._reviewed_candidates.clear()
+        self._table_reviewed = False
         self.resumed_review_pairs.clear()
         self._last_review = None
-        self._improving_review = False
+        self._progress_reason = ""
         self._borrowed = False
         self._baselines.clear()
         self.review_unavailable = False
@@ -190,15 +192,40 @@ class StepBudget:
             return event
         return ""
 
-    def fresh_review(self, review: dict) -> tuple[str, str, str] | None:
+    @staticmethod
+    def _review_candidate(review: dict) -> tuple[str, str, str] | None:
         files = review.get("reviewed_files")
         if not review.get("ok") or review.get("reused_review") or not isinstance(files, dict):
             return None
         png = files.get(PREVIEW_PNG)
         if not png:
             return None
-        candidate = png, review.get("reviewed_pdf_content") or "", files.get(REFERENCE_PNG) or ""
+        return png, review.get("reviewed_pdf_content") or "", files.get(REFERENCE_PNG) or ""
+
+    def fresh_review(self, review: dict) -> tuple[str, str, str] | None:
+        candidate = self._review_candidate(review)
         return candidate if candidate not in self._reviewed_candidates else None
+
+    def observe_table_review(self, review: dict) -> bool:
+        """Replace the latest finding once. Extra evidence is not a new rendering."""
+        candidate = self._review_candidate(review)
+        witness = review.get("table_witness")
+        defects = review.get("blocking_defects")
+        if (self.stage != "stage2_reconstruction" or self._table_reviewed
+                or not candidate or not all(candidate) or candidate != self._reviewed_candidate
+                or not isinstance(witness, dict) or witness.get("ok") is not True
+                or not isinstance(defects, list)
+                or not any(row.get("reported") for row in self.revisions.snapshot()[-1:])):
+            return False
+        self._table_reviewed = True
+        self.revisions.replace_latest(candidate[2], review, self.used)
+        self._progress_reason = ""
+        # Do not compare two scores of the same rendering or grant a repair
+        # window for a changed interpretation. The normal release gates still run.
+        self._last_review = None
+        self.events.append({"stage": self.stage, "step": self.used, "event": "table_review",
+                            "blockers": len(defects)})
+        return True
 
     def pending_revision(self, files: dict[str, str]) -> bool:
         """Review a real revision once at handoff, never a replay or a provider retry."""
@@ -242,8 +269,15 @@ class StepBudget:
             self._labels.clear()
             self._type_scores.clear()
             self._layer_revisions.clear()
+        # Only a genuinely new pair can offset a small drop in the model score.
+        # The PDF digest ignores metadata. Never count a restored PNG or PDF.
+        new_pair = (all(candidate) and self._reviewed_candidate is not None and all(self._reviewed_candidate)
+                    and (candidate[0], candidate[2]) not in self.resumed_review_pairs
+                    and not any(png == candidate[0] or pdf == candidate[1]
+                                for png, pdf, _ in self._reviewed_candidates))
         self._reviewed_candidate = candidate
         self._reviewed_candidates.add(candidate)
+        self._table_reviewed = bool(review.get("table_witness"))
         self._idle = 0
         self.review_unavailable = False
         self.revisions.record(candidate[2], review, self.used)
@@ -253,15 +287,22 @@ class StepBudget:
         overall = review.get("overall_score")
         defects = review.get("blocking_defects") or []
         self._last_review = None
-        self._improving_review = False
-        if candidate[2] and isinstance(overall, (float, int)) and isinstance(defects, list):
+        self._progress_reason = ""
+        if (candidate[2] and type(overall) in (float, int) and 0 <= overall <= 100
+                and isinstance(defects, list)):
             self._last_review = (candidate[2], overall, len(defects))
             if previous_review and previous_review[0] == candidate[2] and defects:
                 _, old_score, old_count = previous_review
-                self._improving_review = (
-                    overall >= old_score and len(defects) < old_count
-                    or overall >= old_score + 4 and len(defects) <= old_count
-                )
+                if (overall >= old_score and len(defects) < old_count
+                        or overall >= old_score + 4 and len(defects) <= old_count):
+                    self._progress_reason = "visual_progress"
+                elif new_pair and 0 < old_score - overall <= 1 and len(defects) < old_count:
+                    # Require measured text audits on both revisions. This permits
+                    # one more repair, never a change to the release verdict.
+                    rows = self.revisions.snapshot()
+                    if (len(rows) >= 2 and "overlap_clip" in rows[-2]
+                            and rows[-1].get("overlap_clip") == [0, 0]):
+                        self._progress_reason = "fewer_blockers"
         # A style-only edit cannot restore structure lost during extraction.
         # Ask for source-to-plot diagnostics once, without adding calls or steps.
         layer_issue = any(isinstance(item, dict) and item.get("category") in {
@@ -336,13 +377,14 @@ class StepBudget:
                 or not reviewed or files.get(PREVIEW_PNG) != reviewed[0]
                 or (reviewed[1] and files.get(PREVIEW_PDF) != reviewed[1])
                 or (REFERENCE_PNG in files and files[REFERENCE_PNG] != reviewed[2])
-                or not self._labels or not (sum(self._labels[-1]) or self._improving_review)):
+                or (self._progress_reason == "fewer_blockers" and REFERENCE_PNG not in files)
+                or not self._labels or not (sum(self._labels[-1]) or self._progress_reason)):
             return 0
         grant = min(chunk, self.remaining - reserve - 1)
         if grant <= 0:
             return 0
         self._borrowed = True
-        reason = "reviewed_layout_repair" if sum(self._labels[-1]) else "visual_progress"
+        reason = "reviewed_layout_repair" if sum(self._labels[-1]) else self._progress_reason
         self.events.append({"stage": self.stage, "step": self.used, "event": "extend",
                             "steps": grant, "reason": reason})
         return grant

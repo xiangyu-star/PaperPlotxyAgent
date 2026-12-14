@@ -8,6 +8,17 @@ import time
 
 
 _provider_sink = ContextVar("pipeline_provider_sink", default=None)
+_download_sink = ContextVar("pipeline_download_sink", default=None)
+
+
+def download_event(received, total):
+    """Report only numeric transfer counters. Do not log filenames or request URLs."""
+    sink = _download_sink.get()
+    if sink is not None:
+        try:
+            sink(download_activity={"received_bytes": received, "total_bytes": total})
+        except OSError:
+            pass  # The next regular progress checkpoint still reports storage failures.
 
 
 def provider_event(phase, *, reason="", delay=0):
@@ -56,6 +67,7 @@ def pipeline_status(work: Path) -> dict:
             info["status"] = "INTERRUPTED"
         if not active:
             info.pop("provider_activity", None)
+            info.pop("download_activity", None)
         info["active"] = active
         return info
 
@@ -75,6 +87,8 @@ def pipeline_session(work: Path):
             if "step" in events or "status" in events:
                 step_requests = 0
                 info.pop("provider_activity", None)
+            if "step" in events or "status" in events or "tool" in events:
+                info.pop("download_activity", None)
             info.update(events, updated=time.time())
             tmp = work / "progress.json.tmp"
             tmp.write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -108,10 +122,12 @@ def pipeline_session(work: Path):
 
         record()
         token = _provider_sink.set(observe)
+        download_token = _download_sink.set(record)
         try:
             yield record
         except BaseException as exc:
             record(status="INTERRUPTED", error_type=type(exc).__name__)
             raise
         finally:
+            _download_sink.reset(download_token)
             _provider_sink.reset(token)

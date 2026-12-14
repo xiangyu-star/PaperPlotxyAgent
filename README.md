@@ -2,7 +2,7 @@
 
 输入论文 DOI 或题名和目标图号，生成可重新运行的 R 或 Python 绘图包。每个任务保留来源记录、参数契约、默认图、双语离线手册和交付校验结果。可用这些文件核对图形，也可将参数接入 [PlotXY](https://plot.xylab.cpu.edu.cn/)。
 
-[快速开始](#快速开始) · [工作流程](#工作流程) · [隔离式端到端复现评测](docs/evaluation.md) · [绘图包规范](.agents/skills/paper-figure-reproduction-backend/references/compact-package-and-manuals.md)
+[快速开始](#快速开始) · [工作流程](#工作流程) · [架构与设计依据](docs/architecture.md) · [隔离式端到端复现评测](docs/evaluation.md) · [绘图包规范](.agents/skills/paper-figure-reproduction-backend/references/compact-package-and-manuals.md)
 
 ## 快速开始
 
@@ -46,7 +46,7 @@ python main.py pipeline-status --case-name macrophage_violin
 ~~~mermaid
 flowchart LR
     A[论文与图号] --> B[核对图注和数据来源]
-    B --> C[绘图与参数回放]
+    B --> C[构图核对与参数化绘图]
     C --> D[原图对照与 PDF 检查]
     D -->|有可核实差异| E[比较前后两版并定位原因]
     E --> C
@@ -57,7 +57,7 @@ flowchart LR
 
 **来源核验**　分别核查正文、补充材料、作者仓库和上游数据。原始输入可用时保留来源与处理步骤。公开数据重建和出版图层量取均须标明近似范围。图上可见的点、轮廓和颜色无法证明原始样本量、精确观测值或统计检验结果。
 
-**绘图与反馈**　核对分面顺序、方向、层次、颜色、字号、线宽和边界。将默认 PNG 与参考图等宽查看，结合 PDF 文字重叠与裁切检查。修订记忆仅比较同一参考图下的新回执，最多保存最近四次记录。重复出现的问题会触发针对性提示，提醒规划器检查具体区域、默认入口和已执行的修改。
+**绘图与反馈**　绘图前标记分面、方向、图层和能实测的锚点。绘图后等宽对照 PNG，并检查 PDF 文字重叠与裁切。同一原图最多保留最近四次修订记录。反复出错时，程序根据位置和已执行动作，优先建议一项检查，例如比较候选标签布局、核对父图层透明度或复查源表映射。[查看触发条件与停止规则](docs/architecture.md)
 
 **手册与交付**　按 [GSEA 14 章规范](.agents/skills/paper-figure-reproduction-backend/references/gsea-report-alignment.md) 生成双语 HTML。第 6 章从参数契约读取默认值和释义。第 8 章将复现图放在原图上方，单列、无框。第 13、14 章用表格列出调用约定和实际检查结果。交付前核对两种屏宽、静态审计、两个入口的解压回放和文件校验值。
 
@@ -68,6 +68,7 @@ flowchart LR
 | 路径 | 用途 |
 | --- | --- |
 | `_work/progress.json` | 当前阶段、进程状态、工具、预算与服务端报告用量 |
+| `_work/layout_plan.json` | 可选的构图计划和测量锚点，仅供本题修图时核对 |
 | `_work/stage_handoff.json` | 来源声明、各次尝试、阻断原因及绘图阶段的修订摘要 |
 | `_work/visual_audit/round_*/` | 同尺寸对照、局部差异、视觉回执或服务中断时的本地诊断 |
 | `package/figure_ref/original_figure.png` | 单张目标原图 |
@@ -97,4 +98,4 @@ python -B -X utf8 -m unittest discover -s tests
 python .agents/skills/paper-figure-reproduction-backend/scripts/audit_gsea_report.py "jobs/macrophage_violin/package" "gsea-analysis-example.zip"
 ~~~
 
-[评测与架构说明](docs/evaluation.md) 给出了隔离环境的启动方式、比较口径、反馈与记忆的边界、预算策略和研究依据。
+[评测说明](docs/evaluation.md) 给出了隔离环境的启动与重接方式。评测页分别统计预览、当前有效评审、视觉通过、流程打包与主机校验，便于查出任务停在哪一步。

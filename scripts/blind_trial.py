@@ -1,14 +1,16 @@
 """Run one fresh Docker trial. Only the engine, bundled skill and pinned style ZIP enter."""
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import hashlib
 import io
 import json
 import os
 from pathlib import Path, PurePosixPath
+import re
 import subprocess
 import tempfile
 import threading
+import time
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -17,6 +19,8 @@ STYLE = "gsea-analysis-example.zip"
 SKILL = ".agents/skills/paper-figure-reproduction-backend"
 MODULES = ("agent", "providers", "skills_runtime", "tools", "workflows")
 IMAGE = "paperplot-blind:local"
+WORKER = "paperplot-blind-worker"
+INPUT_LABEL = "io.paperplotxy.inputs-sha256"
 # Consume the credential through stdin, never via docker inspect, argv or a file.
 ENTRY = """
 import os,sys,json,runpy,pathlib
@@ -122,8 +126,10 @@ def build():
         subprocess.run(["docker", "build", "-t", IMAGE, tmp], check=True)
 
 
-def command(runtime, jobs, image_id, task):
-    return ["docker", "run", "--rm", "--init", "-i", "--name", "paperplot-blind-worker",
+def command(runtime, jobs, image_id, task, *, input_digest=None):
+    tracking = (["--cidfile", str(Path(jobs).parent / "worker.cid"),
+                 "--label", f"{INPUT_LABEL}={input_digest}"] if input_digest else [])
+    return ["docker", "run", "--rm", "--init", "-i", "--name", WORKER, *tracking,
             "--user", "10001:10001", "--cap-drop=ALL", "--security-opt=no-new-privileges",
             "--read-only", "--tmpfs", "/tmp:rw,exec,nosuid,mode=1777", "--shm-size=512m",
             "--env", "HOME=/tmp/home", "--env", "OPENBLAS_NUM_THREADS=1",
@@ -167,7 +173,7 @@ def validate_receipt(record, report, progress):
     return status
 
 
-def record_result(target, status):
+def record_result(target, status, *, recovered_log=None):
     """Persist a host receipt only after validating the worker and its final files."""
     result = {"status": status, "detail": ""}
     if status == "COMPLETED":
@@ -208,6 +214,8 @@ def record_result(target, status):
         result["detail"] = digest.hexdigest()
     pending = target / "result.json.tmp"
     pending.write_text(json.dumps(result), encoding="utf8")
+    if recovered_log is not None:
+        recovered_log.replace(target / "run.log")
     pending.replace(target / "result.json")
 
 
@@ -270,10 +278,12 @@ def trial(paper, figure, style, target, preflight=False, *, allow_published_geom
         jobs.mkdir()
         if os.name != "nt":
             jobs.chmod(0o777)
-        (target / "inputs.json").write_text(json.dumps(record, indent=2), encoding="utf-8")
+        manifest = json.dumps(record, indent=2).encode("utf-8")
+        (target / "inputs.json").write_bytes(manifest)
         with _host_heartbeat(target):
             with (target / "run.log").open("xb") as log:
-                proc = subprocess.run(command(runtime, jobs, image_id, task),
+                proc = subprocess.run(command(runtime, jobs, image_id, task,
+                                              input_digest=hashlib.sha256(manifest).hexdigest()),
                                       input=(json.dumps(credentials)+"\n").encode(), stdout=log, stderr=log)
             if proc.returncode and (preflight or proc.returncode != 1
                                     or not (jobs / "trial/_work/stage_handoff.json").exists()):
@@ -283,24 +293,125 @@ def trial(paper, figure, style, target, preflight=False, *, allow_published_geom
             return finish_trial(target, record, proc.returncode)
 
 
-def finish_trial(target, record, returncode):
+def finish_trial(target, record, returncode, *, recovered_log=None):
     jobs = target / "jobs"
     work = jobs / "trial/_work"
     report = json.loads((work / "stage_handoff.json").read_bytes())
     progress = json.loads((work / "progress.json").read_bytes())
     status = validate_receipt(record, report, progress)
-    with (target / "run.log").open("rb") as log:
+    if recovered_log is not None and status not in (
+            "COMPLETED", "INCOMPLETE", "MAX_STEPS_REACHED", "BLOCKED", "STALLED", "ERROR",
+            "QUOTA_EXHAUSTED", "TOKEN_BUDGET_REACHED", "RECOVERABLE"):
+        raise RuntimeError("Unknown worker status.")
+    with (recovered_log or target / "run.log").open("rb") as log:
         log.seek(max(0, log.seek(0, 2) - 2048))
         expected = f"[PIPELINE DONE] status={status} |".encode()
         if expected not in log.read() or (returncode == 0) != (status == "COMPLETED"):
             raise RuntimeError("Missing final pipeline receipt. Check run.log for an unexpected exit.")
-    record_result(target, status)
+    record_result(target, status, recovered_log=recovered_log)
     return status
+
+
+def _running_worker(target):
+    """Read only selected Docker metadata. Never inspect credentials or invoke the worker."""
+    if any(not p.is_file() or p.resolve(strict=True) != p
+           for p in (target / "inputs.json", target / "worker.cid", target / "run.log")):
+        raise ValueError("A tracked trial with an original host log is required.")
+    raw = (target / "inputs.json").read_bytes()
+    record = json.loads(raw)
+    cid = (target / "worker.cid").read_text("ascii").strip()
+    task = record["task"]
+    if (not re.fullmatch("[0-9a-f]{64}", cid) or not re.fullmatch("[0-9a-f]{40}|[0-9a-f]{64}", record["commit"])
+            or not re.fullmatch("sha256:[0-9a-f]{64}", record["image_id"])
+            or record.get("resume") is not False or record.get("mounts") != {"/app": "read-only", "/app/jobs": "empty"}
+            or not isinstance(task, list) or not all(isinstance(arg, str) and arg for arg in task)
+            or task[:1] != ["react-pipeline"] or task[3:7] != ["--case-name", "trial", "--reference-package", "/app/"+STYLE]
+            or task[7:] not in ([], ["--allow-published-geometry"]) or not isinstance(record.get("provider"), dict)
+            or type(record["provider"].get("verify_response")) is not bool):
+        raise ValueError("Invalid launch record. Reattachment requires a tracked, fresh trial.")
+    fields = ('{"id":{{json .Id}},"name":{{json .Name}},"status":{{json .State.Status}},'
+              '"image":{{json .Image}},"mounts":{{json .Mounts}},"cmd":{{json .Config.Cmd}},'
+              '"entry":{{json .Config.Entrypoint}},"user":{{json .Config.User}},'
+              '"readonly":{{json .HostConfig.ReadonlyRootfs}},"cwd":{{json .Config.WorkingDir}},'
+              '"digest":{{json (index .Config.Labels "' + INPUT_LABEL + '")}}}')
+    data = json.loads(subprocess.check_output(["docker", "container", "inspect", "--format", fields, cid],
+                                              stderr=subprocess.DEVNULL, timeout=30))
+    mounts = {m["Destination"]: m for m in data["mounts"] if m["Type"] == "bind"}
+    if (data["id"] != cid or data["name"] != "/" + WORKER or data["status"] != "running"
+            or data["image"] != record["image_id"] or data["digest"] != hashlib.sha256(raw).hexdigest()
+            or data["entry"] or data["cmd"] != ["python", "-Bu", "-c", ENTRY, *task]
+            or data["readonly"] is not True or data["cwd"] != "/app" or data["user"] != "10001:10001"
+            or len(data["mounts"]) != 2 or set(mounts) != {"/app", "/app/jobs"}
+            or mounts["/app"]["RW"] is not False or mounts["/app/jobs"]["RW"] is not True
+            or Path(mounts["/app/jobs"]["Source"]).resolve(strict=True) != target / "jobs"):
+        raise ValueError("Container, command or mount does not match the original launch.")
+    runtime = Path(mounts["/app"]["Source"]).resolve(strict=True)
+    files = {}
+    for path in runtime.rglob("*"):
+        if path.is_symlink() or path.resolve(strict=True) != path:
+            raise ValueError("Redirect in the mounted snapshot.")
+        if path.is_file():
+            name = path.relative_to(runtime).as_posix()
+            if name not in record["files"] or (name != STYLE and not permitted(name)):
+                raise ValueError("Unexpected runtime file.")
+            files[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+    if (files != record["files"] or files.get(STYLE) != STYLE_SHA
+            or not {"main.py", SKILL+"/SKILL.md", SKILL+"/scripts/new_case.py"} <= files.keys()):
+        raise ValueError("Runtime files no longer match the pinned manifest.")
+    return cid, record
+
+
+def _follow_worker(cid, stream):
+    """Both Docker clients use the immutable full ID. Terminate only our local reader on error."""
+    with subprocess.Popen(["docker", "logs", "--follow", cid], stdout=stream, stderr=subprocess.STDOUT) as follower:
+        try:
+            code = subprocess.check_output(["docker", "wait", cid], stderr=subprocess.DEVNULL).strip()
+            if follower.wait(timeout=45) != 0 or code not in (b"0", b"1"):
+                raise RuntimeError("Worker stopped unexpectedly or the log stream was incomplete.")
+            return int(code)
+        finally:
+            if follower.poll() is None:
+                follower.kill()
+
+
+def reattach(target):
+    """Observe an orphaned worker without starting another trial or passing credentials."""
+    target = target.resolve(strict=True)
+    marker = target / "host.running"
+    claim = target / "host.reattaching"
+    result = target / "result.json"
+    with ExitStack() as stack:
+        # Serialize the stale-marker check and the new heartbeat, not the entire wait.
+        with claim.open("xb"):
+            pass
+        try:
+            if (result.exists() or result.is_symlink() or (target / "result.json.tmp").is_symlink() or marker.is_symlink()
+                    or (marker.exists() and time.time() - marker.stat().st_mtime <= 120)):
+                raise RuntimeError("A result or recent host heartbeat already exists.")
+            cid, record = _running_worker(target)
+            marker.unlink(missing_ok=True)
+            stack.enter_context(_host_heartbeat(target))
+        finally:
+            claim.unlink()
+        with tempfile.TemporaryDirectory(dir=target) as tmp:
+            captured = Path(tmp) / "worker.log"
+            with captured.open("xb") as stream:
+                code = _follow_worker(cid, stream)
+            with captured.open("rb") as stream, (target / "run.log").open("rb") as original:
+                for chunk in iter(lambda: original.read(1 << 20), b""):
+                    if stream.read(len(chunk)) != chunk:
+                        raise RuntimeError("Recovered log does not extend the original stream.")
+                stream.seek(0)
+                if (sum(line.startswith(b"[PIPELINE DONE] status=") for line in stream) != 1
+                        or result.exists() or result.is_symlink()):
+                    raise RuntimeError("Missing or ambiguous final receipt.")
+            return finish_trial(target, record, code, recovered_log=captured)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build", action="store_true")
+    parser.add_argument("--reattach", action="store_true", help="Observe the same live worker after host interruption.")
     parser.add_argument("--preflight", action="store_true")
     parser.add_argument("--style", type=Path)
     parser.add_argument("--output", type=Path)
@@ -308,7 +419,16 @@ if __name__ == "__main__":
     parser.add_argument("--figure")
     parser.add_argument("--allow-published-geometry", action="store_true")
     args = parser.parse_args()
-    if args.build:
+    if args.reattach:
+        if not args.output or any((args.build, args.preflight, args.style, args.paper, args.figure,
+                                   args.allow_published_geometry)):
+            parser.error("Use --reattach with --output only.")
+        try:
+            print(reattach(args.output))
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+                subprocess.SubprocessError, zipfile.BadZipFile):
+            parser.error("Could not verify this worker and its receipts. No worker was started or stopped.")
+    elif args.build:
         build()
     elif args.output and args.style and (args.preflight or (args.paper and args.figure)):
         print(trial(args.paper, args.figure, args.style, args.output, args.preflight,

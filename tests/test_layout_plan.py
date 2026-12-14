@@ -1,0 +1,70 @@
+"""An optional pre-drawing sketch stays inside the active work directory."""
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+from agent import layout_plan
+from agent.react_tool_agent import build_default_registry
+
+
+class LayoutPlanTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        skill = self.root / ".agents/skills/paper-figure-reproduction-backend"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").touch()
+        self.work = self.root / "jobs/demo/_work"
+        self.work.mkdir(parents=True)
+        self.plan = dict(panels="两列共用图例", order="top down", layers="grey under blue",
+                         anchors=["tick spacing 10 pt", "first row at y=0.12"])
+        self.registry = build_default_registry(self.root, provider=Mock())
+        self.registry.active_work = self.work
+        self.dest = self.work / "layout_plan.json"
+
+    def scaffold(self, **kw):
+        return json.loads(self.registry.execute("scaffold_backend_case", dict(
+            case_name="demo", paper="Title", doi="example", panel="Fig 1", language="R",
+            plot_family="points", **kw)))
+
+    @patch("agent.react_tool_agent.BackendSkillBridge.run_new_case")
+    def test_single_call_no_delivery_file_or_evaluator_context(self, run):
+        run.return_value = dict(returncode=0, passed=True, stdout="", stderr="")
+        result = self.scaffold(layout_plan=self.plan)
+        self.assertEqual(result["anchor_count"], 2)
+        self.assertEqual(json.loads(self.dest.read_bytes()), self.plan)
+        self.assertFalse((self.work.parent/"package/layout_plan.json").exists())
+        self.assertNotIn(self.plan["layers"], str(run.call_args))
+        self.assertEqual(run.call_count, 1)
+        self.assertNotIn("layout_plan", self.scaffold())
+        self.assertEqual(json.loads(self.dest.read_bytes()), self.plan)
+
+    @patch("agent.react_tool_agent.BackendSkillBridge.run_new_case")
+    def test_scope_errors_and_legacy_call(self, run):
+        run.return_value = dict(returncode=1, passed=False, stdout="", stderr="failed")
+        self.assertFalse(self.scaffold(layout_plan=self.plan)["passed"])
+        run.return_value = dict(returncode=0, passed=True, stdout="", stderr="")
+        result = self.scaffold(layout_plan={"anchors": []})
+        self.assertTrue(result["passed"])
+        self.assertIn("layout_plan_warning", result)
+        self.registry.active_work = None
+        self.assertTrue(self.scaffold(layout_plan=self.plan)["passed"])
+        self.assertFalse(self.dest.exists())
+
+    def test_bounded_description(self):
+        for invalid in [{}, {"other": "x"}, {"panels": " "}, {"layers": 9}, {"order": "a" * 221},
+                        {"anchors": ["x", "y"] * 2}, {"anchors": ["x", " x "]},
+                        {"anchors": ["x", {}]}, {"anchors": ["a" * 161, "y"]}]:
+            with self.subTest(fields=invalid), self.assertRaises(ValueError):
+                layout_plan.normalize({**self.plan, **invalid} if invalid else {})
+
+    def test_generated_image_has_a_distinct_diagnostic_route(self):
+        self.registry.allow_published_geometry = True
+        result = json.loads(self.registry.execute("measure_published_panel", {
+            "file_path": "jobs/demo/package/example_output/preview.png"}))
+        self.assertFalse(result["ok"])
+        self.assertIn("visual_compare_figures", result["next_action"])
+        self.assertFalse((self.work / "panel_measurements").exists())

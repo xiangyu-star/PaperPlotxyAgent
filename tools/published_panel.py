@@ -93,16 +93,19 @@ def _drawing_regions(page, box, detailed):
         level = obj.get("level", 0)
         while scopes and scopes[-1][0] >= level:
             scopes.pop()
-        region = scopes[-1][1] if scopes else box
+        region, groups = scopes[-1][1:] if scopes else (box, ())
         if obj["type"] == "clip":
             items = obj.get("items", [])
             rectangular = len(items) == 1 and items[0][0] == "re"
-            scopes.append((level, region & items[0][1] if rectangular and region is not None else None))
+            clipped = region & items[0][1] if rectangular and region is not None else None
+            scopes.append((level, clipped, groups))
             continue
         if obj["type"] == "group":
-            scopes.append((level, region if obj.get("opacity", 1) else None))
+            alpha = obj.get("opacity", 1)
+            group = (alpha, obj.get("blendmode"), obj.get("isolated"), obj.get("knockout"))
+            scopes.append((level, region if alpha else None, groups + (group,)))
             continue
-        yield index, obj, region
+        yield index, obj, region, groups
         index += 1
 
 
@@ -114,9 +117,9 @@ def _overlaps(rect, region):
 def _pdf_drawings(page, box, info, tables):
     """Preserve the bounds table. Only a subregion gets bounded, per-stroke measurements."""
     detailed = tables is not None and box != page.rect
-    paths, kinds, lines = [], [], []
+    paths, kinds, lines, contexts = [], [], [], []
     skipped = 0
-    for index, obj, region in _drawing_regions(page, box, detailed):
+    for index, obj, region, groups in _drawing_regions(page, box, detailed):
         rect = obj["rect"]
         if not _overlaps(rect, box):
             continue
@@ -133,6 +136,9 @@ def _pdf_drawings(page, box, info, tables):
         opacity = obj.get("stroke_opacity")
         if not opacity and not obj.get("fill_opacity"):
             continue
+        if groups and len(contexts) <= _DETAIL_LIMIT:
+            # Only grouped paths have rows. Keep the path's own alpha in its original table.
+            contexts.append([index, *(json.dumps(values, separators=(",", ":")) for values in zip(*groups))])
         if len(kinds) <= _DETAIL_LIMIT:
             types = {item[0] for item in items}
             kind = _PATH_KINDS.get(next(iter(types)), "other") if len(types) == 1 else "mixed"
@@ -152,13 +158,22 @@ def _pdf_drawings(page, box, info, tables):
     if detailed:
         info["stroke_measurement"] = {
             "limit_per_table": _DETAIL_LIMIT, "skipped_masked_paths": skipped,
-            "truncated": [name for name, data in (("path_types", kinds), ("line_segments", lines))
+            "truncated": [name for name, data in (("path_types", kinds), ("line_segments", lines),
+                                                  ("path_groups", contexts))
                           if len(data) > _DETAIL_LIMIT],
             "note": "Join drawing_index to vector_marks for object bounds and style. Only explicit straight "
                     "stroke centrelines are clipped to the region and rectangular PDF clips. Direction follows "
                     "path order only. Clipped ends are intersections. Opacity is per path. Dashes, overpainting "
                     "and compositing may change visible ink. Verify against the preview before assigning meaning. "
                     "Use a smaller clip for truncated tables."}
+        if contexts:
+            tables["path_groups"] = (["drawing_index", "group_opacities", "blend_modes", "isolated", "knockout"],
+                                     contexts[:_DETAIL_LIMIT])
+            info["stroke_measurement"]["note"] += (
+                " path_groups lists grouped paths only. Join by drawing_index. Its JSON arrays run from outer"
+                " to inner groups. Group opacity applies to the composited group. A path's opacity or a product"
+                " of alphas cannot establish pixel intensity under overlap, masks, knockout or non-normal"
+                " blending. Check the rendered preview before inferring visible tones.")
         if kinds:
             tables["path_types"] = (["drawing_index", "kind", "stroke_opacity", "fill_opacity"], kinds[:_DETAIL_LIMIT])
         if lines:
@@ -242,7 +257,34 @@ def _row_contrast(image, info, background, tolerance):
                *[round(float(value), 2) for value in quantiles]]
 
 
-def measure_panel(work: Path, path: Path, *, page=1, clip=None, colour="", tolerance=12, background=""):
+def _ink_grid(image, info, background, tolerance, bins):
+    """Summarize an axis-aligned data crop without exporting its pixels or inventing samples."""
+    import numpy as np
+
+    nx, ny = bins
+    xs = np.arange(nx + 1) * image.width // nx
+    ys = np.arange(ny + 1) * image.height // ny
+    rgb = np.array(list(bytes.fromhex(background[1:])), dtype=np.int16)
+    left, top = info["origin"]
+    step = info["units_per_pixel"]
+    for y0, y1 in zip(ys, ys[1:]):
+        # Iterate strips to bound temporary arrays for large publication images.
+        ink = np.zeros(image.width, dtype=np.int64)
+        kept = np.zeros_like(ink)
+        for start in range(y0, y1, 32):
+            strip = image.crop((0, int(start), image.width, int(min(start + 32, y1))))
+            distance = np.abs(np.asarray(strip) - rgb).max(axis=2)
+            ink += distance.sum(axis=0)
+            kept += (distance > tolerance).sum(axis=0)
+        for x0, x1 in zip(xs, xs[1:]):
+            area = int((x1 - x0) * (y1 - y0))
+            yield (left + step * x0, top + step * y0, left + step * x1, top + step * y1,
+                   area, round(float(ink[x0:x1].sum()) / area, 6),
+                   round(float(kept[x0:x1].sum()) / area, 6))
+
+
+def measure_panel(work: Path, path: Path, *, page=1, clip=None, colour="", tolerance=12, background="",
+                  profile_bins=None):
     work = work.resolve()
     path = path.resolve()
     relative = path.relative_to(work)
@@ -259,6 +301,20 @@ def measure_panel(work: Path, path: Path, *, page=1, clip=None, colour="", toler
         if page != 1:
             raise ValueError("Specify a page only for PDF input.")
         image, info, paths, labels, images = _raster_region(path, clip)
+    if profile_bins is not None:
+        if (not background or clip is None or not isinstance(profile_bins, list) or len(profile_bins) != 2
+                or any(type(n) is not int or not 1 <= n <= 160 for n in profile_bins)
+                or math.prod(profile_bins) > 4096):
+            raise ValueError("Provide a data clip, background and [columns, rows] in 1–160, up to 4096 bins.")
+        dx, dy = image.width // profile_bins[0], image.height // profile_bins[1]
+        if min(dx, dy) < 2 or dx * dy < 16:
+            raise ValueError("Choose coarser bins. Each must span at least 2 pixels per side and 16 pixels in area.")
+        info.update(profile_bins=profile_bins, ink_note=(
+            "Mean max-channel contrast (0–255) includes faint ink. Coverage is the fraction above tolerance. "
+            "Background, labels, guides and other marks affect both. Exclude them or record this uncertainty. "
+            "These display measurements cannot recover individual points, counts or probabilities."))
+        output["ink_profile"] = (["left", "top", "right", "bottom", "area_px", "mean_contrast", "coverage"],
+                                 _ink_grid(image, info, background, tolerance, profile_bins))
     digest = hashlib.sha256()
     with path.open("rb") as stream:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):

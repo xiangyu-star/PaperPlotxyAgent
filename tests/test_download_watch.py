@@ -1,0 +1,157 @@
+"""Offline fixtures for transfer progress and continuity. Never opens a socket."""
+from contextlib import nullcontext
+import hashlib
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+from urllib3.exceptions import ProtocolError
+from urllib3.response import HTTPResponse
+
+from agent.react_tool_agent import build_default_registry
+from agent.source_recovery import SourceRecovery
+from scripts.blind_summary import summarize
+from tools.download_watch import DownloadWatch
+from tools.pipeline_status import pipeline_session
+
+
+class DownloadWatchTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.case = Path(temp.name) / "case01"
+        self.root = self.case
+        skill = self.root / ".agents/skills/paper-figure-reproduction-backend"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").touch()
+        self.work = self.root / "jobs/trial/_work"
+        self.work.mkdir(parents=True)
+        self.registry = build_default_registry(self.root)
+        self.registry.active_work = self.work
+        self.args = {"url": "https://private.invalid/secret-file.bin?key=private",
+                     "rel_path": "trial/_work/private.bin"}
+        self.dest = self.work / "private.bin"
+        self.mib = 1 << 20
+
+    def run_transfer(self, response):
+        with patch("requests.get", return_value=nullcontext(response)) as get:
+            result = json.loads(self.registry.execute("download_to_job", self.args))
+        self.assertEqual(get.call_count, 1)
+        return result, get.call_args.kwargs["headers"]
+
+    def test_progress_sanitized_rate_limited_and_cleared(self):
+        with patch("tools.download_watch.monotonic", side_effect=[0, 1, 2, 15, 16, 30, 33]), \
+                pipeline_session(self.work) as record:
+            (self.case / "host.running").touch()
+            record(stage="stage1_discovery", tool="download_to_job", step=3, budget={"used": 3})
+            path = self.work / "progress.json"
+            response = Mock(status_code=200, headers={"Content-Length": str(6 * self.mib)}, url=self.args["url"])
+            def body():
+                for expected in (0, 0, 0, 3, 3, 5):
+                    raw = path.read_text(encoding="utf8")
+                    self.assertNotIn("private", raw)
+                    data = json.loads(raw)
+                    self.assertEqual(data["download_activity"], {"received_bytes": expected * self.mib,
+                                                                "total_bytes": 6 * self.mib})
+                    self.assertNotIn("provider_stats", data)
+                    self.assertEqual(data["budget"], {"used": 3})
+                    self.assertEqual(data["step"], 3)
+                    if expected == 3:
+                        self.assertIn("3.0 / 6.0 MiB", summarize(self.case)[2])
+                    yield b"x" * self.mib
+            response.iter_content.return_value = body()
+            self.assertTrue(self.run_transfer(response)[0]["ok"])
+            record(step=3, tool="read_local_file")
+            self.assertNotIn("download_activity", json.loads(path.read_bytes()))
+            self.assertNotIn("MiB", summarize(self.case)[2])
+        initial = path.read_bytes()
+        DownloadWatch(0, 123, True)
+        self.assertEqual(path.read_bytes(), initial)
+
+    def test_drip_feed_keeps_verified_resume_and_old_complete_file(self):
+        self.dest.write_bytes(b"old complete")
+        body = b"z" * self.mib
+        # The raw adapter can return one byte, well below the iter_content buffer.
+        response = Mock(status_code=200, headers={"Content-Length": str(len(body)), "ETag": '"rev"'},
+                        url=self.args["url"])
+        response.raw = HTTPResponse(body=io.BytesIO(body), preload_content=False)
+        response.raw.read1 = Mock(side_effect=[b"z", b"z", AssertionError("unexpected read")])
+        self.args["url"] += "&md5=" + hashlib.md5(body, usedforsecurity=False).hexdigest()
+        with patch("tools.download_watch.monotonic", side_effect=[0, 120, 240]):
+            stopped, _ = self.run_transfer(response)
+        self.assertEqual(stopped["failure_kind"], "slow_transfer")
+        self.assertTrue(stopped["retryable"] and stopped["resumable"])
+        self.assertEqual(stopped["partial_bytes"], 2)
+        self.assertEqual(stopped["expected_bytes"], len(body))
+        self.assertEqual(self.dest.read_bytes(), b"old complete")
+        state = SourceRecovery()
+        state.observe("download_to_job", self.args, json.dumps(stopped))
+        route, = state.remaining(self.work, False)["untried_links"]
+        self.assertEqual(route["kind"], "resume_download")
+        self.assertEqual(route["rel_path"], self.args["rel_path"])
+        response = Mock(status_code=206, url=self.args["url"],
+                        headers={"Content-Range": f"bytes 2-{len(body)-1}/{len(body)}", "ETag": '"rev"'})
+        response.raw = HTTPResponse(body=io.BytesIO(body[2:]), preload_content=False)
+        result, headers = self.run_transfer(response)
+        self.assertEqual(headers["Range"], "bytes=2-")
+        self.assertEqual(headers["If-Range"], '"rev"')
+        self.assertTrue(result["ok"] and result["md5_verified"])
+        self.assertEqual(result["resumed_from"], 2)
+        self.assertEqual(self.dest.read_bytes(), body)
+        self.assertEqual(result["sha256"], hashlib.sha256(body).hexdigest())
+
+    def test_repeated_slow_resume_does_not_request_another_retry(self):
+        state = SourceRecovery()
+        for i in (0, 2):
+            headers = {"ETag": '"rev"', "Content-Length": str(self.mib - i)}
+            if i:
+                headers["Content-Range"] = f"bytes {i}-{self.mib - 1}/{self.mib}"
+            response = Mock(status_code=206 if i else 200, headers=headers, url=self.args["url"])
+            response.iter_content.return_value = [b"x", b"y"]
+            with patch("tools.download_watch.monotonic", side_effect=[0, 120, 240]):
+                result, _ = self.run_transfer(response)
+            self.assertEqual(result["partial_bytes"], i + 2)
+            self.assertEqual(result["retryable"], i == 0)
+            self.assertTrue(result["resumable"])
+            state.observe("download_to_job", self.args, json.dumps(result))
+            self.assertEqual(bool(state.hint(self.work, False)), i == 0)
+        bad = Mock(status_code=206, url=self.args["url"],
+                   headers={"ETag": '"other"', "Content-Range": f"bytes 4-{self.mib-1}/{self.mib}"})
+        self.assertFalse(self.run_transfer(bad)[0]["resumable"])
+        self.assertFalse(self.dest.exists())
+
+    def test_short_dip_large_fast_file_and_final_tail_are_not_stopped(self):
+        for total, sizes, resumable in [
+            (100 * self.mib, [1024, 2*self.mib, 2*self.mib + 1024], True),
+            (2**31, [self.mib, 2*self.mib, 3*self.mib], True),
+            (320000, [120000, 240000, 320000], True),
+            (100 * self.mib, [1, 2, 3], False),
+            (None, [1, 2, 3], True),
+        ]:
+            with self.subTest(total=total, resumable=resumable), \
+                    patch("tools.download_watch.monotonic", side_effect=[0, 120, 240, 360]):
+                watch = DownloadWatch(0, total, resumable)
+                self.assertFalse(any(watch.too_slow(n) for n in sizes))
+
+    def test_declined_ranges_complete_without_discarding_the_only_stream(self):
+        response = Mock(status_code=200, headers={"Content-Length": "100", "ETag": '"v"',
+                                                  "Accept-Ranges": "none"}, url=self.args["url"])
+        response.iter_content.return_value = [b"x", b"y", b"z"*98]
+        with patch("tools.download_watch.monotonic", side_effect=[0, 120, 240, 360]):
+            result, _ = self.run_transfer(response)
+        self.assertTrue(result["ok"])
+        self.assertEqual(self.dest.read_bytes(), b"xy" + b"z"*98)
+
+    def test_transport_error_keeps_checkpoint_without_exposing_message(self):
+        response = Mock(status_code=200, headers={"Content-Length": str(self.mib), "ETag": '"v"'},
+                        url=self.args["url"])
+        response.raw = HTTPResponse(body=io.BytesIO(), preload_content=False)
+        response.raw.read1 = Mock(side_effect=[b"abc", ProtocolError("private network details")])
+        result, _ = self.run_transfer(response)
+        self.assertTrue(result["retryable"])
+        self.assertEqual(result["partial_bytes"], 3)
+        self.assertNotIn("private", str(result))
+        self.assertFalse(self.dest.exists())

@@ -8,11 +8,17 @@ import json
 import math
 from pathlib import Path
 import re
+import sys
 import time
 from urllib.parse import quote
 
+if not __package__:  # Also support python scripts/blind_summary.py from any directory.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tools.table_witness import current_witness
+
 STAGES = ("stage1_discovery", "stage2_reconstruction", "stage3_manuals", "stage4_audit_release")
 LABELS = ("来源", "绘图", "手册", "交付")
+MILESTONES = ("已有预览", "当前评审", "视觉通过", "流程验收打包", "主机校验通过")
 PROVIDER_ISSUES = {
     "read_timeout": "读取响应超时", "connect_timeout": "连接超时", "request_timeout": "请求超时",
     "connection_error": "连接失败", "connection_reset": "连接重置", "tls_interrupted": "TLS 连接中断",
@@ -61,38 +67,66 @@ def incidents(log):
     return counts
 
 
-def checksum(job, expected):
+def _archive_digest(job, host_digest):
+    """Read the archive once, even when both worker and host have reported success."""
     archives = list((job / "release").glob("*.zip"))
     if len(archives) != 1:
-        return False
+        return None
     path = archives[0]
     try:
-        fields = path.with_suffix(".zip.sha256").read_text("utf8").strip().split(maxsplit=1)
+        sidecar = path.with_suffix(".zip.sha256")
+        if any(p.is_symlink() or not p.resolve().is_relative_to(job.resolve()) for p in (path, sidecar)):
+            return None
+        fields = sidecar.read_text("utf8").strip().split(maxsplit=1)
         # Legacy runs stored just a digest. Require an independent host receipt
         # in that case. Never ignore an explicitly mismatched filename.
-        if not fields or (len(fields) == 1 and not expected) or (len(fields) == 2 and fields[1] != path.name):
-            return False
+        if (not fields or (len(fields) == 1 and fields[0] != host_digest)
+                or (len(fields) == 2 and fields[1] != path.name)):
+            return None
         declared = fields[0]
         digest = hashlib.sha256()
         with path.open("rb") as stream:
             for block in iter(lambda: stream.read(1048576), b""):
                 digest.update(block)
-        return digest.hexdigest() == declared and (not expected or expected == declared)
-    except (OSError, IndexError, UnicodeError):
-        return False
+        return declared if digest.hexdigest() == declared else None
+    except (OSError, RuntimeError, UnicodeError):
+        return None
+
+
+def checksum(job, expected):
+    """A missing host digest cannot verify an archive on its own."""
+    return bool(expected and _archive_digest(job, expected) == expected)
+
+
+def release_checks(job, handoff, result):
+    """Worker replay and host acceptance are separate observations of the same ZIP."""
+    host = result.get("detail") if result.get("status") == "COMPLETED" else None
+    stage = handoff.get("stages", {}).get(STAGES[-1], {})
+    worker = None
+    if handoff.get("overall_status") == "COMPLETED" and stage.get("status") == "completed":
+        try:
+            summary = json.loads(stage.get("answer_excerpt", ""))
+        except (ValueError, TypeError):
+            summary = None
+        receipt = summary.get("release") if isinstance(summary, dict) else None
+        if isinstance(receipt, dict) and all(receipt.get(k) is True for k in ("ok", "audit_passed", "replay_passed")):
+            worker = receipt.get("sha256")
+    digest = _archive_digest(job, host) if host or worker else None
+    return bool(digest and digest == worker), bool(digest and digest == host)
 
 
 def visual_status(job, review):
     """Do not conflate a render verdict with data fidelity or ZIP integrity."""
     if not review:
         return "未评审", "—"
-    if not review.get("ok"):
+    if review.get("ok") is not True:
         return "评审异常", "—"
     audit = review.get("text_collision_audit") or {}
     counts = (audit.get("collision_count"), audit.get("clipped_count"))
     text = f"{counts[0]} / {counts[1]}" if audit.get("available") else "未检测"
     reviewed = review.get("reviewed_files") or {}
-    if not matches_render(job, reviewed):
+    if (not matches_render(job, reviewed)
+            or ("table_witness" in review and not current_witness(job, review["table_witness"]))):
         return "需重新评审", "上轮 " + text
     if (review.get("blocking_defects") or review.get("convergence_status") not in
             ("PASSED", "CONVERGED_READY_FOR_RELEASE") or any(counts)):
@@ -101,8 +135,9 @@ def visual_status(job, review):
 
 
 def matches_render(job, reviewed):
-    return _matches_files(job / "package", reviewed, (
-        "example_output/preview.png", "example_output/preview.pdf", "figure_ref/original_figure.png"))
+    expected = {"example_output/preview.png", "example_output/preview.pdf", "figure_ref/original_figure.png"}
+    return (isinstance(reviewed, dict) and reviewed.keys() == expected
+            and _matches_files(job / "package", reviewed, expected))
 
 
 def _matches_files(package, reviewed, names):
@@ -291,6 +326,15 @@ def request_status(case, progress):
         match and isinstance(active, list) and int(match[1]) in active and _recent(state, now))
     if not live:
         return "最后记录 " + label
+    transfer = progress.get("download_activity")
+    if progress.get("tool") == "download_to_job" and isinstance(transfer, dict):
+        size, total = transfer.get("received_bytes"), transfer.get("total_bytes")
+        if type(size) is int and 0 <= size <= 2**31:
+            label += f"，已下载 {size / 1048576:.1f}"
+            if type(total) is int and 0 < total <= 2**31 and size <= total:
+                label += f" / {total / 1048576:.1f} MiB（{size * 100 // total}%）"
+            else:
+                label += " MiB"
     event = progress.get("provider_activity")
     if not isinstance(event, dict):
         updated = progress.get("updated")
@@ -317,6 +361,10 @@ def request_status(case, progress):
 
 
 def summarize(case):
+    return _summary(case)[0]
+
+
+def _summary(case):
     job = case / "jobs/trial"
     work = job / "_work"
     inputs = read(case / "inputs.json")
@@ -352,11 +400,30 @@ def summarize(case):
             host_visual = "图已更新，待复核"
     rounds = [read(p) for p in reviews(work)]
     visual, typography = visual_status(job, rounds[-1] if rounds else {})
+    preview = job / "package/example_output/preview.png"
+    try:
+        rendered = (preview.is_file() and not preview.is_symlink() and preview.stat().st_size > 0
+                    and preview.resolve().is_relative_to(job.resolve()))
+    except (OSError, RuntimeError):
+        rendered = False
+    packed, verified = release_checks(job, handoff, result)
+    milestones = dict(zip(MILESTONES, (rendered, visual in ("待修正", "视觉通过"),
+                                       visual == "视觉通过", packed, verified)))
     scores = [item.get("overall_score", "—") for item in sorted(rounds, key=lambda item: item.get("round_index", 0))]
     attempts = sum(max(0, len(stage.get("attempts", [])) - 1) for stage in stages.values())
     status = result.get("status", "")
     if status == "COMPLETED":
-        status = "交付校验通过" if checksum(job, result.get("detail")) else "交付校验异常"
+        status = "交付校验通过" if verified else "交付校验异常"
+    elif not status and packed:
+        status = "已验收打包，待主机核验"
+    elif status == "MAX_STEPS_REACHED":
+        remaining = budget.get("remaining")
+        if type(remaining) is int and remaining > 0:
+            stage = next(reversed(stages), progress.get("stage"))
+            name = LABELS[STAGES.index(stage)] if stage in STAGES else "本"
+            status = f"{name}阶段步数用尽，全程还剩 {remaining} 步"
+        elif remaining == 0:
+            status = "全程步数用尽"
     if not status and progress.get("stage") in STAGES:
         status = LABELS[STAGES.index(progress["stage"])] + "阶段"
     if not result.get("status"):
@@ -381,7 +448,7 @@ def summarize(case):
         elif latest.get("issue") == "HTTP 409":
             status = "模型接口冲突中断（HTTP 409）"
     if not status or not result.get("status"):
-        if progress.get("tool") == "download_to_job":
+        if progress.get("tool") == "download_to_job" and "download_activity" not in progress:
             try:
                 # An earlier interrupted transfer may leave a partial file.
                 # Only credit bytes written since this tool invocation.
@@ -431,7 +498,7 @@ def summarize(case):
             f"{elapsed:.1f}", f"{budget.get('used', 0)}/{budget.get('limit', '—')}",
             attempts, visual, host_visual, typography, " → ".join(map(str, scores)) or "—", f"{usage.get('total', 0):,}",
             f"{cached:.0%}" if usage.get("input") else "—", previews,
-            parameter_status(job, read(case / "host_parameters.json")), counts or "—"]
+            parameter_status(job, read(case / "host_parameters.json")), counts or "—"], milestones
 
 
 def case_links(root, case, released):
@@ -441,7 +508,8 @@ def case_links(root, case, released):
     links = []
 
     def add(path, label):
-        if path.is_file() and not path.is_symlink() and path.resolve().is_relative_to(case.resolve()):
+        if (path.is_file() and not path.is_symlink() and path.resolve().is_relative_to(case.resolve())
+                and path.stat().st_size > 0):
             url = quote(path.relative_to(root).as_posix())
             links.append(f'<a href="{url}">{label}</a>')
 
@@ -466,13 +534,19 @@ def case_links(root, case, released):
 
 def render(root):
     headers = ("任务", "版本", "阶段", "智能体来源声明", "独立数据复核", "分钟", "步数", "阶段重试", "自动评审", "独立看图", "重叠 / 裁切", "视觉评分", "总 tokens", "输入缓存", "绘图看图请求成功 / 回退", "参数实测", "日志中观察到的异常")
-    cases = sorted(p for p in root.iterdir() if re.fullmatch("case[0-9]+", p.name) and p.is_dir())
+    cases = sorted(p for p in root.iterdir() if re.fullmatch("case[0-9]+", p.name) and p.is_dir()
+                   and not p.is_symlink() and any((p / flag).exists() for flag in
+                                                 ("inputs.json", "result.json", "jobs/trial", "run.log")))
     rows = []
     outputs = []
+    totals = Counter()
     for case in cases:
-        cells = [escape(str(x)) for x in summarize(case)]
-        outputs.append(case_links(root, case, cells[2] == "交付校验通过"))
-        cells[0] = f'<a href="{case.name}/inputs.json">{case.name}</a>'
+        row, milestones = _summary(case)
+        totals.update(key for key, met in milestones.items() if met)
+        cells = [escape(str(x)) for x in row]
+        outputs.append(case_links(root, case, milestones["主机校验通过"]))
+        if (case / "inputs.json").is_file():
+            cells[0] = f'<a href="{case.name}/inputs.json">{case.name}</a>'
         profile = read(case / "inputs.json").get("provider") or read(case / "provider.json")
         if isinstance(profile, dict) and profile.get("model"):
             label = f"{profile['model']} / {profile.get('reasoning_effort') or '强度未记录'}"
@@ -496,19 +570,34 @@ def render(root):
                 cells[8] = f'<a href="{escape(pair.relative_to(root).as_posix(), quote=True)}">{cells[8]}</a>'
         cells[11] += review_history(root, case / "jobs/trial/_work")
         cells[11] += review_calls(case / "run.log")
-        rows.append("<tr>" + "".join(f"<td>{x}</td>" for x in cells) + "</tr>")
+        rows.append("<tr>" + "".join(f'<td data-label="{heading}">{value}</td>'
+                                      for heading, value in zip(headers, cells)) + "</tr>")
     corrected = root.parent / "corrected/index.html"
     correction_link = ('<p><a href="../corrected/index.html">人工校订包</a>（单列展示，不计入自动交付率）</p>'
                        if corrected.is_file() else "")
+    counts = "　".join(f"{key} {totals[key]}/{len(cases)}" for key in MILESTONES) if cases else "暂无已启动任务"
     return f"""<!doctype html><html lang="zh-CN"><meta charset="utf-8">
-<meta http-equiv="refresh" content="30"><title>隔离式端到端复现评测</title>
-<style>body{{font:15px/1.65 system-ui,sans-serif;color:#23344a;margin:3vw}}
-th,td{{padding:.65em;text-align:left;border-bottom:1px solid #dae1eb}}th{{background:#eff4fa}}
-table{{border-collapse:collapse;width:100%}}td:last-child{{max-width:24em}}</style>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+{'<meta http-equiv="refresh" content="30">' if following(root) else ''}<title>隔离式端到端复现评测</title>
+<style>*{{box-sizing:border-box}}body{{font:15px/1.65 system-ui,sans-serif;color:#23344a;margin:3vw}}
+h1{{font-size:clamp(23px,3vw,32px)}}a{{color:#006968;text-underline-offset:3px}}
+p,li{{overflow-wrap:anywhere}}p{{max-width:94ch}}li{{margin:.5em 0}}ul{{padding-left:1.3em}}
+th,td{{padding:.65em;text-align:left;vertical-align:top;border-bottom:1px solid #dae1eb}}th{{background:#eff4fa;white-space:nowrap}}
+.results{{overflow-x:auto}}table{{border-collapse:collapse;width:100%}}td:last-child{{max-width:24em}}
+td:nth-child(12){{min-width:14em;max-width:24em}}details{{overflow-wrap:anywhere}}summary{{cursor:pointer}}
+@media(max-width:760px){{.results{{overflow:visible}}table,tbody,tr,td{{display:block}}thead{{display:none}}
+tr{{margin:1.25em 0;padding:0 12px 8px;border:1px solid #dae1eb;border-radius:8px}}
+td,td:nth-child(12),td:last-child{{max-width:none;min-width:0;padding:.55em 0;overflow-wrap:anywhere}}
+td:first-child{{font-weight:700}}td:last-child{{border:0}}td:before{{display:block;content:attr(data-label);font-size:12px;color:#54647b}}
+}}</style>
 <h1>隔离式端到端复现评测</h1><p>最近统计 {datetime.datetime.now():%Y-%m-%d %H:%M:%S}</p>
+<p><b>{counts}</b></p>
+<p>各项独立计数。已有预览表示存在非空 PNG。当前评审要求最新有效回执匹配预览、参考图及所用表格证据，包含待修正的图。
+流程验收打包要求审计和回放通过，并核对归档指纹。主机校验通过还需独立的交付回执。旧任务可能缺少部分过程记录。</p>
 {correction_link}
 <ul>{''.join(outputs)}</ul>
-<table><tr>{''.join('<th>'+v+'</th>' for v in headers)}</tr>{''.join(rows)}</table>
+<div class="results"><table><thead><tr>{''.join('<th scope="col">'+v+'</th>' for v in headers)}</tr></thead>
+<tbody>{''.join(rows)}</tbody></table></div>
 <p>只统计已启动任务。耗时截至最近一次程序进度上报，重试按已写入阶段记录的次数计算。
 阶段栏的等待时长按汇总时间计算，单次接口请求达到 60 秒标为慢请求。重试时间为预计值。队列未确认运行时只显示最后记录。
 看图请求成功仅代表服务端接受图文请求，无法证明模型理解了图片。“本轮未报”只记录评审差异，不证明问题已经修好。点击自动评审查看最近一次同尺寸对照。重叠与裁切取自该轮 PDF 检测。自动通过需核对当前文件指纹。独立看图单列，若发现缺陷，不能仅凭自动评分认定视觉验收通过。数据来源与交付校验单独记录，近似重建本身不构成视觉失败。交付校验核对 ZIP 的 SHA-256。

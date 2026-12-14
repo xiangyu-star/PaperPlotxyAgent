@@ -105,6 +105,72 @@ class PublishedStrokeTests(unittest.TestCase):
         self.assertEqual(info["stroke_measurement"]["skipped_masked_paths"], 1)
         self.assertEqual(info["vector_marks"]["rows"], 3)
 
+    def _form(self, resources, stream):
+        xref = self.doc.get_new_xref()
+        self.doc.update_object(xref, (
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 200 150] "
+            "/Group << /S /Transparency /I true /CS /DeviceRGB >> /Resources " + resources + " >>"))
+        self.doc.update_stream(xref, stream)
+        return xref
+
+    def _paint(self, resources, stream):
+        self.page.draw_line((1, 1), (2, 2))
+        self.doc.xref_set_key(self.page.xref, "Resources", resources)
+        self.doc.update_stream(self.page.get_contents()[0], stream)
+
+    def test_nested_group_opacity_survives_clips_without_changing_local_alpha(self):
+        inner = self._form("<< >>", b"0 G 3 w 10 120 m 120 120 l S 0 g 32 110 20 2 re f")
+        outer = self._form(
+            f"<< /XObject << /Inner {inner} 0 R >> /ExtGState << /Half << /ca .5 /CA .5 /BM /Multiply >> >> >>",
+            b"q 40 60 30 70 re W n /Half gs /Inner Do Q 0 G 3 w 10 100 m 120 100 l S")
+        self._paint(
+            f"<< /XObject << /Outer {outer} 0 R >> /ExtGState << /Fade << /ca .4 /CA .4 >> >> >>",
+            b"q /Fade gs /Outer Do Q 0 G 3 w 10 90 m 120 90 l S")
+        info = self.measure()
+        # Some MuPDF versions report an additional unit-opacity group for the page.
+        context = [row for row in self.rows(info, "path_groups")
+                   if any(a != 1 for a in json.loads(row["group_opacities"]))]
+        self.assertEqual([row["drawing_index"] for row in context], ["0", "1", "2"])
+        for row in context[:2]:
+            self.assertEqual([round(a, 2) for a in json.loads(row["group_opacities"])[-2:]], [.4, .5])
+            self.assertEqual(json.loads(row["blend_modes"])[-2:], ["Normal", "Multiply"])
+            self.assertEqual(json.loads(row["isolated"])[-2:], [True, True])
+            self.assertEqual(json.loads(row["knockout"])[-2:], [False, False])
+        self.assertEqual([round(a, 2) for a in json.loads(context[2]["group_opacities"]) if a != 1], [.4])
+        kinds = self.rows(info, "path_types")
+        self.assertEqual(list(kinds[0]), ["drawing_index", "kind", "stroke_opacity", "fill_opacity"])
+        self.assertEqual(float(kinds[1]["fill_opacity"]), 1)
+        lines = self.rows(info, "line_segments")
+        self.assertTrue(all(float(row["stroke_opacity"]) == 1 for row in lines))
+        self.assertEqual([self.coords(row) for row in lines],
+                         [(40, 30, 70, 30), (20, 50, 100, 50), (20, 60, 100, 60)])
+        with pymupdf.open(self.source) as doc:
+            pix = doc[0].get_pixmap()
+            # The same opaque black stroke is paler inside the nested groups.
+            self.assertGreater(pix.pixel(60, 30)[0], pix.pixel(60, 50)[0])
+            self.assertGreater(pix.pixel(60, 50)[0], pix.pixel(60, 60)[0])
+        self.assertIn("composited group", info["stroke_measurement"]["note"])
+        self.assertNotIn("path_groups", self.measure(clip=None))
+
+    def test_sibling_groups_hidden_paths_and_limit(self):
+        mark = self._form("<< >>", b"0 G 3 w 10 120 m 120 120 l S")
+        self._paint(
+            f"<< /XObject << /Mark {mark} 0 R >> /ExtGState << /Hide << /ca 0 /CA 0 >> "
+            "/Light << /ca .4 /CA .4 >> /Dark << /ca .8 /CA .8 >> >> >>",
+            b"q /Hide gs /Mark Do Q q /Light gs 1 0 0 1 0 -10 cm /Mark Do Q "
+            b"q /Dark gs 1 0 0 1 0 -20 cm /Mark Do Q 0 G 3 w 10 90 m 120 90 l S")
+        info = self.measure()
+        groups = self.rows(info, "path_groups")
+        alphas = [[round(a, 2) for a in json.loads(row["group_opacities"]) if a != 1] for row in groups]
+        self.assertEqual([chain for chain in alphas if chain], [[.4], [.8]])
+        self.assertEqual([self.coords(row)[1] for row in self.rows(info, "line_segments")], [40, 50, 60])
+        with patch("tools.published_panel._DETAIL_LIMIT", 1):
+            info = self.measure()
+            self.assertEqual(self.rows(info, "path_groups"), groups[:1])
+            self.assertIn("path_groups", info["stroke_measurement"]["truncated"])
+            exact = self.measure([20, 35, 100, 45])
+            self.assertNotIn("path_groups", exact["stroke_measurement"]["truncated"])
+
     def test_no_full_page_endpoint_dump_and_truncation_is_explicit(self):
         for y in (30, 40, 50):
             self.page.draw_line((10, y), (120, y))

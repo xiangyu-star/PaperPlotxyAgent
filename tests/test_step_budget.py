@@ -15,6 +15,32 @@ def tool_turn(index, name="read_local_file", **payload):
     }]}
 
 
+class EvidenceHintTests(unittest.TestCase):
+    def test_group_tone_is_checked_even_when_reported_as_annotation(self):
+        from agent.revision_memory import evidence_hint
+        for text in ("Legend circles should progress from light grey to black.", "灰阶层级缺失"):
+            hint = evidence_hint({"blocking_defects": [{"category": "annotations_and_significance",
+                                                        "reference_observation": text}]})
+            self.assertIn("get_drawings(extended=True)", hint)
+            self.assertIn("父透明组", hint)
+            self.assertNotIn("显示标签", hint)
+
+    def test_display_labels_are_separate_from_source_classification(self):
+        from agent.revision_memory import evidence_hint
+        hint = evidence_hint({"blocking_defects": [{"category": "labels_and_typography",
+                                                    "fix_instruction": "Check the display label mapping."}]})
+        self.assertIn("唯一标识", hint)
+        self.assertIn("保留原表字段", hint)
+        self.assertIn("禁止据此重分类", hint)
+        self.assertNotIn("透明", hint)
+
+    def test_summary_cannot_supply_a_new_blocking_finding(self):
+        from agent.revision_memory import evidence_hint
+        for defects in (None, [None, {}, {"category": []}], [], [{"category": "labels_and_typography",
+                                                                 "fix_instruction": "Increase title size."}]):
+            self.assertEqual(evidence_hint({"blocking_defects": defects, "summary_zh": "灰阶映射有误"}), "")
+
+
 class BudgetTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -549,6 +575,187 @@ class BudgetTests(unittest.TestCase):
                 events = [event["event"] for event in agent._budget.events]
                 self.assertEqual(events, ["first_revision"] if moved else ["first_revision", "revision_without_render"])
 
+    def test_table_review_updates_the_latest_blockers_without_creating_a_revision(self):
+        from agent.step_budget import PREVIEW_PDF
+
+        budget = StepBudget(stage="stage2_reconstruction", used=80)
+        budget.observe_layout(self._scored_review("one", "a", 70))
+        budget.revisions.note("run_job_script", {"ok": True})
+        current = self._scored_review("two", "b", 78, 3)
+        files = {**current["reviewed_files"], PREVIEW_PDF: "b"}
+        budget.observe_layout(current)
+        budget.revisions.note("write_job_file", {"ok": True, "bytes_written": 20})
+        update = {**current, "overall_score": 97, "table_witness": {"ok": True},
+                  "blocking_defects": [{"category": "axes_ticks_and_line_weights"}]}
+        for variant in ({"ok": False}, {"reused_review": True}, {"table_witness": {}},
+                        {"reviewed_pdf_content": "other"}, {"blocking_defects": None}):
+            self.assertFalse(budget.observe_table_review({**update, **variant}))
+        self.assertFalse(budget.fresh_review(update))
+        self.assertTrue(budget.observe_table_review(update))
+        self.assertFalse(budget.observe_table_review(update))
+        self.assertFalse(budget.pending_revision(files))
+        self.assertEqual(budget.visual_repair_window(files), 0)
+        self.assertEqual(budget.reserve_first_revision(update, 1), 0)
+        self.assertEqual(budget.used, 80)
+        rows = budget.revisions.snapshot()
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[-1]["actions"], ["execute"])
+        self.assertEqual(rows[-1]["reported"], ["axes_ticks_and_line_weights"])
+        budget.observe_layout(self._scored_review("three", "c"))
+        self.assertEqual(budget.revisions.snapshot()[-1]["actions"], ["write"])
+
+    @patch("agent.react_tool_agent.critique_figure_pair")
+    def test_rejected_table_check_still_allows_one_new_render_at_handoff(self, critique):
+        from hashlib import sha256
+        from agent.react_tool_agent import visual_issue
+        from agent.step_budget import PREVIEW_PDF, PREVIEW_PNG, REFERENCE_PNG
+
+        _, digests = self._pending_render()
+        agent = self.agent
+        pkg = agent._case / "package"
+        agent._budget = budget = StepBudget(stage="stage2_reconstruction")
+        source = self.work / "source.csv"
+        source.write_bytes(b"row,group\n1,a\n2,a\n")
+        routine = pkg / "example_input/plot.csv"
+        routine.parent.mkdir()
+        routine.write_bytes(b"row,group\n1,a\n2,b\n")
+        agent.registry.table_downloads[source.resolve()] = sha256(source.read_bytes()).hexdigest()
+        query = dict(source=source.name, input=routine.name, key="row", columns=["group"], order="asc", rank=1)
+        args = dict(generated_image=str(pkg / PREVIEW_PNG), reference_image=str(pkg / REFERENCE_PNG),
+                    output_dir=str(self.work / "visual_audit"))
+
+        def review(**kw):
+            n = kw["round_index"]
+            files = {key: sha256((pkg / key).read_bytes()).hexdigest() for key in digests}
+            result = self._scored_review("", "", reviewed_files=files, round_index=n)
+            if files != digests:
+                result.update(blocking_defects=[], convergence_status="PASSED")
+            receipt = kw["output_dir"] / f"round_{n}/critique_round_{n}.json"
+            receipt.parent.mkdir()
+            receipt.write_text(json.dumps(result))
+            return result
+
+        critique.side_effect = review
+        agent.provider.chat_with_tools.side_effect = [
+            tool_turn(1, "visual_critique_figures", **args),
+            tool_turn(2, "visual_critique_figures", **args, table_check=query),
+            {"role": "assistant", "content": "done"}]
+        result = agent.chat_turn("repair", verbose=False)
+        rejected = [json.loads(m["content"]) for m in agent.messages if m["role"] == "tool"][-1]
+        self.assertEqual(rejected["error"], "table_mismatch")
+        self.assertEqual(rejected["failure_kind"], "table_check_rejected")
+        self.assertFalse(budget.review_unavailable)
+        self.assertEqual(critique.call_count, 1)
+        self.assertEqual(len(budget.revisions.snapshot()), 1)
+        self.assertTrue(visual_issue(pkg))
+        routine.write_bytes(source.read_bytes())
+        self.write_pdf(pkg / PREVIEW_PDF, label_x=35)
+        agent._review_pending_render(result, "Current task")
+        agent._review_pending_render(result, "Current task")
+        self.assertEqual(critique.call_count, 2)
+        self.assertEqual(visual_issue(pkg), "")
+
+    @patch("agent.react_tool_agent.critique_figure_pair")
+    def test_rejected_table_check_keeps_same_batch_script_pending(self, critique):
+        from agent.step_budget import PREVIEW_PDF, PREVIEW_PNG, REFERENCE_PNG
+
+        current, digests = self._pending_render()
+        agent = self.agent
+        pkg = agent._case / "package"
+        budget = agent._budget
+        budget.observe_layout(self._scored_review("", current[PREVIEW_PDF], 87, reviewed_files=digests))
+        budget.used -= 1
+        agent.max_steps = 1
+        batch = tool_turn(1, "write_job_file", rel_path="demo/_work/revise.py", content="print(1)")
+        batch["tool_calls"] += tool_turn(
+            2, "visual_critique_figures", generated_image=str(pkg / PREVIEW_PNG),
+            reference_image=str(pkg / REFERENCE_PNG), output_dir=str(self.work / "visual_audit"),
+            table_check={})["tool_calls"]
+        agent.provider.chat_with_tools.side_effect = [batch, {"role": "assistant", "content": "done"}]
+        agent.chat_turn("repair", verbose=False)
+        critique.assert_not_called()
+        self.assertEqual(budget.events[-1]["reason"], "pending_script")
+
+    @patch("agent.react_tool_agent.critique_figure_pair")
+    def test_rejected_table_check_does_not_reset_provider_failure(self, critique):
+        from agent.step_budget import PREVIEW_PNG, REFERENCE_PNG
+
+        current, _ = self._pending_render()
+        agent = self.agent
+        pkg = agent._case / "package"
+        args = dict(generated_image=str(pkg / PREVIEW_PNG), reference_image=str(pkg / REFERENCE_PNG),
+                    output_dir=str(self.work / "visual_audit"))
+        critique.return_value = {"ok": False, "failure_kind": "provider_error"}
+        agent.provider.chat_with_tools.side_effect = [
+            tool_turn(1, "visual_critique_figures", **args),
+            tool_turn(2, "visual_critique_figures", **args, table_check={}),
+            {"role": "assistant", "content": "done"}]
+        result = agent.chat_turn("repair", verbose=False)
+        self.assertTrue(agent._budget.review_unavailable)
+        self.assertFalse(agent._budget.pending_revision(current))
+        agent._review_pending_render(result, "Current task")
+        critique.assert_called_once()
+
+    @patch("agent.react_tool_agent.critique_figure_pair")
+    def test_passed_table_review_cancels_old_reminder_and_reuses_intact_verdict(self, critique):
+        from hashlib import sha256
+        from agent.react_tool_agent import visual_issue
+        from agent.step_budget import PREVIEW_PDF, PREVIEW_PNG, REFERENCE_PNG
+
+        current, digests = self._pending_render()
+        agent = self.agent
+        pkg = agent._case / "package"
+        agent._budget = budget = StepBudget(5, stage="stage2_reconstruction")
+        agent.max_steps = 4
+        source = self.work / "source.csv"
+        source.write_bytes(b"row,group\n1,a\n2,a\n")
+        routine = pkg / "example_input/plot.csv"
+        routine.parent.mkdir()
+        routine.write_bytes(source.read_bytes())
+        agent.registry.table_downloads[source.resolve()] = sha256(source.read_bytes()).hexdigest()
+        query = dict(source=source.name, input=routine.name, key="row", columns=["group"], order="asc", rank=1)
+        args = dict(generated_image=str(pkg / PREVIEW_PNG), reference_image=str(pkg / REFERENCE_PNG),
+                    output_dir=str(self.work / "visual_audit"))
+
+        def evaluate(**kw):
+            n = kw["round_index"]
+            files = {**digests, PREVIEW_PDF: sha256((pkg / PREVIEW_PDF).read_bytes()).hexdigest()}
+            result = self._scored_review("", "", reviewed_files=files)
+            if kw.get("table_witness"):
+                result.update(table_witness=kw["table_witness"], blocking_defects=[], convergence_status="PASSED")
+            receipt = kw["output_dir"] / f"round_{n}/critique_round_{n}.json"
+            receipt.parent.mkdir()
+            receipt.write_text(json.dumps(result))
+            return result
+
+        critique.side_effect = evaluate
+        agent.provider.chat_with_tools.side_effect = [
+            tool_turn(i, "visual_critique_figures", **args, **extra)
+            for i, extra in enumerate(({}, {"table_check": query}, {"table_check": query}, {}))
+        ] + [{"role": "assistant", "content": "done"}]
+        with patch.object(budget, "extension", wraps=budget.extension) as extend:
+            agent.chat_turn("test", verbose=False)
+        self.assertEqual(extend.call_args.args[1], [])
+        self.assertEqual([e["event"] for e in budget.events], ["first_revision", "table_review"])
+        self.assertFalse(budget.revision_hint(current))
+        self.assertEqual(len(budget.revisions.snapshot()), 1)
+        self.assertEqual(visual_issue(pkg), "")
+        tools = [json.loads(m["content"]) for m in agent.messages if m["role"] == "tool"]
+        self.assertEqual([bool(r.get("reused_review")) for r in tools], [False, False, True, True])
+        self.assertFalse(budget.finish_script_window(current))
+        self.write_pdf(pkg / PREVIEW_PDF, title="Only metadata")
+        self.assertTrue(visual_issue(pkg))
+        self.assertFalse(json.loads(agent.registry.execute(
+            "visual_critique_figures", {**args, "table_check": query}))["ok"])
+        self.assertEqual(critique.call_count, 2)
+        # A newly fingerprinted PDF requires its own review. Changing just its
+        # metadata cannot unlock a second rank query for the same picture.
+        blocked = json.loads(agent.registry.execute("visual_critique_figures", args))
+        self.assertTrue(blocked["blocking_defects"])
+        self.assertFalse(json.loads(agent.registry.execute(
+            "visual_critique_figures", {**args, "table_check": {**query, "rank": 2}}))["ok"])
+        self.assertEqual(critique.call_count, 3)
+
     def test_first_actionable_review_reserves_once_within_total(self):
         b = StepBudget(160, used=30)
         b.start_stage("stage2_reconstruction")
@@ -648,6 +855,132 @@ class BudgetTests(unittest.TestCase):
                 self.assertEqual(budget.extension({PREVIEW_PNG: "new"}, []), 0)
                 if grant:
                     self.assertEqual(budget.events[-1]["reason"], "visual_progress")
+
+    @staticmethod
+    def _scored_review(png, pdf, score=91, count=2, ref="ref", **extra):
+        from agent.step_budget import PREVIEW_PNG, REFERENCE_PNG
+
+        return {"ok": True, "overall_score": score,
+                "blocking_defects": [{"id": str(i)} for i in range(count)],
+                "reviewed_files": {PREVIEW_PNG: png, REFERENCE_PNG: ref},
+                "reviewed_pdf_content": pdf, "convergence_status": "REFINING",
+                "text_collision_audit": {"available": True, "collision_count": 0, "clipped_count": 0},
+                **extra}
+
+    def test_fewer_blockers_can_offset_one_point_once_and_preserve_reserve(self):
+        from agent.step_budget import PREVIEW_PDF, PREVIEW_PNG, REFERENCE_PNG
+
+        for used, grant in ((110, 10), (116, 9), (124, 1), (125, 0)):
+            with self.subTest(used=used):
+                budget = StepBudget(160, used=used - 80)
+                budget.start_stage("stage2_reconstruction")
+                budget.observe_layout(self._scored_review("first", "a", 92, 3))
+                budget.observe_layout(self._scored_review("new", "b"))
+                budget.used = used
+                files = {PREVIEW_PNG: "new", PREVIEW_PDF: "b", REFERENCE_PNG: "ref"}
+                self.assertEqual(budget.extension(files, []), grant)
+                self.assertEqual(budget.visual_repair_window(files), 0)
+                self.assertGreaterEqual(budget.remaining - grant - 1, 34)
+                if grant:
+                    self.assertEqual(budget.events[-1].get("reason"), "fewer_blockers")
+                    self.assertEqual(budget.finish_script_window(files), 0)
+
+    def test_score_dip_needs_fresh_bound_renders_and_two_measured_audits(self):
+        from agent.step_budget import PREVIEW_PDF, PREVIEW_PNG, REFERENCE_PNG
+
+        review = self._scored_review
+        first = review("first", "a", 92, 3)
+        current = review("new", "b")
+        incomplete = {"text_collision_audit": {"available": True}}
+        for old, new in [
+            (first, review("new", "b", score=90)),
+            (first, review("new", "b", count=3)),
+            (first, review("new", "b", count=0)),
+            (first, review("new", "b", ref="other")),
+            (first, review("first", "b")),
+            (first, review("new", "a")),
+            (first, review("new", "")),
+            (first, review("new", "b", reused_review=True)),
+            (first, review("new", "b", ok=False)),
+            ({**first, **incomplete}, current),
+            (first, {**current, **incomplete}),
+            (first, review("old", "x")),
+            (first, review("resumed", "b")),
+        ]:
+            with self.subTest(old=old, new=new):
+                budget = StepBudget(stage="stage2_reconstruction", used=80)
+                budget.resumed_review_pairs.add(("resumed", "ref"))
+                budget.observe_layout(review("old", "x", 91, 3))
+                budget.observe_layout(old)
+                budget.observe_layout(new)
+                files = {**new["reviewed_files"], PREVIEW_PDF: new["reviewed_pdf_content"]}
+                self.assertEqual(budget.visual_repair_window(files), 0)
+
+        budget = StepBudget(stage="stage2_reconstruction", used=80)
+        budget.observe_layout(first)
+        budget.observe_layout(current)
+        files = {PREVIEW_PNG: "new", PREVIEW_PDF: "b", REFERENCE_PNG: "ref"}
+        for key in files:
+            self.assertEqual(budget.visual_repair_window({**files, key: "changed"}), 0)
+            self.assertEqual(budget.visual_repair_window({k: v for k, v in files.items() if k != key}), 0)
+        budget.review_unavailable = True
+        self.assertEqual(budget.visual_repair_window(files), 0)
+        budget.review_unavailable = False
+        self.assertEqual(budget.visual_repair_window(files), 10)
+
+    def test_review_at_last_planner_step_keeps_tools_for_a_real_redraw(self):
+        from PIL import Image
+        from agent.react_tool_agent import repair_snapshot
+        from agent.step_budget import PREVIEW_PDF, PREVIEW_PNG, REFERENCE_PNG
+
+        current, _ = self._pending_render()
+        task = self.work.parent
+        budget = self.agent._budget = StepBudget(160, used=30)
+        budget.start_stage("stage2_reconstruction")
+        budget.used += 78
+        prior = self._scored_review(current[PREVIEW_PNG], current[PREVIEW_PDF], 92, 3, current[REFERENCE_PNG])
+        budget.reserve_first_revision(prior, 16)
+        budget.observe_layout(prior)
+        self.agent.max_steps = 2
+
+        def execute(name, args):
+            if name == "run_job_script":
+                Image.new("RGB", (40, 30), "red").save(task / "package" / PREVIEW_PNG)
+                self.write_pdf(task / "package" / PREVIEW_PDF, label_x=33)
+                return '{"ok":true}'
+            self.assertEqual(name, "visual_critique_figures")
+            new = repair_snapshot(task, budget.stage)
+            return json.dumps(self._scored_review(new[PREVIEW_PNG], new[PREVIEW_PDF], ref=new[REFERENCE_PNG]))
+
+        self.agent.provider.chat_with_tools.side_effect = [
+            tool_turn(1, "run_job_script"), tool_turn(2, "visual_critique_figures"),
+            {"role": "assistant", "content": "continue repair"}]
+        with patch.object(self.agent.registry, "execute", side_effect=execute):
+            self.agent.chat_turn("repair", verbose=False)
+        self.assertEqual(budget.events[-1].get("reason"), "fewer_blockers")
+        self.assertEqual(budget.events[-1]["steps"], 10)
+        self.assertEqual(budget.events[-1]["step"], 110)
+        self.assertTrue(self.agent.provider.chat_with_tools.call_args.kwargs["tools"])
+
+    def test_fewer_blockers_at_handoff_allows_repair_without_approval(self):
+        from agent.react_tool_agent import stage_issue
+        from agent.step_budget import PREVIEW_PDF, PREVIEW_PNG, REFERENCE_PNG
+
+        current, digests = self._pending_render()
+        budget = self.agent._budget = StepBudget(160, used=24)
+        budget.start_stage("stage2_reconstruction")
+        budget.used += 80
+        budget.observe_layout(self._scored_review("first", "a", 92, 3, current[REFERENCE_PNG]))
+        budget.remember(current)
+        result = {"status": "completed", "steps_used": 80}
+        receipt = self._scored_review(current[PREVIEW_PNG], current[PREVIEW_PDF], reviewed_files=digests)
+        with patch.object(self.agent.registry, "execute", return_value=json.dumps(receipt)) as send:
+            self.agent._review_pending_render(result, "Current task")
+        send.assert_called_once()
+        self.assertTrue(stage_issue(budget.stage, self.work.parent, result))
+        self.assertEqual(budget.visual_repair_window(current), 10)
+        self.assertEqual(budget.visual_repair_window(current), 0)
+        self.assertEqual(budget.events[-1].get("reason"), "fewer_blockers")
 
     def test_whole_run_limit_includes_summary(self):
         self.agent.provider.chat_with_tools.side_effect = [

@@ -3,6 +3,9 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, field
+from hashlib import sha256
+from itertools import combinations
+import re
 
 
 _LABELS = {
@@ -19,13 +22,205 @@ _LABELS = {
 }
 
 
+_ADVICE = {
+    "verify_reference_extent": "先对照完整原图核实四边及面板范围，确定裁图正确后再改绘图代码。",
+    "verify_review": "先核对评审缺项和低分维度，不凭缺失信息修改图形。",
+    "verify_orientation": ("方向指标和评审均提示顺序问题。核对两端标签、坐标原点和图层顺序，"
+                           "仅在锚点证实时调整位置映射，禁止镜像文字或修改数据。"),
+    "verify_color_order": ("评审指出整体位置问题，多个色系的相对顺序也与原图相反。"
+                           "先核对 color_centers_pct_xy_from_top_left。沿作者代码读完整分组与排序语句，"
+                           "比较传入绘图函数的最终顺序、首尾锚点和分组边界，确认布局后再调整局部标签。"
+                           "配色映射或数据差异也可造成偏移，不要直接换色、镜像或改动观测值。"),
+    "compare_label_layouts": ("保持画布、图体和字号，在 _work 中只改变冲突处的锚点或间距，"
+                              "用 compare_label_layouts 比较两三个候选 PDF，排除缺字、重叠及裁切。"),
+    "inspect_label_bounds": ("试排后重叠与裁切总数未降。先核对冲突字形边界、旋转中心和页边距，"
+                             "避免反复测试相同间距或缩小图体。"),
+    "verify_type_scale": ("核对 metrics.equal_width_typography 中同名标签的等宽字号比值。"
+                          "少量匹配或各层差异不一致时只修局部，勿同时缩放画布和字号。"),
+    "verify_source_mapping": "先核实该处的原表记录、绘图排序和分组映射，勿为消除差异补造观测值。",
+    "trace_render_path": ("逐项比对来源、输入、映射和输出，在首次偏离处复核分组键、裁切和叠绘顺序。"
+                          "表格相同不能证明图中位置相同，保留原始观测值。"),
+    "verify_render_path": "先核实默认入口实际使用了修改后的配置和脚本。",
+    "isolate_render_variable": "固定其余图层，只改变该区域的一个绘图参数，测量局部变化后再决定是否保留。",
+    "inspect_compositing": ("复核 PDF 色阶时，在相同背景上高倍率渲染对应小区域，比较图元内部颜色。"
+                            "用 get_drawings(extended=True) 沿 level 核对父透明组和混合模式，"
+                            "单条路径的填色与透明度不能代表合成结果。"),
+    "verify_display_labels": ("若出版标签与数据字段不同，先核对原图的行列锚点、分组范围和唯一标识。"
+                              "仅在对应关系明确时单独记录带出处的显示标签，保留原表字段并说明差异。"
+                              "禁止据此重分类、改变数值或推断不明确的对应关系。"),
+}
+
+
+def _text(defect: dict) -> str:
+    return " ".join(value[:800] for key in ("reference_observation", "generated_observation", "fix_instruction")
+                    if isinstance(value := defect.get(key), str)).casefold()
+
+
+def _style_action(review: dict) -> str:
+    defects = review.get("blocking_defects")
+    if not isinstance(defects, list):
+        return ""
+    check_tone = check_label = False
+    for defect in defects[:32]:
+        if not isinstance(defect, dict):
+            continue
+        category = defect.get("category")
+        text = _text(defect)
+        check_tone |= category == "color_palette_and_opacity" or any(term in text for term in (
+            "opacity", "alpha", "transparen", "gray", "grey", "lighter", "darker", "fade",
+            "透明", "灰阶", "灰度", "明暗", "深浅"))
+        check_label |= (category in ("labels_and_typography", "annotations_and_significance")
+                        and any(term in text for term in (
+                            "mapping", "identity", "mislab", "instead of", "wrong name", "display label",
+                            "different name", "名称", "标识", "映射", "错标", "对应关系")))
+    if check_label:
+        return "verify_display_labels"
+    return "inspect_compositing" if check_tone else ""
+
+
+def evidence_hint(review: dict) -> str:
+    """Standalone style diagnostic for a structured blocking finding."""
+    return _ADVICE.get(_style_action(review), "")
+
+
+def _region(defect: dict):
+    """Hotspot numbers are reassigned each round. Never persist review text."""
+    region = defect.get("region")
+    category = defect.get("category")
+    if (not isinstance(region, str) or len(region) > 256 or not isinstance(category, str)
+            or category not in _LABELS or category in ("review", "reference_extent", "other")):
+        return None
+    name = " ".join(region.casefold().split())
+    name = re.sub(r"^(?:[ht]\d+\b[\s:,-]*)+", "", name)
+    if name in ("", "all", "global", "whole figure", "unknown", "n/a", "全图", "整体"):
+        return None
+    return category, sha256(name.encode()).digest()
+
+
+def _row_anchor(region: str) -> str:
+    """Recognize equivalent ordinal phrasings only for a single, direction-qualified row."""
+    matches = re.findall(
+        r"\brow\s*#?\s*(\d{1,5})(?![\w.–-])|\b(\d{1,5})(?:st|nd|rd|th)\s+(?:[a-z-]+\s+){0,2}row\b"
+        r"|第\s*(\d{1,5})\s*行", region)
+    direction = re.findall(r"\bfrom (?:the )?(top|bottom)\b|(从上|自上|从下|自下)", region)
+    if (len(matches) != 1 or len(direction) != 1
+            or re.search(r"\b(?:and|or|to)\s+#?\d|、|至第|\d\s*[-–]\s*\d", region)):
+        return ""
+    # Different named or numbered facets must never share a numerical anchor.
+    if re.search(r"\b(?:panel|facet|subplot|subpanel)\s+[\w-]+|分面|子图", region):
+        return ""
+    origin = "top" if "".join(direction[0]) in {"top", "从上", "自上"} else "bottom"
+    return f"{origin}:{''.join(matches[0])}"
+
+
+def _source_question(defect: dict) -> bool:
+    text = _text(defect)
+    if re.search(r"source (?:data|table)|public (?:data|table)|wrong value|data mismatch|原表|源表|公开数据|数值不符",
+                 text):
+        return True
+    return (defect.get("category") in ("tracks_and_layers_hierarchy", "annotations_and_significance")
+            and bool(_row_anchor(defect["region"].casefold())
+                     or re.search(r"\brow\s*#?\s*\d+\b|第\s*\d+\s*行", defect["region"].casefold()))
+            and bool(re.search(r"missing|absent|extra|incorrect count|缺失|多出|计数不符", text)))
+
+
+def _reversed_colors(metrics: dict) -> bool:
+    """A relative ordering check tolerates unequal margins. It cannot prove a reflection."""
+    centers = metrics.get("color_centers_pct_xy_from_top_left")
+    if not isinstance(centers, dict):
+        return False
+    ref, gen = centers.get("reference"), centers.get("generated")
+    if not isinstance(ref, dict) or not isinstance(gen, dict):
+        return False
+    colors = [k for k in ("red", "green", "blue", "cyan", "magenta", "yellow")
+              if all(isinstance(p, list) and len(p) == 2 and
+                     all(type(x) in (int, float) and 0 <= x <= 100 for x in p)
+                     for p in (ref.get(k), gen.get(k)))]
+    for axis in (0, 1):
+        votes = []
+        for a, b in combinations(colors, 2):
+            x = ref[a][axis] - ref[b][axis]
+            y = gen[a][axis] - gen[b][axis]
+            if min(abs(x), abs(y)) >= 12:
+                votes.append(x * y < 0)
+        if len(votes) >= 3 and sum(votes) >= .8 * len(votes):
+            return True
+    return False
+
+
+def _next_action(row: dict, previous: dict, review: dict, repeated: set, persistent: bool) -> str:
+    """Choose one diagnostic only. This does not mutate a drawing or grant steps."""
+    if not row["reported"]:
+        return ""
+    if "reference_extent" in row["reported"] or review.get("reference_extent") in ("incomplete", "uncertain"):
+        return "verify_reference_extent"
+    if "review" in row["reported"]:
+        return "verify_review"
+    defects = [d for d in review["blocking_defects"][:32] if isinstance(d, dict)]
+    metrics = review.get("metrics")
+    orientation = metrics.get("orientation") if isinstance(metrics, dict) else None
+    if (isinstance(orientation, dict) and orientation.get("candidate") in ("left_right", "top_bottom", "both_axes")
+            and any(d.get("category") == "global_orientation_and_geometry" and re.search(
+                r"revers|invert|mirror|flip|upside.down|backward|颠倒|反向|镜像|倒置|方向相反", _text(d)) for d in defects)):
+        return "verify_orientation"
+    if (isinstance(metrics, dict) and _reversed_colors(metrics)
+            and any(d.get("category") == "global_orientation_and_geometry" and re.search(
+                r"\b(?:order|reversed?|left|right|flipped?|swapped?|opposite|inverted?|top|bottom)\b|"
+                r"颠倒|反向|顺序|对调|左右|上下|相反", _text(d)) for d in defects)):
+        return "verify_color_order"
+    if sum(row.get("overlap_clip", ())):
+        if ("compare_layouts" in row["actions"] and "overlap_clip" in previous
+                and sum(row["overlap_clip"]) >= sum(previous["overlap_clip"])):
+            return "inspect_label_bounds"
+        return "compare_label_layouts"
+    typography = metrics.get("equal_width_typography") if isinstance(metrics, dict) else None
+    if isinstance(typography, dict) and not repeated:
+        count, ratio = typography.get("unique_matches"), typography.get("median_ratio")
+        if (type(count) is int and count > 0 and type(ratio) in (int, float) and 0 < ratio < float("inf")
+                and any(d.get("category") == "labels_and_typography" and re.search(
+                    r"size|smaller|larger|tiny|text height|字号|字高|过大|过小", _text(d)) for d in defects)):
+            return "verify_type_scale"
+    if repeated:
+        if any(_region(d) in repeated and _source_question(d) for d in defects):
+            return "trace_render_path" if review.get("table_witness") else "verify_source_mapping"
+        if "execute" not in row["actions"]:
+            return "verify_render_path"
+        if persistent and previous.get("next_action") in ("isolate_render_variable", "trace_render_path"):
+            return "trace_render_path"
+        return "isolate_render_variable"
+    return _style_action(review)
+
+
 @dataclass
 class RevisionMemory:
     """A fresh, file-bound review is the only source of a new observation."""
 
     _reference: str = ""
     _rows: deque = field(default_factory=lambda: deque(maxlen=4), repr=False)
+    _regions: deque = field(default_factory=lambda: deque(maxlen=4), repr=False)
+    _source_rows: deque = field(default_factory=lambda: deque(maxlen=4), repr=False)
     _actions: set[str] = field(default_factory=set, repr=False)
+    _last_preflight: tuple[int, int] | None = field(default=None, repr=False)
+
+    def preflight_hint(self, result: dict) -> str:
+        """Compare consecutive generated PDFs, never infer that a label must be present."""
+        current = result.get("pdf_preflight")
+        if result.get("ok") is not True or not isinstance(current, dict):
+            return ""
+        previous, self._last_preflight = self._last_preflight, None
+        values = tuple(current.get(k) for k in ("total_labels", "collision_count", "clipped_count"))
+        if current.get("available") is not True or any(type(n) is not int or n < 0 for n in values):
+            return ""
+        count, overlap, clipped = values
+        self._last_preflight = count, overlap + clipped
+        if not previous:
+            return ""
+        old, errors = previous
+        if errors <= overlap + clipped or old - count < 10 or count * 4 > old * 3:
+            return ""
+        return (f"连续两份生成 PDF 的可检测标签从 {old} 降至 {count}，重叠与裁切合计从 {errors} 降至 "
+                f"{overlap + clipped}。先按当前原图核实标注范围与普通标签是否仍可见。检查过滤、仅显示高亮项、"
+                "文字转路径和裁区变化。计数不能证明缺字或修复成功。勿为消除重叠而隐藏应保留的标签。")
 
     def note(self, tool: str, result: dict):
         if result.get("ok") is not True:
@@ -42,14 +237,18 @@ class RevisionMemory:
     def record(self, reference: str, review: dict, step: int):
         if not reference or reference != self._reference:
             self._rows.clear()
+            self._regions.clear()
             self._actions.clear()
             self._reference = reference
+            self._source_rows.clear()
         if not reference:
             return
         categories = set()
         defects = review.get("blocking_defects")
         if not isinstance(defects, list):
             self._rows.clear()
+            self._regions.clear()
+            self._source_rows.clear()
             self._actions.clear()
             return
         for item in defects:
@@ -68,8 +267,39 @@ class RevisionMemory:
             previous = set(self._rows[-1]["reported"])
             row.update(repeated=sorted(categories & previous), added=sorted(categories - previous),
                        unreported=sorted(previous - categories))
+        regions = {_region(item) for item in defects[:32] if isinstance(item, dict)} - {None}
+        repeated = regions & self._regions[-1] if self._regions else set()
+        if repeated:
+            row["same_region"] = sorted({category for category, _ in repeated})
+        persistent = len(self._regions) > 1 and bool(repeated & self._regions[-2])
+        action = _next_action(row, self._rows[-1] if self._rows else {}, review, repeated, persistent)
+        # An ordinal can identify a row to cross-check, never establish that two
+        # observations concern the same mark or that the drawing is correct.
+        ranks = {(item["category"], anchor) for item in defects[:32]
+                 if isinstance(item, dict) and _region(item) and _source_question(item)
+                 and (anchor := _row_anchor(item["region"].casefold()))}
+        if (self._source_rows and ranks & self._source_rows[-1] and action in {
+                "", "inspect_compositing", "verify_render_path", "isolate_render_variable"}):
+            action = "trace_render_path" if review.get("table_witness") else "verify_source_mapping"
+        self._source_rows.append(ranks)
+        if action:
+            row["next_action"] = action
+        self._regions.append(regions)
         self._rows.append(row)
         self._actions.clear()
+
+    def replace_latest(self, reference: str, review: dict, step: int):
+        """Attach an evidence-only verdict to its render, without claiming a redraw."""
+        if not self._rows or not reference or reference != self._reference:
+            return
+        pending = self._actions
+        self._actions = set(self._rows.pop()["actions"])
+        self._regions.pop()
+        self._source_rows.pop()
+        try:
+            self.record(reference, review, step)
+        finally:
+            self._actions = pending
 
     def snapshot(self):
         return list(self._rows)
@@ -83,17 +313,18 @@ class RevisionMemory:
         def names(key):
             return "、".join(_LABELS[k] for k in row.get(key, ())) or "无"
 
+        advice = _ADVICE.get(row.get("next_action"), "")
         if len(self._rows) < 2:
-            return f"同一参考图最近报告的阻断类别为{names('reported')}。"
+            return f"同一参考图最近报告的阻断类别为{names('reported')}。" + advice
         previous = self._rows[-2]
         text = (f"同一参考图连续两版均报告{names('repeated')}，新增{names('added')}，"
                 f"本轮未报{names('unreported')}。未报不能证明已修复。")
         if "overlap_clip" in previous and "overlap_clip" in row:
             text += f"实测重叠和裁切由{previous['overlap_clip']}变为{row['overlap_clip']}。"
         if row["repeated"] and "execute" in row["actions"]:
-            text += "已执行脚本，仍有同类问题。核对是否在同一区域，测量变动后再选择不同修法。"
-        elif row["repeated"]:
-            text += "先确认默认入口实际使用了修改后的配置和脚本。"
-        if row["added"]:
-            text += "复核新增项是否由上次修改引起，保留其他已验证的图层。"
-        return text
+            text += "已执行脚本，仍有同类问题。"
+        if row.get("same_region"):
+            text += f"两版标注在同一区域的类别为{names('same_region')}。"
+        elif row["repeated"] and not advice:
+            text += "同类问题可能位于不同区域，先定位再决定是否换修法。"
+        return text + advice

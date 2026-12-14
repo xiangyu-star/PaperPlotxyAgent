@@ -87,6 +87,28 @@ class PdfTypographyTests(unittest.TestCase):
         self.assertNotIn("These are calibrated published marks", prompt)
         self.assertEqual(review["convergence_status"], "PASSED")
 
+    def test_witness_is_evidence_only_and_file_paths_stay_local(self):
+        self.pdf(self.plot, [("Label", 9, 25, 55)])
+        rendered = self.plot.with_suffix(".png")
+        with pymupdf.open(self.plot) as doc:
+            doc[0].get_pixmap(matrix=pymupdf.Matrix(2, 2)).save(rendered)
+        provider = Mock()
+        defect = {"category": "tracks_and_layers_hierarchy", "region": "H2"}
+        provider.analyze_images_prompt.return_value = json.dumps({
+            "verdict": "PASS", "overall_score": 94, "reference_extent": "complete",
+            "dimension_scores": dict(SCORE_FLOORS), "blocking_defects": [defect]})
+        witness = {"rows": 12, "groups": 5, "order": "asc", "rank": 2,
+                   "columns": ["phase"], "counts": [{"values": [1], "count": 2}],
+                   "scope": "Check row order.", "source_file": "local-only.csv", "input_file": "path-only.tsv"}
+        review = critique_figure_pair(provider, rendered, rendered, self.root / "audit", table_witness=witness)
+        prompt = provider.analyze_images_prompt.call_args.kwargs["user_prompt"]
+        self.assertIn("Check row order.", prompt)
+        self.assertNotIn("local-only", prompt)
+        self.assertNotIn("path-only", prompt)
+        self.assertEqual(review["table_witness"], witness)
+        self.assertEqual(review["convergence_status"], "REFINING")
+        self.assertEqual(review["blocking_defects"], [defect])
+
     def test_repeated_clipped_masked_and_rotated_labels_are_not_false_matches(self):
         common = [("Heading", 9, 55, 35), ("Repeat", 9, 80, 60), ("Twice", 9, 80, 95),
                   ("Unique", 9, 90, 120), ("Turn", 9, 100, 160), ("A.", 12, 60, 180)]
