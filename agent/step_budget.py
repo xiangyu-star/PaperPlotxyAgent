@@ -57,6 +57,7 @@ class StepBudget:
     _borrowed: bool = False
     _baselines: set[str] = field(default_factory=set)
     review_unavailable: bool = False
+    last_completed_check: int = 0
     revisions: RevisionMemory = field(default_factory=RevisionMemory, repr=False)
 
     def __post_init__(self):
@@ -82,6 +83,7 @@ class StepBudget:
         self._borrowed = False
         self._baselines.clear()
         self.review_unavailable = False
+        self.last_completed_check = 0
         self.revisions = RevisionMemory()
 
     @property

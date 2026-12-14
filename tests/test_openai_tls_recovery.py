@@ -217,6 +217,30 @@ class OpenAITLSRecoveryTests(unittest.TestCase):
                 self.assertNotIn("append=true", repr(agent.messages))
                 self.assertEqual(agent._budget.events[-1]["reason"], "empty_response")
 
+    def test_separate_timeouts_after_successful_script_use_short_retry_with_same_stage_cap(self):
+        agent = ReActToolAgent(provider=self.provider("gpt-5"), registry=Mock(), project_root=self.root)
+        budget = agent._budget = StepBudget(stage="stage2_reconstruction", used=6)
+        call = lambda: agent._request_plan(messages=self.messages, tools=self.tools)
+        self.post.side_effect = [requests.ReadTimeout(), provider_reply("gpt-5")]
+        call()
+        for used, completed in ((7, 6), (8, 7), (10, 6)):
+            budget.used, budget.last_completed_check = used, completed
+            self.post.side_effect = [requests.ReadTimeout()]
+            with self.assertRaises(APIError):
+                call()
+        for used, completed in ((10, 7), (14, 11)):
+            budget.used, budget.last_completed_check = used, completed
+            self.post.side_effect = [requests.ReadTimeout(), provider_reply("gpt-5")]
+            call()
+            self.assertIn("replace_once", self.post.call_args.kwargs["json"]["input"][-1]["content"])
+        budget.used, budget.last_completed_check = 20, 17
+        self.post.side_effect = [requests.ReadTimeout()]
+        with self.assertRaises(APIError):
+            call()
+        self.assertEqual([r["step"] for r in budget.events], [6, 10, 14])
+        budget.start_stage("stage3_manuals")
+        self.assertEqual(budget.last_completed_check, 0)
+
     def test_refusal_does_not_trigger_replanning(self):
         agent = ReActToolAgent(provider=self.provider("gpt-5"), registry=Mock(), project_root=self.root)
         agent._budget = StepBudget(stage="stage3_manuals")

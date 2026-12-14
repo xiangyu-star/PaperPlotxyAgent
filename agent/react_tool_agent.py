@@ -920,7 +920,7 @@ def build_default_registry(
             "pages": pages_out,
         }
 
-    def _write_job_file(rel_path: str, content: str, append: bool = False) -> dict:
+    def _write_job_file(rel_path: str, content: str, append: bool = False, replace_once: str | None = None) -> dict:
         """Safely create or overwrite a text file strictly inside jobs/."""
         target = _resolve_path(rel_path, job=True)
         try:
@@ -932,16 +932,40 @@ def build_default_registry(
             return {"ok": False, "error": "Expected text content and a Boolean append flag."}
         if append and not target.is_file():
             return {"ok": False, "error": "Write the first chunk without append."}
-        with target.open("a" if append else "w", encoding="utf-8", newline="") as stream:
-            stream.write(content)
+        if replace_once is not None:
+            if (append or not isinstance(replace_once, str) or not replace_once.strip() or not target.is_file()
+                    or target.stat().st_size > 4 * 1024**2 or target.stat().st_nlink != 1):
+                return {"ok": False, "error": "Use a nonempty exact match in one UTF-8 file up to 4 MiB, without append."}
+            original = target.read_bytes()
+            old = replace_once.encode("utf-8")
+            i = original.find(old)
+            if i < 0 or original.find(old, i + 1) >= 0 or b"\x00" in original:
+                return {"ok": False, "error": "Expected exactly one matching text fragment. No file changed. "
+                                              "Read surrounding lines for a unique match."}
+            original.decode("utf-8")
+            updated = original[:i] + content.encode("utf-8") + original[i + len(old):]
+            if original == updated:
+                return {"ok": False, "error": "Replacement is unchanged. No file changed."}
+            tmp = tempfile.NamedTemporaryFile(dir=target.parent, delete=False)
+            try:
+                with tmp:
+                    tmp.write(updated)
+                shutil.copymode(target, tmp.name)
+                os.replace(tmp.name, target)
+            finally:
+                Path(tmp.name).unlink(missing_ok=True)
+        else:
+            with target.open("a" if append else "w", encoding="utf-8", newline="") as stream:
+                stream.write(content)
         result = {"ok": True, "file_path": str(target), "bytes_written": len(content.encode("utf-8")),
+                  **({"replaced_once": True} if replace_once is not None else {}),
                   "total_bytes": target.stat().st_size}
         if (registry.active_work and target.is_relative_to(registry.active_work.resolve())
                 and target.suffix.lower() in {".r", ".py"} and result["total_bytes"] <= 512_000):
             # Advise at write time. After a timeout a wrapper may already have
             # deleted the only successful preview to begin its next config.
             try:
-                source = target.read_text(encoding="utf-8") if append else content
+                source = target.read_text(encoding="utf-8") if append or replace_once is not None else content
                 if ("--config" in source and re.search(r"\bmain\.(?:py|R)\b", source, re.I)
                         and re.search(r"\bplot\.(?:py|R)\b", source, re.I)
                         and re.search(r"\b(?:subprocess\.|system2?\s*\(|Popen\s*\()", source)):
@@ -2086,6 +2110,9 @@ def build_default_registry(
                 "rel_path": {"type": "string", "description": "Path relative to jobs/ (e.g., '<case>/package/plot.R')."},
                 "content": {"type": "string", "description": "UTF-8 text. For long files send short chunks."},
                 "append": {"type": "boolean", "description": "False for first chunk, true for later chunks. Include newlines."},
+                "replace_once": {"type": "string", "minLength": 1,
+                                 "description": "For a local repair, give a unique exact old fragment here and only "
+                                                "its replacement in content. Omit for a full write. Never combine with append."},
             },
             "required": ["rel_path", "content"],
         },
@@ -3005,7 +3032,12 @@ class ReActToolAgent:
                        if row.get("event") == "planner_retry" and row.get("stage") == budget.stage]
             # Recover a later, independent outage after several successful turns.
             # Consecutive failures still stop immediately after one delayed retry.
-            if len(retries) >= 3 or (retries and budget.used - retries[-1]["step"] < 5):
+            # A completed script or visual review separates two independent
+            # long generations. Keep the stage cap and reject consecutive retries.
+            recovered = (budget.stage == "stage2_reconstruction" and reason == "request_timeout"
+                         and retries and retries[-1].get("reason") == "request_timeout"
+                         and retries[-1]["step"] < budget.last_completed_check < budget.used)
+            if len(retries) >= 3 or (retries and budget.used - retries[-1]["step"] < (3 if recovered else 5)):
                 raise
             budget.events.append({"event": "planner_retry", "stage": budget.stage,
                                   "step": budget.used, "reason": reason})
@@ -3015,6 +3047,7 @@ class ReActToolAgent:
             kwargs["messages"] = [*kwargs["messages"], {
                 "role": "user",
                 "content": ("[流程提示] 上次规划未返回完整结果，本步尚未执行。先提交一个短操作。"
+                            "局部修复优先用 write_job_file 的 replace_once 精确替换一处。"
                             "长脚本分段写入，核对首段写入成功后再用 append=true 续写。"
                             "保留已执行步骤的结果。"),
             }]
@@ -3316,8 +3349,11 @@ class ReActToolAgent:
                             budget.revisions.note(fn_name, action)
                             if fn_name == "run_job_script":
                                 guidance += budget.revisions.preflight_hint(action)
+                                if action.get("ok") is True:
+                                    budget.last_completed_check = budget.used
                             if (fn_name == "write_job_file" and action.get("ok") is True
-                                    and action.get("bytes_written") and isinstance(action.get("file_path"), str)):
+                                    and (action.get("bytes_written") or action.get("replaced_once"))
+                                    and isinstance(action.get("file_path"), str)):
                                 pending_scripts.add(action["file_path"])
                     if fn_name == "run_job_script":
                         # Conservative when a script can invoke other scripts.
@@ -3376,6 +3412,7 @@ class ReActToolAgent:
                             guidance += ("视觉评审执行完毕，图仍未通过。优先解决 blocking_defects 后重画并复核。"
                                         "不要开始编写手册或交付审计。")
                         if fresh_review:
+                            budget.last_completed_check = budget.used
                             pending_revision = None
                             if outcome.get("blocking_defects"):
                                 self.max_steps += budget.reserve_first_revision(outcome, self.max_steps - step)
@@ -3758,6 +3795,10 @@ class ReActToolAgent:
                               "已通过视觉复核的图若无需改变，应保留原件。修复参数清单或手册时不改动数据和画面。\n" + prompt)
                     if stage_name == "stage2_reconstruction":
                         prompt = prompt.replace("调用 scaffold_backend_case", "已有骨架直接沿用，目录不存在时才调用 scaffold_backend_case")
+                        if earlier.get("issue") in {"request_timeout", "interrupted_response", "empty_response"}:
+                            prompt += ("\n上次生成中断。先按当前评审修复一处影响最大的可见问题。"
+                                       "用 write_job_file 的 replace_once 传唯一旧片段，content 仅写替换文本。"
+                                       "短改后单独运行默认入口并复核，避免重写整份代码或重复执行旧诊断。")
                         if (work_dir / "layout_plan.json").is_file():
                             prompt += "\n_work/layout_plan.json 可供复查构图假设。若裁区或来源有变，重新量取锚点。"
                 elif resume and stage_name == "stage1_discovery":

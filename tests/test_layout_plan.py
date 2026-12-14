@@ -83,3 +83,22 @@ class LayoutPlanTests(unittest.TestCase):
         self.assertIn("replay_hint", save('system2("python", "main.py")\n'
                                          'system2("python", c("plot.py", "--config", "x"))',
                                          path="demo/_work/run.R"))
+
+    def test_targeted_repair_is_unique_atomic_and_preserves_other_bytes(self):
+        script = self.work / "plot.R"
+        script.write_bytes("标题\r\ninvalid <- 'aaa'\r\n有效\r\n".encode())
+        def change(old, text, **kwargs):
+            return json.loads(self.registry.execute("write_job_file", {
+                "rel_path": str(script), "content": text, "replace_once": old, **kwargs}))
+        before = script.read_bytes()
+        for raw in ["", "aa", "missing", "  ", 0]:
+            self.assertFalse(change(raw, "replacement")["ok"])
+        self.assertFalse(change("invalid", "ok", append=True)["ok"])
+        self.assertFalse(change("invalid", "invalid")["ok"])
+        with patch("agent.react_tool_agent.os.replace", side_effect=OSError("write failure")):
+            self.assertIn("error", change("invalid", "ok"))
+        self.assertEqual(list(self.work.iterdir()), [script])
+        self.assertEqual(script.read_bytes(), before)
+        self.assertTrue(change("invalid", "ok")["replaced_once"])
+        self.assertEqual(script.read_bytes(), before.replace(b"invalid", b"ok"))
+        self.assertFalse(change("invalid", "another")["ok"])
