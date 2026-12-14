@@ -1542,6 +1542,35 @@ class ReproductionTests(unittest.TestCase):
         self.assertIn("stage2_reconstruction", result["stages"])
         self.assertNotIn("stage3_manuals", result["stages"])
 
+    def test_handoff_restores_only_explicit_same_case_preview_on_resume(self):
+        from hashlib import sha256
+        agent = ReActToolAgent(project_root=self.root, provider=Mock())
+        (self.work / "inputs.tsv").write_text("x")
+        source = (self.work / "download.png").resolve()
+        Image.new("RGB", (48, 64), "blue").save(source)
+        digest = sha256(source.read_bytes()).hexdigest()
+        def stage(task, **kw):
+            if agent._budget.stage == "stage1_discovery":
+                agent.registry.image_downloads[source] = digest
+                answer = "STATUS: SOURCE_READY"
+            else:
+                answer = "STATUS: BLOCKED"
+            return {"status": "completed", "steps_used": 1, "final_answer": answer}
+        agent.chat_turn = stage
+        first = agent.run_staged_reproduction("paper", "Fig 5", "test", verbose=False)
+        self.assertEqual(first["stages"]["stage1_discovery"]["image_previews"], {"download.png": digest})
+        def resume(task, **kw):
+            self.assertEqual(agent._budget.stage, "stage2_reconstruction")
+            self.assertFalse(agent.registry.image_downloads or agent.registry.table_downloads)
+            self.assertIsNone(agent.registry.measurement_preview)
+            response = json.loads(agent.registry.execute("read_local_file", {"file_path": str(source)}))
+            self.assertTrue(response["overview_only"])
+            return stage(task)
+        agent.chat_turn = Mock(side_effect=resume)
+        agent.run_staged_reproduction("paper", "Fig 5", "test", resume=True, verbose=False)
+        self.assertEqual(agent.chat_turn.call_count, 1)
+        self.assertFalse(agent.registry.resume_images or agent.registry.measurement_preview)
+
     def test_resume_surfaces_new_gate_failure_before_manuals(self):
         agent = ReActToolAgent(project_root=self.root, provider=Mock())
         (self.work / "inputs.tsv").write_text("x")

@@ -109,11 +109,28 @@ def source_panel_message(work: Path, panel: dict, *, responses: bool):
                           "核对论文和面板，独立查证数据与计算依据。", responses)
 
 
+def checkpoint_overviews(work: Path, records) -> dict[Path, str]:
+    """Index same-case planner images only. Recheck bytes lazily before display."""
+    if not isinstance(records, dict) or not 1 <= len(records) <= 12:
+        return {}
+    root = work.resolve()
+    result = {}
+    for name, digest in records.items():
+        if (not isinstance(name, str) or len(name) > 512 or ":" in name or "\\" in name
+                or any(part in ("", ".", "..") for part in name.split("/"))
+                or not name.lower().endswith((".png", ".jpg", ".jpeg"))
+                or not isinstance(digest, str) or len(digest) != 64
+                or any(c not in "0123456789abcdef" for c in digest)):
+            continue
+        result[root / name] = digest
+    return result
+
+
 def downloaded_overview(work: Path, path: Path, downloads: dict[Path, str]) -> tuple:
     """Preview only a current, digest-verified source, with no quantitative sampling."""
     root = work.resolve()
     if (not path.is_relative_to(root) or path not in downloads or path.resolve() != path
-            or not path.is_file() or path.stat().st_size > 48 * 1024**2):
+            or not path.is_file() or path.stat().st_nlink != 1 or path.stat().st_size > 48 * 1024**2):
         raise ValueError("Choose a PNG/JPEG downloaded into this task by download_to_job.")
     raw = path.read_bytes()
     if sha256(raw).hexdigest() != downloads[path]:

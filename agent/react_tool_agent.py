@@ -53,7 +53,7 @@ from tools.notebook_report_renderer import (
 )
 from tools.repo_checkout import checkout, checkout_info
 from tools.repo_scanner import figure_key, find_figure, scan_repository
-from tools.planner_view import (downloaded_overview, measurement_message, prepare_source_panel, preview_message,
+from tools.planner_view import (checkpoint_overviews, downloaded_overview, measurement_message, prepare_source_panel, preview_message,
                                 reference_message, source_panel_message, unique_overview)
 from tools.source_document import prepare_source_pdf
 from tools.published_panel import LABEL_FIELDS, measure_panel, pdf_labels
@@ -176,6 +176,7 @@ class ToolRegistry:
         self.probe_receipts: dict[str, str] = {}
         self.table_downloads: dict[Path, str] = {}
         self.image_downloads: dict[Path, str] = {}
+        self.resume_images: dict[Path, str] = {}
         self._schemas: dict[str, dict] = {}
         self._handlers: dict[str, Callable[..., Any]] = {}
 
@@ -731,10 +732,11 @@ def build_default_registry(
                         "next_action": "Use the source dimensions and caption. Check the saved crop in visual review."}
             if registry.measurement_preview:
                 return {"ok": False, "error": "One image is already queued for the next planner turn."}
-            if p not in registry.image_downloads:
-                return {"ok": False, "error": "Only images downloaded by download_to_job in this run can be previewed.",
+            registered = registry.image_downloads if p in registry.image_downloads else registry.resume_images
+            if p not in registered:
+                return {"ok": False, "error": "Choose a registered download or a recorded image from this case.",
                         "next_action": "On resume, verify the source and save the panel crop for automatic inspection."}
-            registry.measurement_preview = downloaded_overview(registry.active_work, p, registry.image_downloads)
+            registry.measurement_preview = downloaded_overview(registry.active_work, p, registered)
             return {"ok": True, **registry.measurement_preview[1],
                     "note": "Full sheet queued for the next planner turn. Verify panel boundaries first."}
         start = max(1, int(start_line))
@@ -1146,7 +1148,7 @@ def build_default_registry(
                 if (registry.active_work and target.is_relative_to(registry.active_work.resolve())
                         and target.name.lower().endswith((".csv", ".tsv", ".csv.gz", ".tsv.gz"))):
                     registry.table_downloads[target] = digest.hexdigest()
-                if (registry.active_work and len(registry.image_downloads) < 12
+                if (registry.active_work and (len(registry.image_downloads) < 12 or target in registry.image_downloads)
                         and target.is_relative_to(registry.active_work.resolve())
                         and target.suffix.lower() in {".jpg", ".jpeg", ".png"}):
                     registry.image_downloads[target] = digest.hexdigest()
@@ -1976,8 +1978,8 @@ def build_default_registry(
 
     registry.register(
         name="read_local_file",
-        description=("Read up to 500 lines from a local code/README/data file. For a PNG/JPEG downloaded "
-                     "by download_to_job this task, show the full figure on the next turn. One image per turn."),
+        description=("Read up to 500 lines from a local code/README/data file. For an unchanged PNG/JPEG "
+                     "downloaded in this case or recorded at its discovery checkpoint, show one image next turn."),
         parameters={
             "type": "object",
             "properties": {
@@ -3686,6 +3688,7 @@ class ReActToolAgent:
             self.registry.discovery_status = ""
             self.registry.table_downloads.clear()
             self.registry.image_downloads.clear()
+            self.registry.resume_images.clear()
             self.registry.active_work = work_dir
             self.registry.paper_query = paper_query
             self.registry.figure_id = figure_id
@@ -3739,6 +3742,11 @@ class ReActToolAgent:
                                                                   "allow_published_geometry": allow_published_geometry})
                     if earlier.get("status") in {"completed", "INCOMPLETE"} and not pending_issue:
                         stages_summary[stage_name] = {**earlier, "status": "completed", "issue": "", "revalidated": True}
+                        if (stage_name == "stage1_discovery" and isinstance(self.registry, ToolRegistry)
+                                and saved.get("case_name") == slug and earlier.get("status") == "completed"):
+                            # Do not upgrade old images to current downloads or table evidence.
+                            # A planner can explicitly request a verified preview, never an automatic one.
+                            self.registry.resume_images = checkpoint_overviews(work_dir, earlier.get("image_previews"))
                         prior_handoff += f"\n[{stage_name}]\n{answer}"
                         if verbose:
                             print(f"[PIPELINE] {stage_name}, revalidated", flush=True)
@@ -3906,6 +3914,10 @@ class ReActToolAgent:
                 if (stage_name == "stage1_discovery" and last["status"] == "completed" and not panel
                         and isinstance(self.registry, ToolRegistry)):
                     choices = resolution_choices(work_dir, self.registry.image_downloads)
+                    if self.registry.image_downloads:
+                        stages_summary[stage_name]["image_previews"] = {
+                            p.relative_to(work_dir).as_posix(): digest
+                            for p, digest in self.registry.image_downloads.items() if p.is_relative_to(work_dir)}
                     if choices:
                         stages_summary[stage_name]["resolution_choices"] = choices
                 if (stage_name == "stage1_discovery" and last["status"] == "completed"
@@ -3959,6 +3971,7 @@ class ReActToolAgent:
                 self.registry.reference_package = ""
                 self.registry.scaffold_citations.clear()
                 self.registry.image_downloads.clear()
+                self.registry.resume_images.clear()
             if library:
                 library.cleanup()
             self._active_figure = ""

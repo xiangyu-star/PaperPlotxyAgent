@@ -14,7 +14,7 @@ from agent.react_tool_agent import ReActToolAgent, build_default_registry
 from agent.step_budget import StepBudget
 from providers.llm_provider import APIError, QuotaExhausted
 from providers.openai_provider import OpenAIProvider
-from tools.planner_view import downloaded_overview, prepare_source_panel, preview_message, unique_overview
+from tools.planner_view import checkpoint_overviews, downloaded_overview, prepare_source_panel, preview_message, unique_overview
 
 
 def reply(status=200, text=""):
@@ -83,6 +83,23 @@ class PlannerViewTests(unittest.TestCase):
         self.assertEqual(unique_overview(folder, downloads, pair)[1]["region"], [0, 0, 220, 190])
         self.ref.write_bytes(first.read_bytes())
         self.assertIsNone(unique_overview(folder, downloads, pair))
+
+    def test_resume_overviews_are_relative_bounded_and_checked_on_use(self):
+        work = (self.case / "_work").resolve()
+        source = work / "a.png"
+        Image.new("RGB", (54, 54), "green").save(source)
+        digest = sha256(source.read_bytes()).hexdigest()
+        saved = {s: digest for s in ("../a.png", "/a.png", "C:/a.png", r"b\a.png", "a.pdf",
+                                     "./a.png", "b//a.png", "a.png")}
+        saved["bad.png"] = "not a digest"
+        restored = checkpoint_overviews(work, saved)
+        self.assertEqual(restored, {source: digest})
+        self.assertTrue(downloaded_overview(work, source, restored)[1]["overview_only"])
+        source.write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "changed"):
+            downloaded_overview(work, source, restored)
+        self.assertFalse(checkpoint_overviews(work, []))
+        self.assertFalse(checkpoint_overviews(work, {str(i)+".jpg": digest for i in range(13)}))
 
     @patch("providers.openai_provider.requests.post")
     def test_measurement_does_not_replace_pending_overview_or_queue_if_disabled(self, post):
