@@ -13,6 +13,9 @@ class PlotCallTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
+        skill = self.root / ".agents/skills/paper-figure-reproduction-backend"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").touch()
         self.work = self.root / "jobs/test/_work"
         self.repo = self.work / "repo"
         self.repo.mkdir(parents=True)
