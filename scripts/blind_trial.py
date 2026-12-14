@@ -165,6 +165,50 @@ def validate_receipt(record, report, progress):
     return status
 
 
+def record_result(target, status):
+    """Persist a host receipt only after validating the worker and its final files."""
+    result = {"status": status, "detail": ""}
+    if status == "COMPLETED":
+        job = target / "jobs/trial"
+        package = job / "package"
+        archives = list((job / "release").glob("*.zip"))
+        if len(archives) != 1 or not package.is_dir():
+            raise ValueError("Expected one release and its unpacked package.")
+        archive = archives[0]
+        checksum = archive.with_suffix(".zip.sha256")
+        if any(p.is_symlink() or p.resolve() != p for p in (package, archive, checksum)):
+            raise ValueError("Unexpected redirect in release paths.")
+        digest = hashlib.sha256()
+        with archive.open("rb") as stream:
+            for block in iter(lambda: stream.read(1 << 20), b""):
+                digest.update(block)
+        if checksum.read_text("utf8").split() != [digest.hexdigest(), archive.name]:
+            raise ValueError("Release checksum or filename mismatch.")
+        files = {}
+        for path in package.rglob("*"):
+            if path.is_symlink() or path.resolve() != path:
+                raise ValueError("Unexpected redirect in package.")
+            if path.is_file():
+                files[archive.stem + "/" + path.relative_to(package).as_posix()] = path
+        with zipfile.ZipFile(archive) as bundle:
+            if not files or sorted(bundle.namelist()) != sorted(files):
+                raise ValueError("Release contents differ from the package.")
+            for name, path in files.items():
+                if bundle.getinfo(name).file_size != path.stat().st_size:
+                    raise ValueError("Release file size mismatch.")
+                with bundle.open(name) as member, path.open("rb") as local:
+                    while True:
+                        chunk = member.read(1 << 20)
+                        if chunk != local.read(1 << 20):
+                            raise ValueError("Release file contents differ.")
+                        if not chunk:
+                            break
+        result["detail"] = digest.hexdigest()
+    pending = target / "result.json.tmp"
+    pending.write_text(json.dumps(result), encoding="utf8")
+    pending.replace(target / "result.json")
+
+
 def trial(paper, figure, style, target, preflight=False, *, allow_published_geometry=False):
     target = target.resolve()
     target.mkdir(parents=True, exist_ok=False)
@@ -214,6 +258,7 @@ def trial(paper, figure, style, target, preflight=False, *, allow_published_geom
         expected = f"[PIPELINE DONE] status={status} |".encode()
         if expected not in log.read() or (proc.returncode == 0) != (status == "COMPLETED"):
             raise RuntimeError("Missing final pipeline receipt. Check run.log for an unexpected exit.")
+    record_result(target, status)
     return status
 
 

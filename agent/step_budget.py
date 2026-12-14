@@ -7,6 +7,8 @@ from hashlib import sha256
 import json
 import re
 
+from agent.revision_memory import RevisionMemory
+
 
 PREVIEW_PNG = "example_output/preview.png"
 PREVIEW_PDF = "example_output/preview.pdf"
@@ -54,6 +56,7 @@ class StepBudget:
     _borrowed: bool = False
     _baselines: set[str] = field(default_factory=set)
     review_unavailable: bool = False
+    revisions: RevisionMemory = field(default_factory=RevisionMemory, repr=False)
 
     def __post_init__(self):
         if self.limit < 1:
@@ -77,6 +80,7 @@ class StepBudget:
         self._borrowed = False
         self._baselines.clear()
         self.review_unavailable = False
+        self.revisions = RevisionMemory()
 
     @property
     def remaining(self):
@@ -90,7 +94,8 @@ class StepBudget:
 
     def summary(self):
         return {"limit": self.limit, "used": self.used, "remaining": self.remaining,
-                "stage_steps": self.used - self.stage_start, "events": list(self.events)}
+                "stage_steps": self.used - self.stage_start, "events": list(self.events),
+                "revisions": self.revisions.snapshot()}
 
     def observe_read(self, observation: str) -> bool | None:
         """Did a read expose new numbered lines, even when request ranges change?
@@ -239,6 +244,9 @@ class StepBudget:
             self._layer_revisions.clear()
         self._reviewed_candidate = candidate
         self._reviewed_candidates.add(candidate)
+        self._idle = 0
+        self.review_unavailable = False
+        self.revisions.record(candidate[2], review, self.used)
         # A corrected track, scale or legend can still need one more pass after
         # the text reaches zero collisions. Compare only the same reference.
         previous_review = self._last_review
@@ -293,6 +301,13 @@ class StepBudget:
                             "collisions": current[0], "clipped": current[1]})
         return "layout_pivot"
 
+    def revision_hint(self, files: dict[str, str]) -> str:
+        """Do not carry advice for a previous image into a retry after a redraw."""
+        current = tuple(files.get(name) for name in (PREVIEW_PNG, PREVIEW_PDF, REFERENCE_PNG))
+        if self.review_unavailable or not all(current) or current != self._reviewed_candidate:
+            return ""
+        return self.revisions.hint()
+
     def remember(self, files: dict[str, str]):
         # Changing a timestamp or restoring the original content earns no steps.
         self._baselines.update(files.values())
@@ -317,7 +332,7 @@ class StepBudget:
             return 0
         chunk, ceiling, reserve = WINDOWS[self.stage]
         reviewed = self._reviewed_candidate
-        if (self.used - self.stage_start < ceiling or self._idle >= 3 or self._borrowed
+        if (self.used - self.stage_start < ceiling or self._idle >= 3 or self._borrowed or self.review_unavailable
                 or not reviewed or files.get(PREVIEW_PNG) != reviewed[0]
                 or (reviewed[1] and files.get(PREVIEW_PDF) != reviewed[1])
                 or (REFERENCE_PNG in files and files[REFERENCE_PNG] != reviewed[2])

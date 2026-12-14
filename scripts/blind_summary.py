@@ -220,6 +220,7 @@ def review_history(root, work):
     """Keep failed calls distinct from scored reviews. Categories are not proof of repair."""
     paths = reviews(work) + list(work.glob("visual_audit/round_*/local_diagnostics.json"))
     previous = None
+    last_reference = None
     rows = []
     for path in sorted(paths, key=lambda p: p.stat().st_mtime_ns):
         data = read(path)
@@ -235,11 +236,16 @@ def review_history(root, work):
             current = {DIMENSIONS.get(str(d.get("category")), "其他")
                        for d in (data.get("blocking_defects") or []) if isinstance(d, dict)}
             note = "本轮报告 " + ("、".join(sorted(current)) or "无阻断项")
-            if previous is not None:
+            files = data.get("reviewed_files")
+            reference = files.get("figure_ref/original_figure.png") if isinstance(files, dict) else None
+            if previous is not None and reference and reference == last_reference:
                 for title, names in [("再次出现", current & previous), ("新增", current - previous),
                                      ("本轮未报", previous - current)]:
                     if names:
                         note += f" / {title} " + "、".join(sorted(names))
+            if previous is not None and last_reference and reference and reference != last_reference:
+                note += " / 参考图已变更"
+            last_reference = reference
             previous = current
         if data.get("vision_route") == "official_fallback":
             note += " / 备用线路"
@@ -356,6 +362,8 @@ def summarize(case):
         latest = next(reversed(stages.values()), {})
         if latest.get("issue") in {"HTTP 429", "extended_cooldown"}:
             status = "接口限流中断"
+        elif latest.get("issue") == "HTTP 409":
+            status = "接口冲突中断（HTTP 409）"
     if not status or not result.get("status"):
         if progress.get("tool") == "download_to_job":
             try:
@@ -371,6 +379,8 @@ def summarize(case):
             except OSError:
                 pass
     status = {"ERROR": "执行异常", "MAX_STEPS_REACHED": "步数用尽", "INCOMPLETE": "交接未完成",
+              "QUOTA_EXHAUSTED": "服务端报告额度耗尽", "TOKEN_BUDGET_REACHED": "本次用量达到上限",
+              "STALLED": "连续重复操作，已停止",
               "BLOCKED": "图号冲突，已停止" if review_label == "已核实图号冲突" else "任务受阻，已停止"}.get(status, status)
     counts = "，".join(f"{k} × {v}" for k, v in events.most_common())
     if usage.get("cooldown_seconds"):
@@ -459,14 +469,14 @@ def render(root):
         cells[11] += review_calls(case / "run.log")
         rows.append("<tr>" + "".join(f"<td>{x}</td>" for x in cells) + "</tr>")
     corrected = root.parent / "corrected/index.html"
-    correction_link = ('<p><a href="../corrected/index.html">人工校订包</a>（不计入自动盲测成绩）</p>'
+    correction_link = ('<p><a href="../corrected/index.html">人工校订包</a>（单列展示，不计入自动交付率）</p>'
                        if corrected.is_file() else "")
     return f"""<!doctype html><html lang="zh-CN"><meta charset="utf-8">
-<meta http-equiv="refresh" content="30"><title>盲测运行汇总</title>
+<meta http-equiv="refresh" content="30"><title>隔离式端到端复现评测</title>
 <style>body{{font:15px/1.65 system-ui,sans-serif;color:#23344a;margin:3vw}}
 th,td{{padding:.65em;text-align:left;border-bottom:1px solid #dae1eb}}th{{background:#eff4fa}}
 table{{border-collapse:collapse;width:100%}}td:last-child{{max-width:24em}}</style>
-<h1>盲测运行汇总</h1><p>最近统计 {datetime.datetime.now():%Y-%m-%d %H:%M:%S}</p>
+<h1>隔离式端到端复现评测</h1><p>最近统计 {datetime.datetime.now():%Y-%m-%d %H:%M:%S}</p>
 {correction_link}
 <ul>{''.join(outputs)}</ul>
 <table><tr>{''.join('<th>'+v+'</th>' for v in headers)}</tr>{''.join(rows)}</table>

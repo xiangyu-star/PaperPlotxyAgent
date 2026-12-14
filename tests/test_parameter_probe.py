@@ -114,6 +114,47 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(output.read_bytes(), b"original")
         self.assertEqual(list(self.work.iterdir()), [])
 
+    def test_success_reuse_is_bound_to_each_input_and_cleared_on_reset(self):
+        from agent.react_tool_agent import ReActToolAgent
+
+        data = self.pkg / "example_input/data.csv"
+        data.write_bytes(b"one")
+        params = {"changes": {"shade": 40}, "context": {"visible": True}}
+
+        def measure():
+            return json.loads(self.registry.execute("probe_plot_parameters", params))
+
+        first = measure()
+        self.assertTrue(first["ok"], first)
+        with patch("tools.parameter_probe._pixels", side_effect=AssertionError("render repeated")):
+            self.assertEqual(measure(), {**first, "reused_probe": True})
+        data.write_bytes(b"two")  # Same name and size.
+        self.assertNotIn("reused_probe", measure())
+        for name in ("main.py", "plot.py", "backend_contract.json"):
+            path = self.pkg / name
+            path.write_bytes(path.read_bytes() + b"\n")
+            current = measure()
+            self.assertTrue(current["ok"], current)
+            self.assertNotIn("reused_probe", current)
+        params["context"]["ignored"] = 2
+        self.assertNotIn("reused_probe", measure())
+        self.assertTrue(measure()["reused_probe"])
+        agent = ReActToolAgent(provider=Mock(), registry=self.registry, project_root=self.case.parents[1])
+        agent.reset()
+        self.assertFalse(self.registry.probe_receipts)
+
+    def test_failed_or_partial_measurement_never_poison_the_cache(self):
+        cache = {}
+        run = Mock(return_value={"ok": False, "failure_kind": "timeout"})
+        for _ in range(2):
+            result = probe_parameters(self.case, {"shade": 40}, {"visible": True}, run, same_default, cache=cache)
+            self.assertEqual(result["failure_kind"], "baseline_timeout")
+        self.assertEqual(run.call_count, 2)
+        self.assertFalse(cache)
+        args = {"changes": {"shade": 40, "ignored": 2}, "context": {"visible": True}}
+        self.assertFalse(json.loads(self.registry.execute("probe_plot_parameters", args))["ok"])
+        self.assertFalse(self.registry.probe_receipts)
+
     def test_unknown_keys_and_equal_settings_do_not_run_code(self):
         run = Mock()
         for changes in ({"wrong": 1}, {"ignored": 1.0}, {}):

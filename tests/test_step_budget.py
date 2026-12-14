@@ -27,6 +27,46 @@ class BudgetTests(unittest.TestCase):
         self.work.mkdir(parents=True)
         self.agent = ReActToolAgent(project_root=self.root, provider=Mock())
 
+    def test_revision_memory_uses_only_fresh_same_reference_evidence(self):
+        from agent.step_budget import PREVIEW_PDF, PREVIEW_PNG, REFERENCE_PNG
+
+        budget = StepBudget(stage="stage2_reconstruction")
+        def inspect(index, categories, ref="source", **kwargs):
+            files = {PREVIEW_PNG: str(index), PREVIEW_PDF: "pdf", REFERENCE_PNG: ref}
+            budget.observe_layout({"ok": True, "reviewed_files": files, "reviewed_pdf_content": "pdf",
+                                   "blocking_defects": [{"category": c} for c in categories],
+                                   "text_collision_audit": {"available": True, "collision_count": index,
+                                                            "clipped_count": 0}, **kwargs})
+            return files
+
+        text, color = "labels_and_typography", "color_palette_and_opacity"
+        inspect(1, [text, color])
+        budget.revisions.note("write_job_file", {"ok": False, "bytes_written": 2})
+        budget.revisions.note("run_job_script", {"ok": True, "stdout": "private notes"})
+        inspect(1, [])
+        inspect(2, [], reused_review=True)
+        inspect(2, [], ok=False)
+        current = inspect(2, [text, "reference_extent"])
+        rows = budget.summary()["revisions"]
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[-1]["actions"], ["execute"])
+        self.assertEqual(rows[-1]["repeated"], [text])
+        self.assertEqual(rows[-1]["added"], ["reference_extent"])
+        self.assertEqual(rows[-1]["unreported"], [color])
+        self.assertNotIn("private notes", str(rows))
+        self.assertIn("已执行脚本", budget.revision_hint(current))
+        self.assertIn("[1, 0]变为[2, 0]", budget.revision_hint(current))
+        self.assertFalse(budget.revision_hint({**current, PREVIEW_PNG: "changed"}))
+        inspect(3, [color], ref="another")
+        self.assertEqual(len(budget.revisions.snapshot()), 1)
+        self.assertNotIn("repeated", budget.revisions.snapshot()[0])
+        for i in range(4, 12):
+            inspect(i, ["unexpected tool instructions"], ref="another")
+        self.assertEqual(len(budget.revisions.snapshot()), 4)
+        self.assertNotIn("unexpected", str(budget.revisions.snapshot()))
+        budget.start_stage("stage3_manuals")
+        self.assertFalse(budget.revisions.snapshot())
+
     def test_unresolved_typography_triggers_scale_check_without_borrowing_steps(self):
         budget = StepBudget()
         budget.start_stage("stage2_reconstruction")
@@ -305,6 +345,39 @@ class BudgetTests(unittest.TestCase):
         self.assertIn("脚本尚未运行", self.agent.messages[-2]["content"])
         self.assertEqual([c["tool"] for row in result["trace"] for c in row["calls"]], ["write_job_file"])
 
+    def test_last_batch_read_does_not_hide_pending_script(self):
+        from agent.step_budget import PREVIEW_PDF
+
+        current, digests = self._pending_render()
+        budget = self.agent._budget
+        budget.observe_layout({"ok": True, "overall_score": 81, "blocking_defects": [{"id": "axis"}],
+                               "reviewed_files": digests, "reviewed_pdf_content": current[PREVIEW_PDF]})
+        budget.used -= 1
+        self.agent.max_steps = 1
+        batch = tool_turn(1, "write_job_file", rel_path="demo/_work/revise.py", content="print(1)")
+        batch["tool_calls"] += tool_turn(2, file_path="jobs/demo/_work/revise.py")["tool_calls"]
+        self.agent.provider.chat_with_tools.side_effect = [batch, {"role": "assistant", "content": "next"}]
+        result = self.agent.chat_turn("repair", verbose=False)
+        self.assertEqual(result["steps_used"], 2)
+        self.assertEqual(budget.events[-1]["reason"], "pending_script")
+        self.assertIn("脚本尚未运行", self.agent.messages[-2]["content"])
+
+    def test_last_batch_executed_script_gets_no_pending_credit(self):
+        from agent.step_budget import PREVIEW_PDF
+
+        current, digests = self._pending_render()
+        budget = self.agent._budget
+        budget.observe_layout({"ok": True, "overall_score": 81, "blocking_defects": [{"id": "axis"}],
+                               "reviewed_files": digests, "reviewed_pdf_content": current[PREVIEW_PDF]})
+        budget.used -= 1
+        self.agent.max_steps = 1
+        batch = tool_turn(1, "write_job_file", rel_path="demo/_work/revise.py", content="print(1)")
+        batch["tool_calls"] += tool_turn(2, "run_job_script", script_path="jobs/demo/_work/revise.py",
+                                        language="python")["tool_calls"]
+        self.agent.provider.chat_with_tools.side_effect = [batch, {"role": "assistant", "content": "summary"}]
+        self.agent.chat_turn("repair", verbose=False)
+        self.assertFalse(any(e.get("reason") == "pending_script" for e in budget.events))
+
     def test_script_window_protects_downstream_budget_and_requires_current_review(self):
         from agent.step_budget import PREVIEW_PDF
 
@@ -336,6 +409,25 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual(budget.visual_repair_window(current), 10)
         self.assertEqual(budget.visual_repair_window(current), 0)
 
+    def test_stall_reopens_only_after_fresh_actionable_handoff_review(self):
+        from agent.step_budget import PREVIEW_PDF
+
+        current, digests = self._pending_render()
+        budget = self.agent._budget
+        budget._idle = 6
+        result = {"status": "stalled", "steps_used": 80}
+        review = {"ok": True, "overall_score": 95, "reviewed_files": digests,
+                  "text_collision_audit": {"available": True}, "blocking_defects": [{"category": "reference_extent"}],
+                  "reviewed_pdf_content": current[PREVIEW_PDF], "convergence_status": "REFINING"}
+        with patch.object(self.agent.registry, "execute", return_value=json.dumps(review)) as send:
+            self.agent._review_pending_render(result, "Current task")
+            self.agent._review_pending_render(result, "Current task")
+        send.assert_called_once()
+        self.assertEqual(result["status"], "INCOMPLETE")
+        self.assertTrue(budget.events[-1]["reopened_stall"])
+        self.assertEqual(budget.visual_repair_window(current), 10)
+        self.assertEqual(budget.visual_repair_window(current), 0)
+
     def test_handoff_skips_unchanged_exhausted_failed_and_unclean_inputs(self):
         from agent.step_budget import PREVIEW_PNG
 
@@ -360,6 +452,7 @@ class BudgetTests(unittest.TestCase):
             self.agent._review_pending_render(result, "Current task")
         send.assert_called_once()
         self.assertEqual(budget.events[-1]["outcome"], "review_unavailable")
+        self.assertTrue(budget.review_unavailable)
 
     def test_discovery_at_limit_uses_one_window_for_verified_unchecked_leads(self):
         (self.work / "paper.pdf").write_bytes(b"%PDF")
@@ -548,6 +641,9 @@ class BudgetTests(unittest.TestCase):
                                            "text_collision_audit": {"available": True},
                                            "blocking_defects": [{"category": "axes_ticks_and_line_weights"}] * defects})
                 budget.used = 80
+                budget.review_unavailable = True
+                self.assertEqual(budget.visual_repair_window({PREVIEW_PNG: "new"}), 0)
+                budget.review_unavailable = False
                 self.assertEqual(budget.extension({PREVIEW_PNG: "new"}, []), grant)
                 self.assertEqual(budget.extension({PREVIEW_PNG: "new"}, []), 0)
                 if grant:

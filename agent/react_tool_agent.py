@@ -165,6 +165,7 @@ class ToolRegistry:
         self.measurement_preview = None
         self.r_library: Path | None = None
         self._paper_evidence: dict[tuple, dict] = {}
+        self.probe_receipts: dict[str, str] = {}
         self._schemas: dict[str, dict] = {}
         self._handlers: dict[str, Callable[..., Any]] = {}
 
@@ -1267,7 +1268,7 @@ def build_default_registry(
         if registry.active_work is None:
             return {"ok": False, "error": "An active reproduction case is required."}
         return probe_parameters(_active_case(), changes, {} if context is None else context,
-                                _run_job_script, same_default)
+                                _run_job_script, same_default, cache=registry.probe_receipts)
 
     def _scaffold_backend_case(
         case_name: str,
@@ -2712,7 +2713,6 @@ class ReActToolAgent:
         self._source_panel = {}
         self._recovery = SourceRecovery()
         self._allow_geometry = False
-        self._probe_fingerprints: set[str] = set()
 
     def _request_plan(self, **kwargs):
         """Recover interrupted planning without replaying any executed tools."""
@@ -2778,7 +2778,8 @@ class ReActToolAgent:
         self.messages = [{"role": "system", "content": self.system_prompt}]
         self.trace = []
         self._provider_view = []
-        self._probe_fingerprints.clear()
+        if isinstance(self.registry, ToolRegistry):
+            self.registry.probe_receipts.clear()
 
     def _model_messages(self, limit: int = 200000) -> list[dict]:
         # Start from the last compacted view so the reserved headroom is
@@ -2857,8 +2858,10 @@ class ReActToolAgent:
         except ValueError:
             review = None
         if not isinstance(review, dict) or not review.get("ok"):
+            budget.review_unavailable = True
             event["outcome"] = "review_unavailable"
             return
+        fresh = budget.fresh_review(review)
         budget.observe_layout(review)
         event["round"] = review.get("round_index")
         event["outcome"] = review.get("convergence_status")
@@ -2866,6 +2869,11 @@ class ReActToolAgent:
         result["before_handoff_review"] = (result.get("final_answer") or "")[:2500]
         if issue:
             result["final_answer"] = issue + "\n" + _review_excerpt(raw)
+            if fresh and result["status"] == "stalled" and review.get("blocking_defects"):
+                # A new result invalidates the preceding no-progress verdict.
+                # Keep the usual stage checks, attempt limit and downstream reserve.
+                result["status"] = "INCOMPLETE"
+                event["reopened_stall"] = True
         else:
             result["status"] = "completed"
             result["final_answer"] = (
@@ -2940,7 +2948,9 @@ class ReActToolAgent:
         stalled = False
         pending_revision = None
         if budget:
-            budget.remember(repair_snapshot(self._case, budget.stage))
+            current = repair_snapshot(self._case, budget.stage)
+            budget.remember(current)
+            guidance += budget.revision_hint(current)
         while step < self.max_steps:
             if budget and not budget.take():
                 break
@@ -2983,6 +2993,7 @@ class ReActToolAgent:
                 }
 
             step_record = {"step": step, "calls": []}
+            pending_scripts = set()
             for tc in tool_calls:
                 fn_name = tc["function"]["name"]
                 raw_args = tc["function"].get("arguments") or "{}"
@@ -3008,26 +3019,24 @@ class ReActToolAgent:
 
                 if self.progress_callback:
                     self.progress_callback(step=step, tool=fn_name)
-                duplicate_probe = False
-                if not invalid_call and fn_name == "probe_plot_parameters":
-                    fingerprint = hashlib.sha256(
-                        json.dumps(parsed_args, ensure_ascii=False, sort_keys=True,
-                                   separators=(",", ":")).encode("utf-8")
-                    ).hexdigest()
-                    duplicate_probe = fingerprint in self._probe_fingerprints
-                    if not duplicate_probe:
-                        self._probe_fingerprints.add(fingerprint)
                 if invalid_call:
                     observation = json.dumps({"ok": False, "error": invalid_call})
-                elif duplicate_probe:
-                    observation = json.dumps({
-                        "ok": False,
-                        "failure_kind": "duplicate_probe",
-                        "error": "This exact parameter probe already ran in the current reconstruction stage. "
-                                 "Use the existing receipt and change the plot or test a different binding.",
-                    })
                 else:
                     observation = self.registry.execute(fn_name, parsed_args)
+                if budget and budget.stage == "stage2_reconstruction" and not invalid_call:
+                    if fn_name in {"write_job_file", "run_job_script", "compare_label_layouts"}:
+                        try:
+                            action = json.loads(observation)
+                        except (TypeError, ValueError):
+                            action = None
+                        if isinstance(action, dict):
+                            budget.revisions.note(fn_name, action)
+                            if (fn_name == "write_job_file" and action.get("ok") is True
+                                    and action.get("bytes_written") and isinstance(action.get("file_path"), str)):
+                                pending_scripts.add(action["file_path"])
+                    if fn_name in {"run_job_script", "visual_critique_figures"}:
+                        # Conservative when a script can invoke other scripts.
+                        pending_scripts.clear()
                 if budget and budget.stage == "stage1_discovery" and not invalid_call:
                     self._recovery.observe(fn_name, parsed_args, observation)
                 if verbose:
@@ -3053,7 +3062,7 @@ class ReActToolAgent:
                     if budget and fn_name == "visual_critique_figures":
                         budget.review_unavailable = not isinstance(outcome, dict) or not outcome.get("ok")
                     if isinstance(outcome, dict) and outcome.get("failure_kind") == "provider_error":
-                        guidance = ("视觉服务未完成评审。先检查本地的文字、裁切、方向和色块位置诊断。"
+                        guidance += ("视觉服务未完成评审。先检查本地的文字、裁切、方向和色块位置诊断。"
                                     "不要凭单一指标修改数据或反复提交相同图片，恢复后仍须正式复核。")
                     if isinstance(outcome, dict) and (outcome.get("passed") or outcome.get("ok")):
                         reconstruction_review = (budget and budget.stage == "stage2_reconstruction"
@@ -3065,7 +3074,7 @@ class ReActToolAgent:
                                 in {"PASSED", "CONVERGED_READY_FOR_RELEASE"}):
                             checks.append(fn_name)
                         elif fresh_review and outcome.get("blocking_defects"):
-                            guidance = ("视觉评审执行完毕，图仍未通过。优先解决 blocking_defects 后重画并复核。"
+                            guidance += ("视觉评审执行完毕，图仍未通过。优先解决 blocking_defects 后重画并复核。"
                                         "不要开始编写手册或交付审计。")
                         if fresh_review:
                             pending_revision = None
@@ -3079,6 +3088,8 @@ class ReActToolAgent:
                                              "直接改绘图代码并重画。预留重渲染及再次评审的时间。"
                                              "不要反复检索已经返回的评审，不能为贴合图形改动原始数据。")
                         pivot = budget.observe_layout(outcome) if fresh_review else ""
+                        if fresh_review and outcome.get("blocking_defects"):
+                            guidance += budget.revisions.hint()
                         if fn_name == "visual_critique_figures" and outcome.get("reused_review"):
                             guidance += ("这次图像和上次完全相同，已复用原评审。不要仅换轮次或改说明重复送审。"
                                          "核实修改是否写入默认配置和实际出图代码，并检查新图指纹。")
@@ -3159,10 +3170,10 @@ class ReActToolAgent:
                                  "核对反馈对应的画面，落实已确认的修复并重跑默认绘图入口。"
                                  "画面已更新时先检查新图，再复核，不要照搬旧意见。")
                 elif signal == "reread":
-                    guidance = ("本轮所有文本行在本阶段均已读取。不要通过改变起止行重复分段。"
+                    guidance += ("本轮所有文本行在本阶段均已读取。不要通过改变起止行重复分段。"
                                 "若需核实遗漏，精确搜索对应字段或检查未读数据；已有证据齐全时完成阶段交接。")
                 elif signal == "pivot":
-                    guidance = ("相同工具请求已连续返回相同结果。停止重复读取，换用不同证据或执行尚未运行的脚本；"
+                    guidance += ("相同工具请求已连续返回相同结果。停止重复读取，换用不同证据或执行尚未运行的脚本；"
                                 "缺少关键数据时准确说明缺项，禁止编造。")
                 if signal == "stalled":
                     stalled = True
@@ -3170,19 +3181,20 @@ class ReActToolAgent:
                 if step == self.max_steps:
                     snapshot = repair_snapshot(self._case, budget.stage)
                     extra = budget.extension(snapshot, checks)
-                    if not extra and fn_name == "write_job_file" and budget.stage == "stage2_reconstruction":
-                        try:
-                            written = json.loads(observation)
-                            script = Path(written["file_path"]).resolve()
-                            if (written.get("ok") and written.get("bytes_written", 0) > 0
-                                    and script.is_relative_to((self._case / "_work").resolve())
-                                    and script.suffix.lower() in {".py", ".r"} and script.is_file()):
-                                extra = budget.finish_script_window(snapshot)
-                                if extra:
-                                    guidance += ("刚写入的脚本尚未运行。先确认脚本完整且适用于当前任务，"
-                                                 "再运行并检查默认输出，画面更新后立即复核。")
-                        except (KeyError, TypeError, ValueError, OSError):
-                            pass
+                    if not extra and pending_scripts:
+                        for name in sorted(pending_scripts):
+                            try:
+                                script = Path(name).resolve()
+                                if (script.is_relative_to((self._case / "_work").resolve())
+                                        and script.suffix.lower() in {".py", ".r"} and script.is_file()
+                                        and script.stat().st_size > 0):
+                                    extra = budget.finish_script_window(snapshot)
+                                    if extra:
+                                        guidance += ("刚写入的脚本尚未运行。先确认脚本完整且适用于当前任务，"
+                                                     "再运行并检查默认输出，画面更新后立即复核。")
+                                        break
+                            except (TypeError, ValueError, OSError, RuntimeError):
+                                continue
                     if extra:
                         self.max_steps += extra
                         guidance += (f"已记录本阶段的新成果，追加 {extra} 步完成验证。"
@@ -3308,7 +3320,7 @@ class ReActToolAgent:
                     f"【Stage 2 参数化绘图与视觉复核】基于 Stage 1 在 jobs/{slug}/_work/ 核验的材料及来源状态继续执行：\n"
                     f"1) 调用 scaffold_backend_case 在 jobs/{slug}/package 创建 `{delivery_profile}` 规范骨架"
                     + (f"（reference_package='{reference_package}'）" if reference_package else "")
-                    + "；统一内部文件名：`figure_ref/original_figure.png`、`example_output/preview.<role>.<ext>`；\n"
+                    + "；统一内部文件名：`figure_ref/original_figure.png`、`example_output/preview.png`、`example_output/preview.pdf`；\n"
                     "2) 有作者脚本时沿用其核心绘图原语和统计逻辑。按已核实的原图还原图层、轨道、分面和顺序。设计并真实接入 **80–100 个有意义的 PlotXY 参数**，将实际参数逐项写到 backend_contract.json 的 parameters 数组（name、group、default、type、meaning、meaning_cn），移除模板占位参数（分 >=5 组），默认不画论文子图角标（`panel_tag=''`），普通轴线和边框默认 0.5–0.75 pt，按原图独立校准强调分隔线的可见粗细，核对相邻图层是否遮住边界的一半；\n"
                     "3) 确保 plot 的 --config 支持外部空 JSON 对象 {} 使用默认值，两个入口均能在空 example_output 中独立复现。将测试覆盖值写入工作目录 _work/overrides.json，跑通默认入口与 `--config ../_work/overrides.json` 回放。默认图通过视觉复核后用 probe_plot_parameters 一次抽查 2–4 项有代表性的视觉参数，优先检查容易混淆的同名前缀、图层颜色与字号。修图时只按需要诊断可疑绑定，避免逐轮重复整批试绘。用 context 固定必要开关。若无变化，先核对数据覆盖与取整，再检查绑定。只报告当前版本实测项，最后核对默认出图及关键数据表；\n"
                     "4) 先在完整原图上核对目标边界，保留旋转轴标题、图例、单位和全部子图。需要去掉角标时只排除角标，不能连同整列或整行裁掉。在工作目录保留完整原图，记录裁切坐标。使用 PDF 时先用 read_local_pdf 的 layout_page 查看目标页，优先按 4 倍分辨率原样渲染裁区并核对边界文字。**强制执行多模态视觉自检闭环**：调用 `visual_critique_figures(generated_image='jobs/" + slug + "/package/example_output/preview.png', reference_image='jobs/" + slug + "/package/figure_ref/original_figure.png', output_dir='jobs/" + slug + "/_work/visual_audit', round_index=1, ...)`；"
@@ -3485,7 +3497,8 @@ class ReActToolAgent:
                                         "issue": reason, "budget_used": self._budget.used})
                         if not attempt and reason == "context_limit":
                             self.reset()
-                            task = f"{goal}\n{prior_handoff}\n检查已有文件，继续未完成的工作。\n{prompt}"
+                            task = (f"{goal}\n{prior_handoff}\n检查已有文件，继续未完成的工作。\n{prompt}"
+                                    f"\n{repair_context(case, stage_name)}")
                             continue
                         overall_status = "ERROR"
                         break
@@ -3530,7 +3543,7 @@ class ReActToolAgent:
                         # actually produced or changed something in this stage.
                         after = repair_snapshot(case, stage_name)
                         changed = sorted(key for key, digest in after.items() if before.get(key) != digest)
-                        if not changed:
+                        if not changed and "before_handoff_review" not in result:
                             break
                         history[-1]["progress_files"] = changed
                     task = (f"{goal}\n继续本阶段，保留已完成工作，不重复初始化已有骨架。补齐以下缺项再结束：{issue or status}。"
@@ -3538,6 +3551,8 @@ class ReActToolAgent:
 
                 last = history[-1]
                 stages_summary[stage_name] = {**last, "attempts": history}
+                if stage_name == "stage2_reconstruction":
+                    stages_summary[stage_name]["revisions"] = self._budget.revisions.snapshot()
                 if last["status"] != "completed":
                     overall_status = last["status"].upper()
                 elif stage_name == "stage4_audit_release":
@@ -3568,6 +3583,7 @@ class ReActToolAgent:
         finally:
             if isinstance(self.registry, ToolRegistry):
                 self.registry._paper_evidence.clear()
+                self.registry.probe_receipts.clear()
                 self.registry.active_work = None
                 self.registry.paper_query = ""
                 self.registry.figure_id = ""

@@ -26,7 +26,27 @@ def _pixels(path: Path):
         return image.size, hashlib.sha256(image.convert("RGBA").tobytes()).hexdigest()
 
 
-def probe_parameters(case: Path, changes, context, run, equal) -> dict:
+def _probe_key(package, paths, changes, context):
+    """Bind evidence to the exact files copied into each isolated render."""
+    try:
+        payload = json.dumps([str(package), changes, context], ensure_ascii=True,
+                             sort_keys=True, allow_nan=False, separators=(",", ":"))
+        key = hashlib.sha256(payload.encode())
+        for path in sorted(paths):
+            if path.is_symlink() or path.resolve() != path or not path.is_file():
+                return None
+            key.update(b"\0" + path.relative_to(package).as_posix().encode() + b"\0")
+            digest = hashlib.sha256()
+            with path.open("rb") as stream:
+                for chunk in iter(lambda: stream.read(1 << 20), b""):
+                    digest.update(chunk)
+            key.update(digest.digest())
+        return key.hexdigest()
+    except (OSError, TypeError, ValueError, RuntimeError):
+        return None
+
+
+def probe_parameters(case: Path, changes, context, run, equal, *, cache=None) -> dict:
     """Render twice to detect noise. Vary one key per clean plot invocation."""
     started = time.monotonic()
     if not isinstance(changes, dict) or not 1 <= len(changes) <= 6 or not isinstance(context, dict):
@@ -57,6 +77,10 @@ def probe_parameters(case: Path, changes, context, run, equal) -> dict:
     results = {k: "same_as_baseline" for k, v in changes.items() if equal(baseline[k], v)}
     if len(results) == len(changes):
         return {"ok": False, "status": results, "error": "Choose values different from the effective baseline."}
+
+    key = _probe_key(package, paths, changes, context) if cache is not None else None
+    if key and key in cache:
+        return {**json.loads(cache[key]), "reused_probe": True}
 
     deadline = started + _BATCH_SECONDS
 
@@ -129,7 +153,7 @@ def probe_parameters(case: Path, changes, context, run, equal) -> dict:
         except (ValueError, OSError) as exc:
             results[name] = "error"
             errors[name] = str(exc)[:240]
-    return {"ok": all(v == "image_changed" for v in results.values()), "status": results,
+    receipt = {"ok": all(v == "image_changed" for v in results.values()), "status": results,
             "errors": errors, "baseline_rgba_sha256": before[1],
             "retry_names": [k for k, v in results.items() if v in {"timeout", "not_run"}],
             "timing": {"batch_limit_seconds": _BATCH_SECONDS, "elapsed_seconds": round(time.monotonic() - started, 2),
@@ -138,3 +162,8 @@ def probe_parameters(case: Path, changes, context, run, equal) -> dict:
                      "Retry only those names in smaller groups with the same context. "
                      "Check visibility switches, data coverage and rounding "
                      "before diagnosing an unused parameter. Test paths and exports separately."}
+    if receipt["ok"] and key and key == _probe_key(package, paths, changes, context):
+        if len(cache) >= 16:
+            cache.pop(next(iter(cache)))
+        cache[key] = json.dumps(receipt)
+    return receipt

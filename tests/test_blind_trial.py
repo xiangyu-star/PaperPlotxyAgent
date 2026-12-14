@@ -25,6 +25,50 @@ class BlindTrialTests(unittest.TestCase):
         progress = {"status": status, "budget": {"reported_tokens": dict(usage)}}
         return record, report, progress
 
+    def test_host_receipt_requires_release_bytes_and_matching_filename(self):
+        from scripts.blind_summary import summarize
+
+        with tempfile.TemporaryDirectory() as folder:
+            case = Path(folder).resolve() / "case01"
+            job = case / "jobs/trial"
+            (job / "package").mkdir(parents=True)
+            (job / "release").mkdir()
+            artifact = job / "package/plot.R"
+            artifact.write_bytes(b"valid")
+            archive = job / "release/plot.zip"
+            with ZipFile(archive, "w") as bundle:
+                bundle.writestr("plot/plot.R", b"valid")
+            checksum = archive.with_suffix(".zip.sha256")
+            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+            checksum.write_text(digest + "  other.zip")
+            with self.assertRaises(ValueError):
+                blind.record_result(case, "COMPLETED")
+            checksum.write_text(digest + "  plot.zip")
+            artifact.write_bytes(b"stale")
+            with self.assertRaises(ValueError):
+                blind.record_result(case, "COMPLETED")
+            self.assertFalse((case / "result.json").exists())
+            artifact.write_bytes(b"valid")
+            blind.record_result(case, "COMPLETED")
+            self.assertEqual(summarize(case)[2], "交付校验通过")
+            self.assertEqual(json.loads((case / "result.json").read_bytes())["detail"], digest)
+
+    def test_host_summary_separates_conflict_rate_limit_and_exhausted_quota(self):
+        from scripts.blind_summary import summarize
+
+        with tempfile.TemporaryDirectory() as folder:
+            case = Path(folder).resolve() / "case01"
+            work = case / "jobs/trial/_work"
+            work.mkdir(parents=True)
+            for status, issue, expected in (("ERROR", "HTTP 409", "接口冲突"),
+                                            ("ERROR", "HTTP 429", "接口限流"),
+                                            ("QUOTA_EXHAUSTED", "", "额度耗尽"),
+                                            ("TOKEN_BUDGET_REACHED", "", "本次用量")):
+                (work / "stage_handoff.json").write_text(json.dumps({
+                    "stages": {"stage1_discovery": {"issue": issue}}}))
+                blind.record_result(case, status)
+                self.assertIn(expected, summarize(case)[2])
+
     def test_receipt_matches_assigned_paper_panel_and_geometry_mode(self):
         record, report, progress = self.receipts()
         self.assertEqual(blind.validate_receipt(record, report, progress), "COMPLETED")
@@ -155,13 +199,30 @@ class BlindTrialTests(unittest.TestCase):
                 folder.mkdir(parents=True)
                 path = folder / ("local_diagnostics.json" if categories is None else f"critique_round_{index}.json")
                 path.write_text(json.dumps({"ok": categories is not None, "round_index": index,
+                    "reviewed_files": {"figure_ref/original_figure.png": "same"},
                     "blocking_defects": [{"category": key} for key in categories or []]}))
                 os.utime(path, (1000 + index, 1000 + index))
             (work / "progress.json").write_text(json.dumps({"budget": {"reported_tokens": {
                 "planner_previews": 3, "preview_fallbacks": 1}}}))
             page = render(root)
+            self.assertIn("隔离式端到端复现评测", page)
             for fragment in ["3 / 1", "仅本地检测", "再次出现 文字", "新增 图层", "本轮未报 原图范围"]:
                 self.assertIn(fragment, page)
+
+    def test_different_references_do_not_imply_a_repaired_defect(self):
+        from scripts.blind_summary import review_history
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for index, ref in enumerate(("old", "new", None)):
+                folder = root / f"visual_audit/round_{index}"
+                folder.mkdir(parents=True)
+                path = folder / f"critique_round_{index}.json"
+                path.write_text(json.dumps({"ok": True, "reviewed_files": {"figure_ref/original_figure.png": ref},
+                                            "blocking_defects": [{"category": "reference_extent"}]}))
+                os.utime(path, (1000 + index, 1000 + index))
+            result = review_history(root, root)
+            self.assertIn("参考图已变更", result)
+            self.assertNotIn("再次出现", result)
 
     def test_download_clock_ignores_prior_transfers_and_conflicts_need_host_confirmation(self):
         import os
