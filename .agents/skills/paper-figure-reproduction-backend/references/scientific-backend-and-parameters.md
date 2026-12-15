@@ -14,6 +14,14 @@ Write the contract before implementation. It must define:
 
 Invalid domain, non-finite required values, missing categories, duplicate keys, unexplained order change, identity/hash mismatch, or empty input must fail rather than silently degrade.
 
+## Recovering a missing layer
+
+Before drawing, trace each visible layer from its source to an actual drawing call. Distinguish missing author outputs from missing analysis inputs. A complete, independently reconstructed population can support a new estimate when the method and sampling unit are known. Record the population, exclusions, statistic, randomness, precision and limitations. A selected display subset cannot stand in for that population. Never infer a test result from color or a symbol.
+
+Prefer the author's working implementation. If a dependency or data interface prevents execution, or a layout remains defective after measured revisions, verify an alternative renderer in the same language. Check group order, positions, widths, counts, layer order, annotations and totals at both ends of each connection. Document any change in scientific meaning and reject incompatible mappings.
+
+Keep inputs fixed while adjusting style. A source-backed correction is a separate revision. Record the evidence and recompute dependent tables and marks. Rebuild the default figure, review it again, and refresh both manuals and the clean-copy replay before release.
+
 ## Parameter candidate audit
 
 Review these groups; expose only useful choices:

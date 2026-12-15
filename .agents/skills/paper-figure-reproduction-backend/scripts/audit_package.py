@@ -70,6 +70,87 @@ AGENT_JARGON_PATTERNS = [
 CONFIG_JSON_NAMES = {"default_params.json", "default_config.json", "params.json", "config.json"}
 
 
+# The installed Skill also runs without the agent tree. Keep baseline extraction
+# in sync with tools/pdf_text_audit.py, exercised by the shared PDF fixtures.
+# Allow for PDF writers that round the two components of a text matrix.
+_SAME_DIRECTION = math.cos(math.radians(0.25))
+
+
+def _trace_directions(page) -> dict:
+    """Recover individual baselines lost when rawdict coalesces nearby text.
+
+    Keep rawdict's character bounds and reading order. A trace may include
+    overprints or omit synthetic spaces, so never zip the two extraction APIs.
+    """
+    directions = {}
+    try:
+        for span in page.get_texttrace():
+            dx, dy = span["dir"]
+            length = math.hypot(dx, dy)
+            if not length:
+                continue
+            direction = dx / length, dy / length
+            for code, _, (x, y), *_ in span["chars"]:
+                key = code, round(x, 2), round(y, 2)
+                if directions.setdefault(key, direction) != direction:
+                    directions[key] = None  # Ambiguous overprint, use the raw line.
+    except (AttributeError, RuntimeError, TypeError, ValueError, KeyError):
+        return {}
+    return directions
+
+
+def _baseline_runs(line: dict, direction: tuple[float, float], trace_dirs=None):
+    """Separate neighboring labels that MuPDF grouped into one text line.
+
+    Even a single span can contain two rotated ticks. Compare glyph origins
+    along the main baseline normal, ignoring ordinary advance, font
+    changes at the same height and smaller inline sub/superscripts.
+    """
+    run_dir = direction
+    run = []
+    base_size = 0.0
+    base_line = 0.0
+    for span in line.get("spans", []):
+        size = float(span.get("size", 0.0))
+        for char in span.get("chars", []):
+            if char["c"].strip():
+                x, y = char["origin"]
+                traced = None
+                if trace_dirs and len(char["c"]) == 1:
+                    traced = trace_dirs.get((ord(char["c"]), round(x, 2), round(y, 2)))
+                if not base_size:
+                    run_dir = traced or direction
+                ux, uy = run_dir
+                baseline = ux * y - uy * x
+                similar_size = min(size, base_size) >= 0.9 * max(size, base_size)
+                # A changed angle alone can be ordinary curved lettering.
+                # Require an actual step perpendicular to the baseline too.
+                turned = traced and ux * traced[0] + uy * traced[1] < _SAME_DIRECTION
+                tolerance = (0.2 if similar_size or turned else 0.75) * max(size, base_size)
+                if base_size and abs(baseline - base_line) > max(0.1, tolerance):
+                    yield run
+                    run = []
+                    base_size = 0.0
+                    run_dir = traced or direction
+                    baseline = run_dir[0] * y - run_dir[1] * x
+                if size > base_size:
+                    base_line, base_size = baseline, size
+            run.append({**char, "_size": size, "_dir": run_dir})
+    if run:
+        yield run
+
+
+def _glyph_boxes_meet(a: dict, b: dict) -> bool:
+    """Reject empty corners of overlapping label boxes, e.g. a distant descender."""
+    left = [char["bbox"] for char in a["chars"] if char["c"].strip()]
+    right = [char["bbox"] for char in b["chars"] if char["c"].strip()]
+    # Keep the conservative label-level verdict if glyph metrics are missing.
+    if any(x0 >= x1 or y0 >= y1 for x0, y0, x1, y1 in left + right):
+        return True
+    return any(x0 < x3 and x2 < x1 and y0 < y3 and y2 < y1
+               for x0, y0, x1, y1 in left for x2, y2, x3, y3 in right)
+
+
 def _pdf_chars_obb(direction: tuple[float, float], chars: list[dict], fallback_bbox: tuple[float, float, float, float]) -> tuple[list[tuple[float, float]], tuple[float, float, float, float]]:
     dx, dy = direction
     norm = math.hypot(dx, dy) or 1.0
@@ -203,7 +284,7 @@ def _merge_superscripts(labels: list[dict]) -> list[dict]:
             for j, b in enumerate(labels):
                 if used[j] or is_marker(b["text"]):
                     continue
-                if g_dir[0] * b["dir"][0] + g_dir[1] * b["dir"][1] < 0.998:
+                if g_dir[0] * b["dir"][0] + g_dir[1] * b["dir"][1] < _SAME_DIRECTION:
                     continue
                 smaller, larger = min(g_size, b["font_size"]), max(g_size, b["font_size"])
                 small_txt = b["text"] if b["font_size"] < g_size else group[0]["text"]
@@ -381,34 +462,37 @@ def _audit_preview_pdf(pdf_path: Path, findings: list[dict]) -> None:
                         f"Smallest body text in PDF is {min(sizes):.2f} pt (< {font_floor:.1f} pt floor for {len(spans)}-label figure); compare the label size and panel scale with the published reference",
                     )
                 # Deterministic rotated-OBB text collision & clipping check (ZERO overlap gate!)
-                raw = page.get_text("rawdict")
+                # Include the part of a label that extends past the sheet. A
+                # fully off-page neighboring panel does not belong to this crop.
+                flags = fitz.TEXTFLAGS_TEXT & ~getattr(fitz, "TEXT_MEDIABOX_CLIP", 0)
+                flags |= getattr(fitz, "TEXT_ACCURATE_BBOXES", 0)
+                raw = page.get_text("rawdict", flags=flags, clip=fitz.INFINITE_RECT())
+                trace_dirs = _trace_directions(page)
                 pw, ph = float(page.rect.width), float(page.rect.height)
                 raw_labels: list[dict] = []
                 for blk in raw.get("blocks", []):
                     if blk.get("type") != 0:
                         continue
                     for line in blk.get("lines", []):
-                        lspans = line.get("spans") or []
-                        chars = [
-                            {**c, "_size": float(s.get("size", 0.0))}
-                            for s in lspans
-                            for c in (s.get("chars") or [])
-                        ]
-                        txt = "".join(str(c.get("c", "")) for c in chars).strip()
-                        if not txt:
+                        if not page.rect.intersects(line["bbox"]):
                             continue
                         dx, dy = line.get("dir", (1.0, 0.0))
-                        nm = math.hypot(dx, dy) or 1.0
-                        dvec = (dx / nm, dy / nm)
-                        corners, aabb = _pdf_chars_obb(dvec, chars, tuple(line["bbox"]))
-                        raw_labels.append({
-                            "text": txt,
-                            "dir": dvec,
-                            "chars": chars,
-                            "corners": corners,
-                            "bbox": aabb,
-                            "font_size": round(max(float(s.get("size", 0.0)) for s in lspans), 2),
-                        })
+                        norm = math.hypot(dx, dy) or 1.0
+                        direction = (dx / norm, dy / norm)
+                        for chars in _baseline_runs(line, direction, trace_dirs):
+                            text = "".join(char["c"] for char in chars).strip()
+                            if not text:
+                                continue
+                            run_dir = next(char["_dir"] for char in chars if char["c"].strip())
+                            corners, aabb = _pdf_chars_obb(run_dir, chars, tuple(line["bbox"]))
+                            raw_labels.append({
+                                "text": text,
+                                "dir": run_dir,
+                                "chars": chars,
+                                "corners": corners,
+                                "bbox": aabb,
+                                "font_size": round(max(char["_size"] for char in chars), 2),
+                            })
                 labels = _merge_superscripts(raw_labels)
                 clipped = [
                     it["text"]
@@ -431,7 +515,7 @@ def _audit_preview_pdf(pdf_path: Path, findings: list[dict]) -> None:
                         if ab[2] <= bb[0] or bb[2] <= ab[0] or ab[3] <= bb[1] or bb[3] <= ab[1]:
                             continue
                         pen = _sat_penetration(labels[i]["corners"], labels[j]["corners"])
-                        if pen >= 0.45:
+                        if pen >= 0.45 and _glyph_boxes_meet(labels[i], labels[j]):
                             overlaps.append(f"{labels[i]['text']}<->{labels[j]['text']}({pen:.1f}pt)")
                 if overlaps:
                     add(

@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from tools.visual_candidates import archive_candidate
+from tools.visual_candidates import archive_candidate, matches_review_inputs
 
 
 class CandidateTests(unittest.TestCase):
@@ -104,6 +104,24 @@ class CandidateTests(unittest.TestCase):
         self.table.rename(self.table.with_name("changed.tsv"))
         (self.package / self.png).write_bytes(b"fourth")
         self.assertNotIn("previous_round", self.save(4, collisions=350))
+
+    def test_revised_inputs_invalidate_a_review_even_when_image_bytes_match(self):
+        from agent.react_tool_agent import STALE_VISUAL_REVIEW, visual_issue
+
+        folder, receipt = self.review(1, collisions=0)
+        receipt.update(convergence_status="PASSED", blocking_defects=[])
+        receipt.update(archive_candidate(self.package, folder, receipt))
+        (folder / "critique_round_1.json").write_text(json.dumps(receipt))
+        self.assertTrue(matches_review_inputs(self.package, receipt))
+        self.assertEqual(visual_issue(self.package), "")
+        original = self.table.read_bytes()
+        self.table.write_bytes(b"a corrected input value")
+        self.assertEqual(visual_issue(self.package), STALE_VISUAL_REVIEW)
+        self.table.write_bytes(original)
+        self.assertEqual(visual_issue(self.package), "")
+        self.table.rename(self.table.with_name("renamed.tsv"))
+        self.assertEqual(visual_issue(self.package), STALE_VISUAL_REVIEW)
+        self.assertFalse(matches_review_inputs(self.package, {"visual_candidate": {}}))
 
     def test_invalid_reviews_paths_or_incomplete_copies_do_not_publish(self):
         folder, record = self.review(1)

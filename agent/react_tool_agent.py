@@ -65,6 +65,7 @@ from tools.mark_granularity import geometry_hint
 from tools.reference_resolution import resolution_choices
 from tools.reference_outline import outline_issues, parameter_table_issues, reference_outline
 from tools.visual_critic import critique_figure_pair, orientation_check
+from tools.visual_candidates import matches_review_inputs
 from tools.pdf_text_audit import audit_pdf_text_collisions, compare_label_layouts
 from tools.table_witness import build_witness, current_witness
 from agent.step_budget import PREVIEW_PDF, PREVIEW_PNG, REFERENCE_PNG, StepBudget
@@ -90,11 +91,12 @@ DEFAULT_SYSTEM_PROMPT = (
     "     (c) If the task explicitly permits PUBLISHED_GEOMETRY, evaluate measured published marks as a separate approximate drawing input after checking better data. "
     "This permits only supported display quantities, never simulated subjects, inferred raw observations or invented tests. Otherwise use data-backed inputs only. "
     "Distinguish retrieval/access failures, panel mismatch, and missing scientific evidence.\n"
-    "4. Faithful Author Plotting Primitives (STRICT):\n"
+    "4. Preserve the author's scientific and visual encoding:\n"
     "   - Whenever an official author plotting script exists, read the ENTIRE script first (`read_local_file` supports up to 500 lines per call).\n"
-    "   - Faithfully preserve the author's core plotting engine, primitives, coordinate geometry, track/layer stack, sector ordering, "
-    "and statistical logic (e.g., `circlize::chordDiagram(group=..., preAllocateTracks=...)` + `highlight.sector()` for Circos; "
-    "exact multi-track GridSpec/Matplotlib layout for Python). NEVER discard the author's working plotting primitives to hand-roll an inferior substitute.\n"
+    "   - Prefer working author code in the original language. Verify the actual call, data units, statistics, group order, "
+    "coordinates, widths, overlays and annotations. If the original routine cannot run on the verified inputs or repeatedly "
+    "fails layout checks, a compatible tested renderer in that language is allowed. Check the mapping against the author "
+    "method and the panel before adopting it. Record any remaining differences.\n"
     "   - Build 80–100 meaningful, genuinely wired PlotXY parameters cleanly ON TOP of that faithful plotting core.\n"
     "5. Mandatory Multimodal Visual & Text-Collision Self-Critique Loop (STRICT):\n"
     "   - NEVER deliver a figure without visually inspecting it AND verifying ZERO text overlaps/clipping!\n"
@@ -109,7 +111,9 @@ DEFAULT_SYSTEM_PROMPT = (
     "Use the available step budget. Every changed default render needs a current formal review. "
     "`visual_compare_figures` produces diagnostics only. Advance when there are zero blocking defects and the current "
     "review has convergence_status PASSED or CONVERGED_READY_FOR_RELEASE.\n"
-    "   - Keep the scientific data/statistics frozen during visual refinement; NEVER fabricate data to chase visual similarity.\n"
+    "   - Freeze scientific inputs during visual tuning. If source evidence establishes an error or omitted analysis, "
+    "separate that correction from styling, document its evidence, recompute all dependents, redraw and review anew. "
+    "A visual difference alone never justifies editing observations, thresholds or results.\n"
     "6. Workspace hygiene (STRICT):\n"
     "   - Put ALL temporary scripts, cloned repos, raw GEO/Source Data, and `visual_audit/` rounds under `jobs/<case>/_work/`.\n"
     "   - Keep `jobs/<case>/package/` strictly clean for end-user delivery (default `delivery_profile='compact'`: "
@@ -1873,6 +1877,8 @@ def build_default_registry(
                    json.dumps(witness, sort_keys=True),
                    tuple((path, hashlib.sha256(path.read_bytes()).digest()) for path in assets))
             cached = latest_visual.get("key")
+            if cached and not matches_review_inputs(gen_p.parent.parent, latest_visual["review"]):
+                cached = None
             if (cached and cached[:-2] == key[:-2] and cached[-1] == key[-1] and cached[-2] != "null"
                     and current_witness(_active_case(), latest_visual["review"].get("table_witness"))):
                 if witness and key[-2] != cached[-2]:
@@ -2725,7 +2731,7 @@ def manual_contract_notes(package: Path, reports: list[str]) -> str:
     return "".join(notes)
 
 
-STALE_VISUAL_REVIEW = "The preview or reference has changed. Repeat the visual review."
+STALE_VISUAL_REVIEW = "The preview, reference or recorded drawing input has changed. Verify the default render and repeat the visual review."
 BLOCKED_VISUAL_REVIEW = "Resolve the blocking defects and repeat visual review."
 
 
@@ -3046,6 +3052,8 @@ def visual_issue(package: Path) -> str:
         path = package / rel
         if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
             return STALE_VISUAL_REVIEW
+    if not matches_review_inputs(package, review):
+        return STALE_VISUAL_REVIEW
     if "table_witness" in review and not current_witness(package.parent, review["table_witness"]):
         return STALE_VISUAL_REVIEW
     if review.get("blocking_defects"):
@@ -3745,7 +3753,8 @@ class ReActToolAgent:
                     "注意阈值和按组排名、最少保留量可能同时生效。交接时简列脚本路径、确切表名与数据范围。"
                     "若已下载对应版本的脚本和数据，按需补齐依赖，避免重复克隆上游工具。"
                     "逐面板核对必要输入。辅助材料的读取失败应单独记录，不能中断独立可验证的目标数据处理。"
-                    "交接结尾简列各图层的可用文件、缺失输入、作者方法和不能重算的统计量。不得把筛选后的展示子集当作检验背景。\n"
+                    "交接时按图层列出输入文件、生成方法与缺项。区分作者未发布的结果和能由完整公开背景独立重算的结果。"
+                    "后者保留总体定义、抽样单位和重算依据，不得把筛选后的展示子集当作检验背景。\n"
                     "4) **自主决定数据路径（严禁停下来让用户选方案）**：\n"
                     "   - 若官方 Source Data / 附表齐全，直接整理并输出 `STATUS: SOURCE_READY`；\n"
                     "   - 若作者官方绘图脚本存在，但部分私有中间结果未公开、而上游 GEO/公开附表可用，请直接下载公开数据完成透明独立重建，在第一行写出 `STATUS: APPROXIMATE_PUBLIC_RECONSTRUCTION` 并列出每组数据的对象级溯源（`AUTHOR_DERIVED` vs `PUBLIC_RECONSTRUCTION`）；\n"
@@ -3769,10 +3778,11 @@ class ReActToolAgent:
                     "用 read_local_file 直接查看本次下载的 PNG/JPEG 完整图件，不需输出字符画。"
                     "先单独生成并查看原图裁片，再写绘图函数。首图和修订稿按这些锚点核对，若计划与原图冲突则以原图为准。"
                     "环图先读 get_skill_guidance(stage='radial_layout')。相邻面板即使列名相同，也要检查作者的筛选和分组是否一致。"
-                    "图含统计标记时，先核对作者的检验总体、抽样规则、尾部和阈值。仅有筛选结果时，保留可证实的绘图层，"
-                    "无法重算的统计量标为不可用。已有作者标注可注明出处单独展示，不能用改变总体或统计定义得到的数值替代"
+                    "首图前按图层核对依据和实际绘制路径。图含统计标记时核对检验总体、抽样规则、尾部和阈值。"
+                    "有完整公开重建背景时，按作者方法独立计算并标明适用范围，与已发表结果分列。"
+                    "只有筛选子集时不得代算，缺失统计量不得看图猜测。核实的作者标注可注明出处单独展示"
                     + "；统一内部文件名：`figure_ref/original_figure.png`、`example_output/preview.png`、`example_output/preview.pdf`；\n"
-                    "2) 有作者脚本时沿用其核心绘图原语和统计逻辑。按已核实的原图还原图层、轨道、分面和顺序。设计并真实接入 **80–100 个有意义的 PlotXY 参数**，将实际参数逐项写到 backend_contract.json 的 parameters 数组（name、group、default、type、meaning、meaning_cn），移除模板占位参数（分 >=5 组），默认不画论文子图角标（`panel_tag=''`），普通轴线和边框默认 0.5–0.75 pt，按原图独立校准强调分隔线的可见粗细，核对相邻图层是否遮住边界的一半；\n"
+                    "2) 优先沿用可运行的作者实现。若输入不兼容或排版持续失败，可使用同语言的等价绘图函数，核对数值映射、图层、轨道、分面和顺序，记录差异。设计并真实接入 **80–100 个有意义的 PlotXY 参数**，将实际参数逐项写到 backend_contract.json 的 parameters 数组（name、group、default、type、meaning、meaning_cn），移除模板占位参数（分 >=5 组），默认不画论文子图角标（`panel_tag=''`），普通轴线和边框默认 0.5–0.75 pt，按原图独立校准强调分隔线的可见粗细，核对相邻图层是否遮住边界的一半；\n"
                     "3) 确保 plot 的 --config 支持外部空 JSON 对象 {} 使用默认值，两个入口均能在空 example_output 中独立复现。"
                     "准备数据与裁片后单独运行一次 main，复杂图设 timeout_seconds=300。先复核这张默认图，不在同一脚本循环清空输出和重绘。"
                     "默认图通过视觉复核后，用 probe_plot_parameters 在隔离目录执行 --config 回放，一次抽查 2–4 项有代表性的视觉参数，"

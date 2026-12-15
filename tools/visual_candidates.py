@@ -64,6 +64,24 @@ def _inputs(directory: Path) -> str:
     return hashlib.sha256(json.dumps(records, sort_keys=True).encode()).hexdigest()
 
 
+def matches_review_inputs(package: Path, review: dict) -> bool:
+    """A captured input revision must still match for this review to be reused.
+
+    Standalone image comparisons and older receipts may have no package
+    snapshot. They continue to use the image and table checks at the caller.
+    This function never grants approval.
+    """
+    if "visual_candidate" not in review:
+        return True
+    candidate = review["visual_candidate"]
+    if not isinstance(candidate, dict) or not isinstance(candidate.get("input_sha256"), str):
+        return False
+    try:
+        return _inputs(package.absolute() / "example_input") == candidate["input_sha256"]
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
 def _summary(review: dict) -> dict:
     stats = {}
     audit = review.get("text_collision_audit")

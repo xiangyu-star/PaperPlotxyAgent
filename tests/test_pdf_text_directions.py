@@ -1,12 +1,17 @@
 """Regression checks for neighboring and inline text in rotated PDF labels."""
 import math
 from pathlib import Path
+import runpy
 import tempfile
 import unittest
 
 import pymupdf
 
 from tools.pdf_text_audit import _baseline_runs, _trace_directions, audit_pdf_text_collisions
+
+SKILL_AUDIT = Path(__file__).resolve().parents[1] / (
+    ".agents/skills/paper-figure-reproduction-backend/scripts/audit_package.py"
+)
 
 
 class PdfTextDirections(unittest.TestCase):
@@ -19,7 +24,23 @@ class PdfTextDirections(unittest.TestCase):
                     page.insert_text((x, y), text, fontsize=size, fontname=font,
                                      morph=(pymupdf.Point(x, y), pymupdf.Matrix(angle)))
                 doc.save(path)
-            return audit_pdf_text_collisions(path)
+            result = audit_pdf_text_collisions(path)
+            findings = []
+            runpy.run_path(str(SKILL_AUDIT))["_audit_preview_pdf"](path, findings)
+            codes = {entry["code"] for entry in findings}
+            self.assertNotIn("pdf_inspection_failed", codes, findings)
+            self.assertEqual("pdf_text_label_overlap" in codes, result["collision_count"] > 0, findings)
+            self.assertEqual("pdf_text_label_clipped" in codes, result["clipped_count"] > 0, findings)
+            return result
+
+    def test_real_crossing_and_partial_page_clip_survive_segmentation(self):
+        result = self.audit([("North", 8, 80, 80, 25, "heit"),
+                             ("South", 8, 82, 76, -23, "hebi"),
+                             ("Partial", 8, 190, 40, 0, "helv"),
+                             ("OffPage", 8, 250, 40, 0, "helv")])
+        self.assertEqual(result["collision_count"], 1)
+        self.assertEqual(result["clipped_count"], 1)
+        self.assertEqual(result["total_labels"], 3)
 
     def test_neighboring_mixed_size_labels_have_separate_baselines(self):
         # MuPDF may put both spans on the first baseline. The step between
