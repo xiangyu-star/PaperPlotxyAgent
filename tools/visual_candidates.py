@@ -98,37 +98,75 @@ def _regressions(old: dict, new: dict) -> list[str]:
     return flags
 
 
+def _comparable(candidate: Path, number: int, record: dict) -> dict:
+    path = candidate / "snapshot.json"
+    _digest(path, 8192)
+    prior = json.loads(path.read_bytes())
+    if (not isinstance(prior, dict) or prior.get("round") != number
+            or prior.get("reference_sha256") != record["reference_sha256"]
+            or prior.get("input_sha256") != record["input_sha256"]):
+        return {}
+    files = prior.get("files")
+    if (not isinstance(files, dict) or set(files) not in _SETS or files.keys() != record["files"].keys()
+            or not isinstance(prior.get("stats"), dict)):
+        return {}
+    remaining = _LIMIT
+    for name, expected in files.items():
+        digest, size = _digest(candidate / name, remaining)
+        remaining -= size
+        if digest != expected:
+            return {}
+    return prior
+
+
+def _collision_baseline(old: dict, current: dict) -> bool:
+    # Fewer collisions obtained by clipping or dropping text are not an improvement.
+    keys = ("total_labels", "collision_count", "clipped_count")
+    if not all(type(s.get(k)) is int and 0 <= s[k] <= 10**9 for s in (old, current) for k in keys):
+        return False
+    return (old["clipped_count"] == 0 and old["total_labels"] >= current["total_labels"] > 0
+            and bool(_regressions({"collision_count": old["collision_count"]}, current)))
+
+
 def _previous(folder: Path, index: int, record: dict) -> dict:
-    # Search a short window, never open external paths specified by a manifest.
+    # Keep the last draft for paired feedback and check a bounded history for slow drift.
+    result, current = {}, record["stats"]
+    best_count = None
+    seen = set()
     for number in range(index - 1, max(0, index - 9), -1):
         candidate = folder / f"round_{number}" / "candidate"
-        path = candidate / "snapshot.json"
-        if not path.is_file():
+        try:
+            prior = _comparable(candidate, number, record)
+        except (OSError, ValueError, RuntimeError):
             continue
-        _digest(path, 8192)
-        prior = json.loads(path.read_bytes())
-        if (not isinstance(prior, dict) or prior.get("round") != number
-                or prior.get("reference_sha256") != record["reference_sha256"]
-                or prior.get("input_sha256") != record["input_sha256"]):
+        if not prior:
             continue
-        files = prior.get("files")
-        if (not isinstance(files, dict) or set(files) not in _SETS
-                or not isinstance(prior.get("stats"), dict) or files[_PNG] == record["files"][_PNG]):
-            return {}
-        remaining = _LIMIT
-        for name, expected in files.items():
-            digest, size = _digest(candidate / name, remaining)
-            remaining -= size
-            if digest != expected:
+        png = prior["files"][_PNG]
+        if png == record["files"][_PNG]:
+            if not result:
                 return {}
-        flags = _regressions(prior["stats"], record["stats"])
-        result = {"previous_round": number, "previous_path": f"_work/visual_audit/round_{number}/candidate",
-                  "regressions": flags}
-        if flags:
-            result["advice"] = ("对照前稿和当前图，保留已验证的改进。若确认退步，参考前稿代码局部修复，"
-                                "重新渲染并评审。旧稿及其评分不能用作本轮验收。")
-        return result
-    return {}
+            continue
+        if png in seen:
+            continue
+        seen.add(png)
+        stats = prior["stats"]
+        if not result:
+            result = {"previous_round": number, "previous_path": f"_work/visual_audit/round_{number}/candidate",
+                      "regressions": _regressions(stats, current)}
+            if (current.get("collision_count", 0) < 3
+                    or _regressions({"collision_count": stats.get("collision_count")}, current)):
+                break  # No cumulative signal is possible, or it is already reported.
+        elif (_collision_baseline(stats, current)
+              and (best_count is None or stats["collision_count"] < best_count)):
+            best_count = stats["collision_count"]
+            result.update(baseline_round=number, baseline_path=f"_work/visual_audit/round_{number}/candidate")
+    if best_count is not None:
+        drift = _regressions({"collision_count": best_count}, current)[0]
+        result["regressions"].append(f"与第 {result['baseline_round']} 轮相比，{drift}")
+    if result.get("regressions"):
+        result["advice"] = ("对照前稿和当前图，保留已验证的改进。若确认退步，参考前稿代码局部修复，"
+                            "重新渲染并评审。旧稿及其评分不能用作本轮验收。")
+    return result
 
 
 def archive_candidate(package: Path, round_dir: Path, review: dict) -> dict:

@@ -112,6 +112,46 @@ class CandidateTests(unittest.TestCase):
         self.assertNotIn("previous_path", second)
         self.assertTrue((self.case / second["path"] / "plot.R").is_file())
 
+    def test_gradual_collision_drift_uses_a_complete_uncropped_baseline(self):
+        for n, values in enumerate([
+            dict(collisions=0, clipped=2), dict(collisions=1, labels=90),
+            dict(collisions=3), dict(collisions=4), dict(collisions=5), dict(collisions=7)
+        ], 1):
+            (self.package / self.png).write_bytes(str(n).encode())
+            result = self.save(n, **values)
+        self.assertEqual(result["previous_round"], 5)
+        self.assertEqual(result["baseline_round"], 3)
+        self.assertTrue((self.case / result["baseline_path"] / self.pdf).is_file())
+        self.assertEqual(len(result["regressions"]), 1)
+        self.assertIn("3 对增至 7 对", result["regressions"][0])
+        self.assertNotIn("verdict", result)
+
+    def test_history_does_not_cross_inputs_replay_or_damaged_snapshots(self):
+        first = self.save(1, collisions=0)
+        (self.package / self.png).write_bytes(b"two")
+        self.save(2, collisions=7)
+        (self.package / self.png).write_bytes(b"three")
+        (self.case / first["path"] / "plot.R").write_bytes(b"edited")
+        third = self.save(3, collisions=8)
+        self.assertEqual(third["previous_round"], 2)
+        self.assertEqual(third["regressions"], [])
+        self.table.write_bytes(b"other rows")
+        (self.package / self.png).write_bytes(b"four")
+        self.save(4, collisions=20)
+        (self.package / self.png).write_bytes(b"five")
+        self.assertEqual(self.save(5, collisions=21)["regressions"], [])
+        self.assertNotIn("baseline_path", self.save(6, collisions=50))
+
+    def test_malformed_history_preserves_direct_comparison(self):
+        backup = self.case / self.save(1)["path"]
+        (self.package / self.png).write_bytes(b"two")
+        self.save(2)
+        (backup / "snapshot.json").write_text("{", encoding="utf8")
+        (self.package / self.png).write_bytes(b"three")
+        third = self.save(3, collisions=40)
+        self.assertEqual(third["previous_round"], 2)
+        self.assertEqual(len(third["regressions"]), 1)
+
     def test_redirected_input_and_output_are_not_archived(self):
         outside = self.case / "unrelated"
         outside.mkdir()
