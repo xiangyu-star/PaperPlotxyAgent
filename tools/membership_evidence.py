@@ -11,7 +11,7 @@ from pathlib import Path
 import re
 
 from tools.layer_evidence import _tables
-from tools.membership_layout_check import declared_projection
+from tools.membership_layout_check import declared_projection, primary_matrix
 from tools.signed_input import signed_input
 
 
@@ -361,14 +361,25 @@ def membership_evidence(pdf: Path, labels: list[str], *, runs=None, center=None)
             return {}
         edge_table, actual = links[0]
         candidates = []
+        matrix = None
+        matrix_fields = []
         inputs = list(_tables(package / "example_input"))
         for name, fields, rows in inputs:
             if name == "members.tsv":
+                matrix_fields = fields
                 matrix = _matrix(fields, rows)
                 if matrix:
                     candidates.append(matrix)
             elif edges := _long(fields, rows):
                 candidates.append((edges, {}))
+        # A derivation table and the active matrix may describe the very same
+        # edges. Only the contract identifies which table drives the plot and
+        # carries its ranks and marks. Do not let an exact auxiliary copy hide
+        # a changed direction or missing edge in the required input.
+        if matrix_fields and candidates and primary_matrix(package, matrix_fields):
+            if not matrix:
+                return {}
+            candidates = [matrix]
         # A package may contain both a selection universe and the plotted
         # subset. Use an exact match, never the closest of several options.
         exact = [(edges, marks) for edges, marks in candidates if edges == actual]

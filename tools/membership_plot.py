@@ -5,6 +5,7 @@ module never selects observations, computes significance or reads a paper.
 """
 from __future__ import annotations
 
+from difflib import get_close_matches
 import json
 import math
 from pathlib import Path
@@ -23,7 +24,7 @@ def schema():
     fields = {
         "source_keys": "Short unique column keys in track order, starting with a letter.",
         "positive_titles": "First bank labels. Plain text or Prefix {italic term}^superscript.",
-        "negative_titles": "Opposite bank labels in the SAME source order.",
+        "negative_titles": "Opposite bank labels in the SAME source order. Verify each subject identifier, including superscripts, separately from the direction.",
         "positive_colors": "First bank hex colors (#RRGGBB) in source order.",
         "negative_colors": "Opposite bank hex colors in source order.",
     }
@@ -43,8 +44,9 @@ def schema():
         "bearing_anchor": {"type": "string", "enum": ["center", "start"],
                            "description": "Bearing denotes the first bank center (default) or its leading edge. "
                                           "Convert mathematical degrees to clockwise from north first."},
-        "defaults": {"type": "object", "description": "Optional named overrides. For weighted allocation "
-                     "prefer endpoint_examples. item_weight is the sum over all incident item ends, "
+        "defaults": {"type": "object", "description": "Optional named overrides such as bearing, group_gap, "
+                     "source_gap, link_opacity (1 minus transparency), link_order, major_step and item_layout. "
+                     "For weighted allocation prefer endpoint_examples. item_weight sums all incident item ends "
                      "in units of a single source observation."},
     }, "required": list(fields), "additionalProperties": False}
 
@@ -246,8 +248,20 @@ def _parameters(settings):
 
 def _overrides(params, values, n):
     by_name = {row["name"]: row for row in params}
-    if not isinstance(values, dict) or values.keys() - by_name.keys():
+    if not isinstance(values, dict):
         raise ValueError("Expected a dictionary of existing control names.")
+    unknown = [k for k in values if k not in by_name]
+    if unknown:
+        key = unknown[0]
+        if not isinstance(key, str) or not _KEY.fullmatch(key):
+            raise ValueError("Use the existing control names. Keep the other overrides when retrying.")
+        hint = ""
+        if key in {"transparency", "link_transparency"}:
+            hint = " For links use link_opacity = 1 - transparency, in [0, 1]."
+        elif matches := get_close_matches(key, by_name, n=2, cutoff=.68):
+            hint = " Check " + " or ".join(matches) + "."
+        raise ValueError(f"Unknown control '{key}'.{hint} Nothing changed. Retry with the remaining "
+                         "overrides intact, including any verified angles, gaps and ordering.")
     for key, value in values.items():
         row = by_name[key]
         kind = row["type"]
@@ -530,7 +544,9 @@ def prepare(package: Path, skill: Path, settings=None, changes=None):
     output["backend_contract.json"] = json.dumps(contract, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
     defaults = {p["name"]: p["default"] for p in params}
     weight = defaults["item_weight"]
-    scale = {"bearing_anchor": contract.get("bearing_anchor", "center"), "item_weight": weight}
+    scale = {"bearing_anchor": contract.get("bearing_anchor", "center"), "item_weight": weight,
+             "bearing_deg": defaults["bearing"], "source_gap_deg": defaults["source_gap"],
+             "group_gap_deg": defaults["group_gap"], "link_order": defaults["link_order"]}
     if weight:
         scale.update(item_end_per_edge_by_degree={str(k): weight / k for k in range(1, len(keys) + 1)},
                      check="Compare these per-edge widths against the full source formula divided by a "
@@ -538,8 +554,22 @@ def prepare(package: Path, skill: Path, settings=None, changes=None):
     if examples := contract.get("scientific_rules", {}).get("endpoint_examples"):
         scale["agrees_with_initial_examples"] = math.isclose(
             weight, _endpoint_weight(examples, len(keys)), rel_tol=1e-8)
+    # Signs in a superscript may label a population independently of the two
+    # directions. Surface the ambiguity without silently normalizing the input.
+    terms = re.compile(r"\{([^{}]+)\}\^([+-])$")
+    paired = [(terms.search(a), terms.search(b)) for a, b in
+              zip(defaults["positive_titles"], defaults["negative_titles"])]
+    changed = [i for i, (a, b) in enumerate(paired, 1)
+               if a and b and a[1] == b[1] and a[2] != b[2]]
+    checks = {}
+    if changed:
+        checks["title_check"] = {
+            "opposite_superscripts_at_source_numbers": changed,
+            "check": "Verify the subject labels in the source. A superscript may denote group identity "
+                     "independently of the direction. Preserve a documented change of group."}
     _install(package, output)
     return {"ok": True, "parameter_count": len(params), "angular_scale": scale,
+            **checks,
             "inputs": contract["routine_input"], "outputs": _OUTPUTS,
             "defaults": defaults,
             "next": "Provide verified TSV input, source records and scientific rules in the contract. "

@@ -64,6 +64,23 @@ class MembershipTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.create()
 
+    def test_invalid_override_names_identify_the_field_and_preserve_other_settings_on_retry(self):
+        before = self.contract.read_bytes()
+        values = {"bearing": 315, "source_gap": .4, "group_gap": 2.25}
+        with self.assertRaisesRegex(ValueError, "transparency.+link_opacity.+remaining overrides"):
+            self.create(defaults={**values, "transparency": .3})
+        self.assertEqual(before, self.contract.read_bytes())
+        report = self.create(defaults={**values, "link_opacity": .7})
+        self.assertEqual(report["angular_scale"]["bearing_deg"], 315)
+        self.assertEqual(report["angular_scale"]["source_gap_deg"], .4)
+        self.assertEqual(report["angular_scale"]["group_gap_deg"], 2.25)
+        self.assertEqual(report["defaults"]["link_opacity"], .7)
+        self.assertEqual(report["title_check"]["opposite_superscripts_at_source_numbers"], [1])
+        self.assertEqual(report["defaults"]["negative_titles"], SETTINGS["negative_titles"])
+        with self.assertRaisesRegex(ValueError, "link_opacty.+link_opacity"):
+            self.change(link_opacty=.6)
+        self.assertNotIn("title_check", self.change(negative_titles=["Low {A}^+", "Low B", "Low C"]))
+
     def test_endpoint_examples_use_all_edges_and_a_common_source_unit(self):
         examples = [dict(degree=2, source_width=2, item_width=18),
                     dict(degree=3, source_width=2, item_width=12)]

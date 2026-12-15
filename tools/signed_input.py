@@ -137,7 +137,9 @@ def _long_counts(fields, rows):
     if not 4 <= len(rows) <= 24:
         return None
     idx = [_one(fields, part) for part in (_SOURCE, {"sign", "direction"},
-           {"total", "n_total", "selected", "source_total"}, {"n_overlap", "n_visible", "displayed", "n_links"})]
+           {"total", "n_total", "selected", "selected_rows", "source_total"},
+           {"n_overlap", "n_visible", "displayed", "n_links", "shared_links", "shared_gene_links",
+            "shared_item_links", "visible_links"})]
     if None in idx:
         return None
     counts = {}
@@ -161,8 +163,8 @@ def _long_edges(fields, rows, counts):
     if None in idx:
         return None
     degree = _one(fields, {"degree", "n_links", "n_sources"})
-    widths = [_one(fields, options) for options in ({"source_width", "from_width"},
-              {"item_width", "target_width", "to_width", "gene_width", "member_width"})]
+    widths = [_one(fields, {k + suffix for k in ends for suffix in ("_width", "_end_width")})
+              for ends in (("source", "from"), ("item", "target", "to", "gene", "member"))]
     coded, observed = {}, Counter()
     for row in rows:
         name, source, raw = (row[i] for i in idx)

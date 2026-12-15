@@ -110,15 +110,41 @@ def _project(spec, names, counts, slots, banks):
     return result
 
 
-def declared_projection(package: Path, tables: dict) -> dict:
-    """Read only bounded current-case data. Never send input identifiers or contract text to a critic."""
+def _specification(package: Path) -> dict:
+    """Read a single bounded, local contract without following links."""
     try:
         path = package / "backend_contract.json"
         if (not path.is_file() or path.resolve() != path or path.stat().st_nlink != 1
                 or not 0 < path.stat().st_size <= 1024**2):
             return {}
         spec = json.loads(path.read_bytes())
-        if not isinstance(spec, dict) or not isinstance(spec.get("parameters"), list):
+        return spec if isinstance(spec, dict) else {}
+    except (OSError, ValueError, RecursionError, RuntimeError):
+        return {}
+
+
+def primary_matrix(package: Path, fields: list[str]) -> bool:
+    """Resolve duplicate input representations only for an explicit matrix contract."""
+    spec = _specification(package)
+    inputs = spec.get("routine_input")
+    keys = spec.get("source_keys")
+    if (not isinstance(keys, list) or not 2 <= len(keys) <= 12 or not all(isinstance(k, str) for k in keys)
+            or not isinstance(inputs, list) or not all(isinstance(t, dict) for t in inputs)):
+        return False
+    candidates = [t for t in inputs if t.get("role") == "signed_membership"
+                  or t.get("path") == "example_input/members.tsv"]
+    columns = ["item", *keys]
+    return (len(candidates) == 1 and candidates[0].get("required") is True
+            and candidates[0].get("path") == "example_input/members.tsv"
+            and candidates[0].get("role") == "signed_membership"
+            and candidates[0].get("columns") == columns and fields[:len(columns)] == columns)
+
+
+def declared_projection(package: Path, tables: dict) -> dict:
+    """Read only bounded current-case data. Never send input identifiers or contract text to a critic."""
+    try:
+        spec = _specification(package)
+        if not isinstance(spec.get("parameters"), list):
             return {}
         totals = package / "example_input/totals.tsv"
         if "totals.tsv" not in tables and (totals.is_symlink() or totals.exists()):

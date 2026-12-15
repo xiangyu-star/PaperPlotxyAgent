@@ -47,6 +47,16 @@ class SignedLongInputTests(unittest.TestCase):
         self.assertNotIn("passed", report)
         self.assertIn("endpoint_examples", layout_options(report))
 
+    def test_endpoint_headers_need_an_exact_independent_count_for_each_direction(self):
+        source = self.counts.read_text().replace("selected,n_visible", "selected_rows,shared_item_links")
+        self.counts.write_text(source)
+        self.table.write_text(self.content.replace("source_width,target_width", "from_end_width,member_end_width"))
+        self.assertEqual(signed_input(self.data)["input_item_weight"], 18)
+        self.counts.write_text(source.replace("10,6", "10,5"))
+        self.assertFalse(signed_input(self.data))
+        self.counts.write_text(source.replace("shared_item_links", "all_links"))
+        self.assertFalse(signed_input(self.data))
+
     def test_unknown_units_and_variable_widths_do_not_generate_a_shared_scale(self):
         for variant in (self.content.replace("2,18", "2,20"), self.content.replace("2,12", "2,6", 1),
                         self.content.replace("2,18", "3,27")):

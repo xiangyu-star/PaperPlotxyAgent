@@ -1,5 +1,6 @@
 """The current named items are the comparison population, not the printed article."""
 from pathlib import Path
+import json
 import math
 import tempfile
 import unittest
@@ -41,6 +42,29 @@ class MembershipEvidenceTests(unittest.TestCase):
         self.assertEqual(result["names_matched_in_pdf"], 30)
         self.assertNotIn("passed", result)
         self.assertNotIn("verdict", result)
+
+    def test_explicit_routine_matrix_is_not_masked_by_a_matching_long_export(self):
+        auxiliary = self.inputs / "long.tsv"
+        auxiliary.write_text(self.edges.read_text())
+        labels = self.names + ["NS", "**"]
+        self.assertEqual(membership_evidence(self.pdf, labels), {})
+        contract = self.inputs.parent / "backend_contract.json"
+        binding = {"path": "example_input/members.tsv", "role": "signed_membership",
+                   "required": True, "columns": ["item", "A", "B"]}
+        for entries in ([binding, binding], [dict(binding, path="example_input/long.tsv")],
+                        [dict(binding, columns=["item", "B", "A"])], [dict(binding, required=False)]):
+            contract.write_text(json.dumps({"routine_input": entries, "source_keys": ["A", "B"]}))
+            self.assertEqual(membership_evidence(self.pdf, labels), {})
+        contract.write_text(json.dumps({"routine_input": [binding], "source_keys": ["A", "B"]}))
+        result = membership_evidence(self.pdf, labels)
+        self.assertEqual(result["signed_links_matched_in_export"], 60)
+        self.assertTrue(result["mark_counts_agree"])
+        # The stale long-form copy still agrees with the export. Check the
+        # active table, even when the stale copy would yield a perfect score.
+        self.items.write_text(self.items.read_text().replace("\t1\t-1\t0\tNS", "\t-1\t-1\t0\tNS", 1))
+        self.assertEqual(membership_evidence(self.pdf, labels)["signed_links_matched_in_export"], 59)
+        self.items.write_text(self.items.read_text().replace("\t-1\t-1\t0\tNS", "\tNA\t-1\t0\tNS", 1))
+        self.assertEqual(membership_evidence(self.pdf, labels), {})
 
     def test_angular_alignment_detects_swaps_despite_unchanged_name_and_mark_counts(self):
         def ray(value, angle, *, inward=False, offset=0):
