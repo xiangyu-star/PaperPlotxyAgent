@@ -6,6 +6,7 @@ tables and its PDF. No inference about the paper's unavailable measurements.
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+import math
 from pathlib import Path
 import re
 
@@ -59,7 +60,8 @@ def _matrix(fields, rows):
                 edges[row[0], source] = int(value)
         if "mark" in fields:
             mark = row[fields.index("mark")].strip()
-            if mark != marks.setdefault(pattern, mark):
+            signature = frozenset((source, int(value)) for (_, source), value in zip(keys, pattern) if value != "0")
+            if mark != marks.setdefault(signature, mark):
                 return None
     return edges, marks
 
@@ -145,7 +147,88 @@ def _summarize(edges, marks, actual, labels, export_marks=None):
     return counts
 
 
-def membership_evidence(pdf: Path, labels: list[str]) -> dict:
+def _ray(run, center):
+    """Infer a ray from the text baseline, retaining inward-facing labels."""
+    x0, y0, x1, y1 = run["bbox"]
+    x, y = (x0 + x1) / 2 - center[0], (y0 + y1) / 2 - center[1]
+    dx, dy = run["dir"]
+    if not all(map(math.isfinite, (x, y, dx, dy))) or math.hypot(x, y) < 1:
+        return None
+    dot = x * dx + y * dy
+    if not abs(dot) > .99 * math.hypot(x, y) * math.hypot(dx, dy):
+        return None
+    return (math.degrees(math.atan2(dx, -dy)) + 180 * (dot < 0)) % 360
+
+
+def _angular_evidence(exports, edges, marks, runs, center):
+    """Test baselines against this renderer's exported slots, never paper pixels.
+
+    Only accept the explicitly named angular schema. A matching label can
+    also occur in a heading, so count unique occupied slots, not occurrences.
+    """
+    table = next(((fields, rows) for name, fields, rows in exports if name == "preview.items.tsv"), None)
+    if not table or not {"item", "center_deg", "width_deg"} <= set(table[0]):
+        return {}
+    fields, rows = table
+    item, angle, width = (fields.index(k) for k in ("item", "center_deg", "width_deg"))
+    by_name = defaultdict(set)
+    for (name, source), sign in edges.items():
+        by_name[name].add((source, sign))
+    if len(rows) != len(by_name) or {r[item] for r in rows} != by_name.keys():
+        return {}
+    slots = {_label_key(r[item]): (float(r[angle]), float(r[width]), frozenset(by_name[r[item]]))
+             for r in rows}
+    if (len(slots) != len(rows) or any(not (0 <= a < 360 and 0 < w < 180) for a, w, _ in slots.values())
+            or any(_MARK.fullmatch(key) for key in slots)):
+        return {}
+    # Cut the circular list on a group boundary, so a group can straddle north.
+    ring = sorted(slots.values(), key=lambda row: row[0])
+    for i, (a, w, _) in enumerate(ring):
+        last, other, _ = ring[i - 1]
+        if (a - last) % 360 < (w + other) / 2 - 1e-6:
+            return {}
+    seam = next((i for i, (_, _, group) in enumerate(ring) if group != ring[i - 1][2]), None)
+    intervals = {}
+    if seam is not None and marks:
+        ordered = ring[seam:] + ring[:seam]
+        for i, (a, w, group) in enumerate(ordered):
+            if i and group == ordered[i - 1][2]:
+                intervals[group][1] = (a + w / 2) % 360
+            elif group in intervals:
+                intervals.clear()  # A repeated, disconnected group is ambiguous.
+                break
+            else:
+                intervals[group] = [(a - w / 2) % 360, (a + w / 2) % 360]
+    names, aligned = set(), set()
+    rays = []
+    for run in runs:
+        key = _label_key(run["text"])
+        bearing = _ray(run, center)
+        if bearing is None:
+            continue
+        if key in slots:
+            names.add(key)
+            a, w, _ = slots[key]
+            if abs((bearing - a + 180) % 360 - 180) <= w / 2 + 1e-4:
+                aligned.add(key)
+        elif _MARK.fullmatch(key):
+            rays.append((key, bearing))
+    result = {"name_rays_measured": len(names), "name_rays_in_own_slot": len(aligned)}
+    if (intervals and intervals.keys() == marks.keys() and len(rays) * len(intervals) <= 2_000_000
+            and all(not v or _MARK.fullmatch(v) for v in marks.values())):
+        located = defaultdict(list)
+        for key, bearing in rays:
+            here = [sig for sig, (start, end) in intervals.items()
+                    if (bearing - start) % 360 <= (end - start) % 360]
+            if len(here) == 1:
+                located[here[0]].append(key)
+        result.update(mark_rays_measured=len(rays), marked_groups_in_place=sum(
+            bool(v) and _symbol_counts(located[group]) == _symbol_counts([v])
+            for group, v in marks.items()))
+    return result
+
+
+def membership_evidence(pdf: Path, labels: list[str], *, runs=None, center=None) -> dict:
     """Return bounded aggregate diagnostics only for a comparable pair of tables."""
     try:
         pdf = pdf.absolute()
@@ -181,6 +264,14 @@ def membership_evidence(pdf: Path, labels: list[str]) -> dict:
             if common < .8 * max(len(edges), len(actual)):
                 return {}
         export_marks = _export_marks(edge_table, actual, exports) if exact and not marks else {}
-        return _summarize(edges, marks, actual, labels, export_marks)
+        summary = _summarize(edges, marks, actual, labels, export_marks)
+        if summary and exact and runs and center is not None:
+            try:
+                check = _angular_evidence(exports, edges, marks, runs, center)
+            except (KeyError, TypeError, ValueError, IndexError, ArithmeticError):
+                check = {}
+            if check:
+                summary["angular_alignment"] = check
+        return summary
     except (OSError, RuntimeError, TypeError, ValueError, IndexError):
         return {}

@@ -244,3 +244,6 @@ stopifnot(any(grepl("Single-row layout",advice,fixed=TRUE)), identical(x$labels,
         self.assertEqual(pdf["radial_capacity"]["ink"]["contact_count"], 0)
         self.assertGreaterEqual(pdf["radial_capacity"]["ink"]["label_count"], 360)
         self.assertFalse(pdf["radial_capacity"]["ink"].get("partial_coverage"))
+        alignment = pdf["membership_coverage"]["angular_alignment"]
+        self.assertEqual(alignment["name_rays_in_own_slot"], 360)
+        self.assertEqual(alignment["marked_groups_in_place"], 4)

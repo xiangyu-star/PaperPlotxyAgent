@@ -719,8 +719,11 @@ def critique_figure_pair(
         if text_audit.get("membership_coverage"):
             user_prompt += (
                 "\nThe local membership_coverage diagnostic compares current input relationships with "
-                "exported rows, and names with whole PDF text runs. Symbols are compared as a multiset, "
-                "not by position. input_marked_patterns refers to supplied labels. export_marked_patterns "
+                "exported rows, and names with whole PDF text runs. mark_counts_agree is a multiset comparison. "
+                "When present, angular_alignment separately compares radial PDF baselines with this "
+                "renderer's item slots and each input symbol with its group's angular interval. "
+                "Check intended offsets and any unmeasured labels visually. These are within-drawing checks, "
+                "not a comparison with the paper's item positions. input_marked_patterns refers to supplied labels. export_marked_patterns "
                 "refers only to labels in the renderer's group summary, not independent test results. "
                 "The counts merge NS spellings and case. Check the visible typography separately. "
                 "Counts cannot verify the upstream data, visibility, individual ribbon "

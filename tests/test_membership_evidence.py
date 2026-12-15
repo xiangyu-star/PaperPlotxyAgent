@@ -1,5 +1,6 @@
 """The current named items are the comparison population, not the printed article."""
 from pathlib import Path
+import math
 import tempfile
 import unittest
 
@@ -40,6 +41,46 @@ class MembershipEvidenceTests(unittest.TestCase):
         self.assertEqual(result["names_matched_in_pdf"], 30)
         self.assertNotIn("passed", result)
         self.assertNotIn("verdict", result)
+
+    def test_angular_alignment_detects_swaps_despite_unchanged_name_and_mark_counts(self):
+        def ray(value, angle, *, inward=False, offset=0):
+            theta = math.radians(angle)
+            dx, dy = math.sin(theta), -math.cos(theta)
+            x, y = 145 + (106 + offset) * dx, 180 + (106 + offset) * dy
+            return dict(text=value, bbox=(x-3, y-4, x+3, y+4),
+                        dir=(-dx, -dy) if inward else (dx, dy))
+
+        bearings = [(316 + 6 * (i // 2)) % 360 if i % 2 == 0 else 130 + 6 * (i // 2)
+                    for i in range(30)]
+        path = self.outputs / "preview.items.tsv"
+        rows = [f"{key}\t{angle}\t5.9\n" for key, angle in zip(self.names, bearings)]
+        path.write_text("item\tcenter_deg\twidth_deg\n" + "".join(reversed(rows)), encoding="utf8")
+        runs = [ray(name, angle, inward=i % 3 == 0, offset=i % 2 * 5)
+                for i, (name, angle) in enumerate(zip(self.names, bearings))]
+        runs += [ray("N.S.", 0), ray("**", 151, inward=True)]
+
+        def check(text):
+            report = membership_evidence(self.pdf, [r["text"] for r in text], runs=text, center=(145, 180))
+            self.assertTrue(report["mark_counts_agree"])
+            self.assertEqual(report["names_matched_in_pdf"], 30)
+            self.assertNotIn("Private", repr(report))
+            return report.get("angular_alignment")
+
+        expected = dict(name_rays_measured=30, name_rays_in_own_slot=30, mark_rays_measured=2,
+                        marked_groups_in_place=2)
+        self.assertEqual(check(runs), expected)
+        self.assertEqual(check(runs + [ray(self.names[0], 201)]), expected)
+        # A title with the same name does not prove a missing peripheral label is in place.
+        wrong = [ray(self.names[0], 201)] + runs[1:]
+        self.assertEqual(check(wrong), dict(expected, name_rays_in_own_slot=29))
+        runs[0]["text"], runs[1]["text"] = runs[1]["text"], runs[0]["text"]
+        runs[-1]["text"], runs[-2]["text"] = runs[-2]["text"], runs[-1]["text"]
+        self.assertEqual(check(runs), dict(expected, name_rays_in_own_slot=28, marked_groups_in_place=0))
+        for value in ("NaN", "360", "bad", "130"):
+            path.write_text("item\tcenter_deg\twidth_deg\n" + "".join(rows).replace("316", value, 1))
+            self.assertIsNone(check(runs))
+        path.unlink()
+        self.assertIsNone(check(runs))
 
     def test_one_reversed_sign_and_two_lost_links_are_measured(self):
         self.edges.write_text("source\tsign\titem\n" + "".join(self.lines[1:]).replace("A\t1", "A\t-1", 1))

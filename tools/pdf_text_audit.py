@@ -711,7 +711,8 @@ def audit_pdf_text_collisions(
                                   "top": round(y0, 2), "bottom": round(ph - y1, 2)},
         }
     capacity = radial_capacity(labels, hits, pw, ph)
-    matching = membership_evidence(pdf_p, [item["text"] for item in labels]) if capacity else {}
+    matching = membership_evidence(pdf_p, [item["text"] for item in labels],
+                                   runs=labels, center=capacity.get("center_pt_xy")) if capacity else {}
     if capacity and len(collisions) <= 12:
         # A cheap broad-phase pass has already located the ring. Only inspect
         # actual ink when isolated descender contacts could change the diagnosis.
