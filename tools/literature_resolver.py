@@ -16,7 +16,7 @@ import xml.etree.ElementTree as ET
 from typing import Any
 
 import requests
-from urllib.parse import parse_qs, unquote, urljoin, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urljoin, urlsplit
 from tools.repo_scanner import figure_key
 from tools.repository_terms import repository_queries
 from bs4 import BeautifulSoup
@@ -495,7 +495,82 @@ def _index_access(payload, base):
     return {"is_open_access": None, **({"crossref_licenses": licenses[:12]} if licenses else {})}
 
 
+def _biostudies_metadata(payload, base):
+    """Handle public Europe PMC deposits separately from arbitrary JSON file lists.
+
+    Do not infer a parent directory from an accession suffix. BioStudies uses
+    several historical path formats and publishes the actual location in info.
+    """
+    parts = urlsplit(base)
+    if parts.netloc != "www.ebi.ac.uk" or not parts.path.startswith("/biostudies/api/v1/studies/"):
+        return None
+    matched = re.fullmatch(r"/biostudies/api/v1/studies/(S-EPMC([1-9]\d{0,11}))(/info)?/?", parts.path)
+    if not matched:
+        return None
+    if parts.scheme != "https" or parts.query or parts.fragment or not isinstance(payload, dict):
+        return {}
+    accession, number, info = matched.groups()
+    pmcid = "PMC" + number
+    if info:
+        rel = payload.get("relPath")
+        link = payload.get("httpLink")
+        if (payload.get("isPublic") is not True or not isinstance(rel, str)
+                or not re.fullmatch(r"S-EPMC/[\w-]{1,44}/" + accession, rel, re.ASCII)
+                or link != "https://ftp.ebi.ac.uk/pub/databases/biostudies/" + rel):
+            return {}
+        return {"biostudies_file_directory": link + "/Files/", "biostudies_accession": accession}
+    section = payload.get("section")
+    if (payload.get("accno") != accession or not isinstance(section, dict)
+            or not isinstance(section.get("subsections"), list)
+            or not isinstance(section.get("files"), list)):
+        return {}
+    publications = [s for s in section["subsections"] if isinstance(s, dict) and s.get("type") == "Publication"]
+    if len(publications) != 1 or not isinstance(publications[0].get("links"), list):
+        return {}
+    ids, dois = set(), set()
+    for group in publications[0]["links"]:
+        for item in group if isinstance(group, list) else [group]:
+            if not isinstance(item, dict) or not isinstance(item.get("attributes"), list):
+                continue
+            value = item.get("url")
+            if not isinstance(value, str):
+                continue
+            for key in item["attributes"]:
+                if not isinstance(key, dict) or key.get("name") != "Type":
+                    continue
+                if key.get("value") == "PMC":
+                    ids.add(value)
+                if key.get("value") == "DOI" and _doi_key(value):
+                    dois.add(_doi_key(value))
+    if ids != {pmcid} or len(dois) > 1:
+        return {}
+    listed = {}
+    for group in section["files"]:
+        for item in group if isinstance(group, list) else [group]:
+            if not isinstance(item, dict) or item.get("type") != "file":
+                continue
+            path = item.get("path")
+            if (not isinstance(path, str) or len(path) > 220 or not path.isprintable()
+                    or not path.strip() or path.strip() != path or re.search(r"[\\/:?#%]", path)
+                    or path in {".", ".."}):
+                continue
+            href = f"https://www.ebi.ac.uk/biostudies/files/{accession}/" + quote(path, safe="")
+            listed[href] = {"kind": "file", "href": href, "label": path, "matches_figure": False,
+                            "source_url": base, "discovery_method": "biostudies_study_file",
+                            "status": "candidate"}
+    if not listed:
+        return {}
+    info_link = {"kind": "index", "status": "candidate", "source_url": base,
+                 "url": base.rstrip("/") + "/info", "discovery_method": "biostudies_public_location"}
+    return {"biostudies_accession": accession, "pmcid": pmcid,
+            **({"source_article_doi": next(iter(dois))} if dois else {}),
+            **_attachment_inventory(listed.values(), [info_link])}
+
+
 def _metadata_sources(payload, base, figure_id="") -> dict[str, Any]:
+    study = _biostudies_metadata(payload, base)
+    if study is not None:
+        return study
     entries, urls, ids = _structured_resources(payload, base, figure_id)
     routes = _publisher_routes([base, *urls], ids)
     article_ids = routes.get("article_identifiers", {}).get("pii", [])
@@ -763,14 +838,20 @@ def _xml_resources(root, base, figure_id):
             **_attachment_inventory(entries, routes.get("supplementary_indexes", []), article_ids=article_ids)}
 
 
-def _pmc_archive(pmcid, source_url) -> dict[str, str]:
-    return {
+def _pmc_supplements(pmcid, source_url) -> list[dict[str, str]]:
+    return [{
         "url": f"https://www.ebi.ac.uk/europepmc/webservices/rest/{pmcid}/supplementaryFiles",
         "kind": "archive",
         "status": "candidate",
         "source_url": source_url,
         "discovery_method": "europe_pmc_supplement_bundle",
-    }
+    }, {
+        "url": "https://www.ebi.ac.uk/biostudies/api/v1/studies/S-E" + pmcid,
+        "kind": "index",
+        "status": "candidate",
+        "source_url": source_url,
+        "discovery_method": "biostudies_europe_pmc",
+    }]
 
 
 def _http_get(
@@ -845,14 +926,19 @@ def html_access_issue(soup, title: str, plain: str) -> dict:
 
 
 def resolve_paper_metadata(query: str) -> dict[str, Any]:
-    """Resolve a paper title or DOI via Europe PMC (primary) and Crossref (fallback)."""
+    """Use Europe PMC for exact PMID lookup, or Europe PMC and Crossref for title/DOI."""
     cleaned = query.strip().strip('"').strip("'")
     if not cleaned:
         return {"found": False, "error": "Empty query"}
 
     cleaned = re.sub(r"^(?:https?://(?:dx\.)?doi\.org/|doi:\s*)", "", cleaned, flags=re.I)
     is_doi = bool(_doi_key(cleaned))
-    epmc_queries = [f'DOI:"{cleaned}"'] if is_doi else [f'TITLE:"{cleaned}"', cleaned]
+    pmid_match = re.fullmatch(r"(?:PMID\s*:?\s*([1-9]\d{0,8})|([1-9]\d{4,8}))", cleaned, re.I)
+    requested_pmid = (pmid_match[1] or pmid_match[2]) if pmid_match else ""
+    if requested_pmid:
+        epmc_queries = [f"EXT_ID:{requested_pmid} AND SRC:MED"]
+    else:
+        epmc_queries = [f'DOI:"{cleaned}"'] if is_doi else [f'TITLE:"{cleaned}"', cleaned]
 
     candidates: list[dict[str, Any]] = []
     source_api = ""
@@ -868,6 +954,9 @@ def resolve_paper_metadata(query: str) -> dict[str, Any]:
                 results = resp.json().get("resultList", {}).get("result", [])
                 if is_doi:
                     results = [item for item in results if _doi_key(item.get("doi")) == cleaned.casefold()]
+                if requested_pmid:
+                    results = [item for item in results if isinstance(item, dict)
+                               and str(item.get("pmid")) == requested_pmid and item.get("source") == "MED"]
                 if results:
                     source_api = "europepmc"
                     for item in results:
@@ -881,8 +970,8 @@ def resolve_paper_metadata(query: str) -> dict[str, Any]:
                         pmid = item.get("pmid", "")
                         resources = _metadata_sources(item, "https://europepmc.org")
                         if re.fullmatch(r"PMC\d+", pmcid) and item.get("hasSuppl") == "Y":
-                            resources.setdefault("supplementary_indexes", []).append(
-                                _pmc_archive(pmcid, f"https://europepmc.org/article/PMC/{pmcid}"))
+                            resources.setdefault("supplementary_indexes", []).extend(
+                                _pmc_supplements(pmcid, f"https://europepmc.org/article/PMC/{pmcid}"))
                         candidates.append(
                             {
                                 "title": (item.get("title") or "").rstrip("."),
@@ -908,7 +997,7 @@ def resolve_paper_metadata(query: str) -> dict[str, Any]:
             candidates = []
             source_api = f"europepmc_error:{e}"
 
-    if not candidates:
+    if not candidates and not requested_pmid:
         try:
             if is_doi:
                 resp = _http_get(
@@ -1120,7 +1209,7 @@ def extract_paper_sources(
             if resp.status_code == 200 and "<article" in resp.text[:1000]:
                 parsed = _parse_epmc_xml(resp.text, figure_id=figure_id, source_url=xml_url)
                 if parsed["attachment_count"] and re.fullmatch(r"PMC\d+", resolved_pmcid):
-                    parsed.setdefault("supplementary_indexes", []).append(_pmc_archive(resolved_pmcid, xml_url))
+                    parsed.setdefault("supplementary_indexes", []).extend(_pmc_supplements(resolved_pmcid, xml_url))
                 if parsed.get("article_pdf_links") and re.fullmatch(r"PMC\d+", resolved_pmcid):
                     parsed["article_archive_indexes"] = [_archive_index(resolved_pmcid, xml_url)]
                 if evidence_dir is not None:

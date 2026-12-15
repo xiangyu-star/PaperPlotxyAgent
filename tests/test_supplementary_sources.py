@@ -257,11 +257,69 @@ class SupplementarySourcesTests(unittest.TestCase):
         self.assertEqual(second_pdf["url"], "https://journal.test/article.pdf")
         self.assertEqual(result["source_article_doi"], "10.12345/earlier-version")
         self.assertEqual(result["related_articles"][0]["url"], "https://pubmed.ncbi.nlm.nih.gov/1234/")
-        archive, = result["supplementary_indexes"]
+        archive, catalogue = result["supplementary_indexes"]
         self.assertEqual(archive["url"], "https://www.ebi.ac.uk/europepmc/webservices/rest/PMC987654321/supplementaryFiles")
         self.assertEqual(archive["kind"], "archive")
+        self.assertEqual(catalogue["url"], "https://www.ebi.ac.uk/biostudies/api/v1/studies/S-EPMC987654321")
+        self.assertEqual(catalogue["status"], "candidate")
         cloud, = result["article_archive_indexes"]
         self.assertIn("metadata%2FPMC987654321.", cloud["url"])
+
+    def test_numeric_pubmed_lookup_is_exact_and_never_falls_back_to_a_title_search(self):
+        rows = [{"source": "MED", "pmid": "77142", "title": "Unrelated"},
+                {"source": "PMC", "pmid": "77143", "title": "Different collection"},
+                {"source": "MED", "pmid": "77143", "title": "Exact", "hasSuppl": "Y", "pmcid": "PMC40123"}]
+        for query in ("77143", "PMID: 77143", "pmid 77143"):
+            with patch("tools.literature_resolver._http_get") as get:
+                get.return_value.status_code = 200
+                get.return_value.json.return_value = {"resultList": {"result": rows}}
+                record = resolve_paper_metadata(query)["best_match"]
+                get.assert_called_once()
+                self.assertEqual(get.call_args.kwargs["params"]["query"], "EXT_ID:77143 AND SRC:MED")
+                self.assertEqual(record["title"], "Exact")
+                self.assertEqual(len(record["supplementary_indexes"]), 2)
+        with patch("tools.literature_resolver._http_get") as get:
+            get.return_value.status_code = 200
+            get.return_value.json.return_value = {"resultList": {"result": rows[:2]}}
+            self.assertFalse(resolve_paper_metadata("77143")["found"])
+            get.assert_called_once()
+
+    def test_biostudies_file_records_are_bound_to_one_publication(self):
+        url = "https://www.ebi.ac.uk/biostudies/api/v1/studies/S-EPMC40123"
+        def read(payload, address=url):
+            with patch("tools.literature_resolver.requests.get",
+                       return_value=response(address, json.dumps(payload), "application/json")):
+                return fetch_url(address)
+
+        links = [{"url": value, "attributes": [{"name": "Type", "value": key}]}
+                 for key, value in (("PMC", "PMC40123"), ("DOI", "10.55555/demo"))]
+        files = [{"path": path, "type": "file"} for path in
+                 ("Assay 1.xlsx", "../traversal.csv", "https://other.test/data.csv", "%2fsubdir.tsv", "x?key=0")]
+        record = {"accno": "S-EPMC40123", "section": {"subsections": [{"type": "Publication", "links": [links]}],
+                                                        "files": [files], "links": [{"url": "unrelated.tsv"}]}}
+        result = read(record)
+        self.assertEqual(result["source_article_doi"], "10.55555/demo")
+        item, = result["supplementary_files"]
+        self.assertEqual(item["href"], "https://www.ebi.ac.uk/biostudies/files/S-EPMC40123/Assay%201.xlsx")
+        self.assertEqual(item["status"], "candidate")
+        self.assertFalse(item["matches_figure"])
+        self.assertEqual(result["supplementary_indexes"][0]["url"], url + "/info")
+        self.assertNotIn("supplementary_files", read(record, url + "9"))
+        self.assertNotIn("supplementary_files", read(record, url + "?key=example"))
+        links[0]["url"] = "PMC40124"
+        self.assertNotIn("supplementary_files", read(record))
+
+    def test_public_file_directory_requires_the_listed_location_and_exact_accession(self):
+        url = "https://www.ebi.ac.uk/biostudies/api/v1/studies/S-EPMC40123/info"
+        rel = "S-EPMC/S-EPMCxxx123/S-EPMC40123"
+        link = "https://ftp.ebi.ac.uk/pub/databases/biostudies/" + rel
+        for change in ({}, {"isPublic": False}, {"relPath": rel + "0"}, {"httpLink": "https://other.test"},
+                       {"relPath": "S-EPMC/../S-EPMC40123"}, {"isPublic": "true"}):
+            payload = {"isPublic": True, "relPath": rel, "httpLink": link, **change}
+            with patch("tools.literature_resolver.requests.get",
+                       return_value=response(url, json.dumps(payload), "application/json")):
+                result = fetch_url(url)
+            self.assertEqual(result.get("biostudies_file_directory"), None if change else link + "/Files/")
 
     def test_official_pmc_archive_index_reports_only_listed_versions_and_pdf(self):
         bucket = "https://pmc-oa-opendata.s3.amazonaws.com/"

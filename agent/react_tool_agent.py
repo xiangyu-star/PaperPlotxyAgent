@@ -1967,11 +1967,11 @@ def build_default_registry(
 
     registry.register(
         name="resolve_paper_metadata",
-        description="Resolve a paper title or DOI via Europe PMC and Crossref to get exact title, authors, journal, year, DOI, PMID, and PMCID.",
+        description="Resolve a title, DOI or PMID to bibliographic metadata and candidate source indexes. A PMID is matched exactly in Europe PMC. Crossref is also available for titles and DOIs.",
         parameters={
             "type": "object",
             "properties": {
-                "query": {"type": "string", "description": "Full paper title or DOI."}
+                "query": {"type": "string", "description": "Full paper title, DOI or PMID (e.g. PMID: 12345)."}
             },
             "required": ["query"],
         },
@@ -1981,7 +1981,7 @@ def build_default_registry(
 
     registry.register(
         name="extract_paper_sources",
-        description="Fetch Europe PMC full-text XML (when PMCID exists) or an article URL to extract figure captions, GitHub/Zenodo links, and GEO/GSA accessions. Staged runs save XML or complete HTML under saved_xml.file_path or saved_html.file_path. Reuse that file and inspect supplementary_files before downloading attachments.",
+        description="Fetch Europe PMC full-text XML (when PMCID exists) or an article URL to extract captions, repositories and data accessions. Staged runs save XML or HTML in saved_xml.file_path or saved_html.file_path. Inspect supplementary_files and, if necessary, supplementary_indexes for listed filenames before downloading attachments.",
         parameters={
             "type": "object",
             "properties": {
