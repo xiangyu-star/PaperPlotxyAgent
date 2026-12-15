@@ -82,6 +82,80 @@ class SummaryTests(unittest.TestCase):
             self.assertNotIn("private-", page)
             table.write_bytes(original)
 
+    def test_visual_snapshot_requires_current_input_even_without_table_witness(self):
+        from tools.visual_candidates import _inputs
+        path, review = self.review()
+        folder = self.job / "package/example_input"
+        folder.mkdir()
+        source = folder / "members.tsv"
+        source.write_bytes(b"gene\na\n")
+        stamp = _inputs(folder)
+        path.write_text(json.dumps(dict(review, visual_candidate={"input_sha256": stamp})))
+        self.assertIn("视觉通过 1/1", render(self.root))
+        source.write_bytes(b"gene\nb\n")
+        self.assertIn("需重新评审", render(self.root))
+        self.assertIn("当前评审 0/1", render(self.root))
+        source.write_bytes(b"gene\na\n")
+        source.rename(folder / "other.tsv")
+        self.assertIn("当前评审 0/1", render(self.root))
+        for malformed in (None, {}, {"input_sha256": 0}):
+            path.write_text(json.dumps(dict(review, visual_candidate=malformed)))
+            self.assertIn("当前评审 0/1", render(self.root))
+        # Standalone image reviews from before the snapshot format still work.
+        path.write_text(json.dumps(review))
+        self.assertIn("视觉通过 1/1", render(self.root))
+
+    def test_history_keeps_source_differences_and_current_input_coverage_separate(self):
+        path, review = self.review()
+        review["expected_data_differences"] = ["private text", " ", None, {}, 7, "another"]
+        coverage = dict(input_items=19, names_matched_in_pdf=0, input_signed_links=41,
+                        exported_signed_links=40, signed_links_matched_in_export=39,
+                        input_marked_patterns=2, pdf_mark_strings=2, mark_counts_agree=False)
+        review["text_collision_audit"]["membership_coverage"] = coverage
+        path.write_text(json.dumps(review))
+        path.with_name("perimeter_grid.png").write_bytes(b"grid")
+        page = render(self.root)
+        self.assertIn("评审另列数据差异 2 项", page)
+        self.assertIn("本轮报告 无阻断项", page)
+        self.assertIn("PDF 名称命中 0/19", page)
+        self.assertIn("有向关系匹配 39 条（输入 41，导出 40）", page)
+        self.assertIn("带标注组合 2 组，PDF 标注 2 处", page)
+        self.assertIn("标注种类或次数不符", page)
+        self.assertIn('round_1/perimeter_grid.png">四方位局部</a>', page)
+        self.assertNotIn("private text", page)
+        self.assertNotIn("another", page)
+        for bad in (False, -1, 1.5, 10**12, "fake-count", 42):
+            coverage.update(names_matched_in_pdf=bad, signed_links_matched_in_export=bad)
+            review["expected_data_differences"] = "private text"
+            path.write_text(json.dumps(review))
+            page = render(self.root)
+            self.assertNotIn("fake-count", page)
+            self.assertNotIn("评审另列", page)
+            self.assertNotIn("有向关系匹配", page)
+            self.assertNotIn("PDF 名称命中 ", page)
+        coverage.update(input_marked_patterns=0, pdf_mark_strings=0, mark_counts_agree=True)
+        path.write_text(json.dumps(review))
+        self.assertIn("带标注组合 0 组，PDF 标注 0 处", render(self.root))
+        review["text_collision_audit"]["membership_coverage"] = ["invalid"]
+        path.write_text(json.dumps(review))
+        self.assertNotIn("带标注组合", render(self.root))
+
+    def test_round_images_cannot_point_to_a_different_case(self):
+        path, review = self.review()
+        path.write_text(json.dumps(review))
+        foreign = self.root / "case02/private.png"
+        foreign.parent.mkdir()
+        foreign.write_bytes(b"foreign")
+        for name in ("equal_size_side_by_side.png", "perimeter_grid.png"):
+            try:
+                path.with_name(name).symlink_to(foreign)
+            except OSError:
+                self.skipTest("creating symlinks unavailable")
+        page = render(self.root)
+        self.assertNotIn("equal_size_side_by_side.png", page)
+        self.assertNotIn("perimeter_grid.png", page)
+        self.assertNotIn("private.png", page)
+
     def test_worker_replay_and_host_receipt_bind_separately_to_archive(self):
         archive = self.job / "release/figure.zip"
         archive.parent.mkdir()

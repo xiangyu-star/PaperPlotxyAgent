@@ -15,6 +15,7 @@ from urllib.parse import quote
 if not __package__:  # Also support python scripts/blind_summary.py from any directory.
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.table_witness import current_witness
+from tools.visual_candidates import matches_review_inputs
 
 STAGES = ("stage1_discovery", "stage2_reconstruction", "stage3_manuals", "stage4_audit_release")
 LABELS = ("来源", "绘图", "手册", "交付")
@@ -121,11 +122,14 @@ def visual_status(job, review):
         return "未评审", "—"
     if review.get("ok") is not True:
         return "评审异常", "—"
-    audit = review.get("text_collision_audit") or {}
+    audit = review.get("text_collision_audit")
+    if not isinstance(audit, dict):
+        audit = {}
     counts = (audit.get("collision_count"), audit.get("clipped_count"))
     text = f"{counts[0]} / {counts[1]}" if audit.get("available") else "未检测"
     reviewed = review.get("reviewed_files") or {}
     if (not matches_render(job, reviewed)
+            or not matches_review_inputs(job / "package", review)
             or ("table_witness" in review and not current_witness(job, review["table_witness"]))):
         return "需重新评审", "上轮 " + text
     if (review.get("blocking_defects") or review.get("convergence_status") not in
@@ -256,6 +260,50 @@ def review_calls(log):
     return f"<details><summary>智能体调用</summary><ul>{items}</ul></details>"
 
 
+def _review_image(root, path, label):
+    """Link a fixed round artifact only when every path component stays in place."""
+    try:
+        rel = path.relative_to(root)
+        if (".." not in rel.parts and path.resolve(strict=True) == root.resolve() / rel
+                and path.is_file() and path.stat().st_size > 0):
+            return f'<a href="{quote(rel.as_posix())}">{label}</a>'
+    except (ValueError, OSError, RuntimeError):
+        pass
+    return ""
+
+
+def _review_counts(data, audit):
+    """Only report aggregates. Neither source disagreement nor text hits are verdicts."""
+    notes = []
+    differences = data.get("expected_data_differences")
+    if data.get("ok") is True and isinstance(differences, list):
+        count = sum(1 for v in differences if isinstance(v, str) and v.strip())
+        if count:
+            notes.append(f"评审另列数据差异 {count} 项")
+    if audit.get("available") is not True:
+        return notes
+    coverage = audit.get("membership_coverage")
+    if not isinstance(coverage, dict):
+        return notes
+
+    def valid(*values):
+        return all(type(v) is int and 0 <= v <= 10**9 for v in values)
+
+    names, items = coverage.get("names_matched_in_pdf"), coverage.get("input_items")
+    if valid(names, items) and items and names <= items:
+        notes.append(f"PDF 名称命中 {names}/{items}")
+    matched = coverage.get("signed_links_matched_in_export")
+    inputs, outputs = coverage.get("input_signed_links"), coverage.get("exported_signed_links")
+    if valid(matched, inputs, outputs) and matched <= min(inputs, outputs):
+        notes.append(f"有向关系匹配 {matched} 条（输入 {inputs}，导出 {outputs}）")
+    marked, printed = coverage.get("input_marked_patterns"), coverage.get("pdf_mark_strings")
+    if valid(marked, printed):
+        notes.append(f"带标注组合 {marked} 组，PDF 标注 {printed} 处")
+        if coverage.get("mark_counts_agree") is False:
+            notes.append("标注种类或次数不符")
+    return notes
+
+
 def review_history(root, work):
     """Keep failed calls distinct from scored reviews. Categories are not proof of repair."""
     paths = reviews(work) + list(work.glob("visual_audit/round_*/local_diagnostics.json"))
@@ -265,12 +313,13 @@ def review_history(root, work):
     for path in sorted(paths, key=lambda p: p.stat().st_mtime_ns):
         data = read(path)
         label = escape(path.parent.name)
-        pair = path.parent / "equal_size_side_by_side.png"
-        if pair.is_file() and pair.resolve().is_relative_to(root.resolve()):
-            label = f'<a href="{escape(pair.relative_to(root).as_posix(), quote=True)}">{label}</a>'
+        label = _review_image(root, path.parent / "equal_size_side_by_side.png", label) or label
+        perimeter = _review_image(root, path.parent / "perimeter_grid.png", "四方位局部")
+        if perimeter:
+            label += "　" + perimeter
         if path.name == "local_diagnostics.json":
             note = "仅本地检测，未评分"
-        elif not data.get("ok"):
+        elif data.get("ok") is not True:
             note = "评审无效"
         else:
             current = {DIMENSIONS.get(str(d.get("category")), "其他")
@@ -289,9 +338,13 @@ def review_history(root, work):
             previous = current
         if data.get("vision_route") == "official_fallback":
             note += " / 备用线路"
-        audit = data.get("text_collision_audit") or {}
-        if audit.get("available"):
+        audit = data.get("text_collision_audit")
+        if not isinstance(audit, dict):
+            audit = {}
+        if audit.get("available") is True:
             note += " / 重叠 {}，裁切 {}".format(audit.get("collision_count"), audit.get("clipped_count"))
+        for detail in _review_counts(data, audit):
+            note += " / " + detail
         rows.append(f"<li>{label} {escape(note)}</li>")
     if not rows:
         return ""
@@ -566,8 +619,7 @@ def render(root):
         paths = reviews(case / "jobs/trial/_work")
         if paths:
             pair = paths[-1].parent / "equal_size_side_by_side.png"
-            if pair.is_file():
-                cells[8] = f'<a href="{escape(pair.relative_to(root).as_posix(), quote=True)}">{cells[8]}</a>'
+            cells[8] = _review_image(root, pair, cells[8]) or cells[8]
         cells[11] += review_history(root, case / "jobs/trial/_work")
         cells[11] += review_calls(case / "run.log")
         rows.append("<tr>" + "".join(f'<td data-label="{heading}">{value}</td>'
@@ -592,7 +644,7 @@ td:first-child{{font-weight:700}}td:last-child{{border:0}}td:before{{display:blo
 }}</style>
 <h1>隔离式端到端复现评测</h1><p>最近统计 {datetime.datetime.now():%Y-%m-%d %H:%M:%S}</p>
 <p><b>{counts}</b></p>
-<p>各项独立计数。已有预览表示存在非空 PNG。当前评审要求最新有效回执匹配预览、参考图及所用表格证据，包含待修正的图。
+<p>各项独立计数。已有预览表示存在非空 PNG。当前评审要求最新有效回执匹配预览、参考图及已记录的输入指纹和表格证据，包含待修正的图。
 流程验收打包要求审计和回放通过，并核对归档指纹。主机校验通过还需独立的交付回执。旧任务可能缺少部分过程记录。</p>
 {correction_link}
 <ul>{''.join(outputs)}</ul>
@@ -602,6 +654,7 @@ td:first-child{{font-weight:700}}td:last-child{{border:0}}td:before{{display:blo
 阶段栏的等待时长按汇总时间计算，单次接口请求达到 60 秒标为慢请求。重试时间为预计值。队列未确认运行时只显示最后记录。
 看图请求成功仅代表服务端接受图文请求，无法证明模型理解了图片。“本轮未报”只记录评审差异，不证明问题已经修好。点击自动评审查看最近一次同尺寸对照。重叠与裁切取自该轮 PDF 检测。自动通过需核对当前文件指纹。独立看图单列，若发现缺陷，不能仅凭自动评分认定视觉验收通过。数据来源与交付校验单独记录，近似重建本身不构成视觉失败。交付校验核对 ZIP 的 SHA-256。
 展开“智能体调用”可查看同一阶段每次尝试从首次请求视觉评审起的写文件、脚本执行及送评步骤。数字为阶段内步号，同一步可调用多个工具。调用记录不表示执行成功，评分和对照图见“逐轮对照”。
+数据差异由评审单列，不计入绘图阻断项。有向关系只比较当轮输入和导出表。PDF 名称命中和标注计数无法证明文字可见、位置正确或每条连线都已绘制，仍需查看对应轮次的图。
 参数实测分母为契约声明项，分子为独立验证生效的绘图、导出或路径项。未测项不计为失败，单项未见变化会标记复测。点击可查记录。
 工具请求的 HTTP 状态取自工具日志。模型接口限流次数取自模型用量回执，二者分别统计。已恢复的请求也会计数。</p></html>"""
 
