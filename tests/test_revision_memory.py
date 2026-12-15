@@ -38,6 +38,28 @@ class RevisionRoutingTests(unittest.TestCase):
         self.observe(finding(TYPE), text_collision_audit=a)
         self.assertNotIn("ink_contacts", self.memory.snapshot()[-1])
 
+    def test_measured_distributed_contacts_can_outweigh_a_single_box_conflict(self):
+        ink = dict(available=True, label_count=90, contact_count=12,
+                   contacted_spans=17, contacts_by_clock={"12": 4, "1": 3, "7": 5})
+        ring = dict(radial_labels=90, tight_neighbors_if_one_row=23, ink=ink)
+        data = {**audit(1, 1), "radial_capacity": ring}
+        self.assertEqual(self.observe(finding(TYPE), text_collision_audit=data), "compare_radial_packing")
+        self.assertIn("contacts_by_clock", self.memory.hint())
+        self.assertIn("compare_label_layouts", self.memory.hint())
+        for patch in ({"contacts_by_clock": {"1": 12}}, {"contacted_spans": 5},
+                      {"contacts_by_clock": {"12": 4, "2": 3, "3": 9}},
+                      {"contacts_by_clock": {"0": 4, "1": 3, "7": 5}},
+                      {"contacts_by_clock": None}, {"label_count": False}):
+            ring["ink"] = {**ink, **patch}
+            self.assertNotEqual(self.observe(finding(TYPE), text_collision_audit=data), "compare_radial_packing")
+        ring["ink"] = ink
+        ring["tight_neighbors_if_one_row"] = 0
+        self.assertNotEqual(self.observe(finding(TYPE), text_collision_audit=data), "compare_radial_packing")
+        ring["tight_neighbors_if_one_row"] = 23
+        self.assertNotEqual(self.observe(finding(STYLE), text_collision_audit=data), "compare_radial_packing")
+        self.assertEqual(self.observe(finding(TYPE), text_collision_audit=data, reference_extent="incomplete"),
+                         "verify_reference_extent")
+
     def test_repeated_missing_statistics_return_to_evidence_once_per_pair(self):
         item = finding("annotations_and_significance", text="The pattern annotations are absent.")
         self.observe(item, finding(TYPE), text_collision_audit=audit(2))

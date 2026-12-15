@@ -218,10 +218,12 @@ def _packed_ink(m, text, ctm, params, box, clip):
     return left, area.y0, np.packbits(mask, axis=1)
 
 
-def _contacts(rows, deadline):
+def _contacts(rows, deadline, center):
     """Sweep along x and compare only the common area of nearby masks."""
     count = 0
     examples = []
+    sectors = [0] * 12
+    involved = set()
     rows.sort(key=lambda row: row[0])
     bytes_left = 12_000_000
     for i, (x, y, a, label) in enumerate(rows):
@@ -248,12 +250,21 @@ def _contacts(rows, deadline):
                 lines = np.flatnonzero(common.any(axis=1))
                 focus = (8 * (u + cols[0]), top + lines[0],
                          8 * (u + cols[-1] + 1), top + lines[-1] + 1)
+                # Include every contact, not just the eight largest examples.
+                # Use the fitted centre and displayed page axes (y down).
+                dx = (focus[0] + focus[2]) / (2 * _INK_SCALE) - center[0]
+                dy = (focus[1] + focus[3]) / (2 * _INK_SCALE) - center[1]
+                hour = math.floor(math.atan2(dx, -dy) * 6 / math.pi + .5) % 12
+                sectors[hour] += 1
+                involved.update((i, j))
                 examples.append({"text_a": label, "text_b": other,
                                  "bbox_pt": [round(float(v) / _INK_SCALE, 4) for v in focus],
                                  "overlap_area_pt2": round(pixels / _INK_SCALE ** 2, 5)})
                 examples.sort(key=lambda hit: -hit["overlap_area_pt2"])
                 del examples[8:]
-    return count, examples
+    spread = {"contacted_spans": len(involved),
+              "contacts_by_clock": {str(h or 12): n for h, n in enumerate(sectors) if n}} if count else {}
+    return count, examples, spread
 
 
 def _individual_spans(m, text):
@@ -344,9 +355,9 @@ def inspect_radial_ink(page, fitz, center_pt_xy) -> dict:
 
     if not _visit_text(page, fitz, collect) or len(rows) < 2:
         return absent
-    hits = _contacts(rows, deadline)
+    hits = _contacts(rows, deadline, (cx, cy))
     if hits is None:
         return absent
-    count, examples = hits
+    count, examples, spread = hits
     return {"available": True, "label_count": len(rows), "contact_count": count,
-            "examples": examples}
+            "examples": examples, **spread}

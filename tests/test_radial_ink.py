@@ -58,6 +58,8 @@ class RadialInkTests(unittest.TestCase):
         result = self.measure()
         self.assertTrue(result["available"])
         self.assertEqual(result["contact_count"], 1)
+        self.assertEqual(result["contacts_by_clock"], {"3": 1})
+        self.assertEqual(result["contacted_spans"], 2)
         hit = result["examples"][0]
         self.assertEqual({hit["text_a"], hit["text_b"]}, {"MM", "WW"})
         self.assertGreater(hit["overlap_area_pt2"], .1)
@@ -126,9 +128,22 @@ class RadialInkTests(unittest.TestCase):
             self.write("Layer" + str(i), 240, 150 + .2 * i)
         result = self.measure()
         self.assertGreater(result["contact_count"], 8)
+        self.assertEqual(result["contacts_by_clock"], {"3": result["contact_count"]})
+        self.assertEqual(result["contacted_spans"], 7)
         self.assertEqual(len(result["examples"]), 8)
         areas = [item["overlap_area_pt2"] for item in result["examples"]]
         self.assertEqual(areas, sorted(areas, reverse=True))
+
+    def test_clock_uses_displayed_ink_around_the_actual_center(self):
+        # Page centre is (180,150), fitted centre (110,150).
+        for x, y, dx, dy, angle in [(110, 65, 6, 0, 90), (110, 239, -6, 0, -90),
+                                    (49, 150, 0, -6, 180), (240, 150, 0, 6, 0)]:
+            self.write("WW", x, y, angle)
+            self.write("MM", x + dx, y + dy, angle)
+        result = self.measure()
+        self.assertEqual(result["contact_count"], 4)
+        self.assertEqual(result["contacted_spans"], 8)
+        self.assertEqual(result["contacts_by_clock"], {"12": 1, "3": 1, "6": 1, "9": 1})
 
     def test_unavailable_or_exhausted_pass_does_not_report_zero(self):
         self.assertFalse(self.measure()["available"])

@@ -29,6 +29,10 @@ _ADVICE = {
     "verify_glyph_clearance": ("文字框计数不能排除字形相碰。查看 radial_capacity.ink 及相应放大图，"
                                "用相同标签和画布比较实际笔画间距、裁切和测量覆盖率，"
                                "多处挤压时先核对整圈容量与排布，保留名称和方位。"),
+    "compare_radial_packing": ("笔画相碰分布在多个方位，放大图只显示了部分位置。先按 contacts_by_clock 定位，"
+                               "在同一组数据上比较整圈文字排布，分别检查标题、刻度和成员名称。"
+                               "可从 radial_layout 取按实测字宽和固定角度试排的函数。"
+                               "保持图体占比与标签覆盖率，用 compare_label_layouts 核对全页后再选方案。"),
     "verify_ring_structure": ("先按同画布比较环内有色图体半径，勿用中心覆盖率代替相似度。核对上下或左右分区、"
                               "起止角、双端分配、留白与每组的轨道和连线用色。不要先挪动单个文字。"
                               "对双向成员矩阵，读 get_skill_guidance(stage='radial_layout')，"
@@ -88,6 +92,23 @@ def radial_ink_count(audit) -> int | None:
     if count == 0 and (ink.get("partial_coverage") or type(expected) is not int or measured < expected):
         return None
     return count
+
+
+def _distributed_contacts(audit) -> bool:
+    """Choose a diagnostic, never a verdict, from measured hits around the ring."""
+    count = radial_ink_count(audit)
+    if count is None or count < 6:
+        return False
+    ring = audit["radial_capacity"]
+    ink = ring["ink"]
+    n, tight = ring.get("radial_labels"), ring.get("tight_neighbors_if_one_row")
+    spans, clock = ink.get("contacted_spans"), ink.get("contacts_by_clock")
+    return (type(n) is int and n >= 24 and type(tight) is int and .2 * n <= tight <= n
+            and type(spans) is int and max(10, .05 * n) <= spans <= min(ink["label_count"], 2 * count)
+            and isinstance(clock, dict) and 3 <= len(clock) <= 12
+            and all(h in {str(i) for i in range(1, 13)} and type(v) is int and 0 < v <= count
+                    for h, v in clock.items())
+            and sum(clock.values()) == count)
 
 
 def _style_action(review: dict) -> str:
@@ -219,6 +240,9 @@ def _next_action(row: dict, previous: dict, review: dict, repeated: set, persist
                 r"\b(?:order|reversed?|left|right|flipped?|swapped?|opposite|inverted?|top|bottom)\b|"
                 r"颠倒|反向|顺序|对调|左右|上下|相反", _text(d)) for d in defects)):
         return "verify_color_order"
+    if ("labels_and_typography" in row["reported"]
+            and _distributed_contacts(review.get("text_collision_audit"))):
+        return "compare_radial_packing"
     if (row.get("ink_contacts") and "labels_and_typography" in row["reported"]
             and not sum(row.get("overlap_clip", ()))):
         return "verify_glyph_clearance"
