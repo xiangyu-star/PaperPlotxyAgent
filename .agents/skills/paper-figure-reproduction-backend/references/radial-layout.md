@@ -14,6 +14,8 @@ bearing 为从正上方顺时针量得的角度。settings.bearing_anchor 默认
 
 分开核对起点、两个开口的中心角距和各自角宽。angular_allocation 的 residual_deg 只检验等节距条件下的中心角距，break_widths_deg 包含两个相邻空隙。即使中心和分组数完全吻合，来源区的宽度仍可能有误。先用当前总量、间隙和两端权重独立计算，再与实际输出核对。正确映射下由成员数量、组成或来源总量带来的变化单列为数据差异。倍率、方向、预留宽度用错或本次输入未被显示都需修正。不能从图像读数倒推统计值。
 
+若 pdf_preflight 的 endpoint_allocation 含 declared_layout，检查本次输入按默认参数推算的来源弧与成员格有多少符合导出表。departure_from_180_deg 分列成员数和组数对两个中心偏移的贡献。若使用了覆盖配置，先核对实际参数。unlinked_space 单独记录可见连接之前和之后的留白，不能因为总数和总宽度正确就略过。原方法使用不可见自连接时，核实同一扇区内两个端点各占多少、落在可见弦束的哪一边。判断绘图差异要看作者的映射规则和当前画面。
+
 新建紧凑型 R 包时可将 signed_membership 传入 scaffold_backend_case。也可在空骨架中调用 configure_membership_chords(settings=...) 初始化。两者均生成可独立运行的 main.R、plot.R、参数契约和依赖清单。按来源列顺序提供 source_keys、positive_titles、negative_titles、positive_colors、negative_colors。两个方向的标题与配色均按原列顺序填写，负向弧段由函数逆序排布。标题中花括号包住斜体词，脱字符后面是上标。自定义默认值可写入 defaults，也可后续用 configure_membership_chords(changes=...) 调整，工具同步更新 main.R 和契约。自定义了入口结构以后请直接同步维护两处。
 
 输入 example_input/members.tsv 每行一个 item，后接各来源的短列名，取值为 1、0 或 -1。可选列 emphasis 为 0 或 1，mark 为有证据支持的分组标注，同一方向组合必须一致。没有检验结果时保持空白。可选的 example_input/totals.tsv 使用 source、positive、negative 三列记录各来源的已知正负总数。缺少该表时只按可见成员计数。坐标轴与端点均受真实计数约束。不能以省略数据、隐藏标签或移除图层换取合格。

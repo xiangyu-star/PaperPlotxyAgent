@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 
 from tools.layer_evidence import _tables
+from tools.membership_layout_check import declared_projection
 
 
 _ITEMS = {"item", "member", "feature", "gene", "gene_symbol", "symbol", "item_id"}
@@ -83,7 +84,7 @@ def _label_key(text):
     return text.strip().replace("\u2212", "-")
 
 
-def _endpoint_evidence(exports, inputs, edge_table):
+def _endpoint_evidence(exports, inputs, edge_table, package):
     """Check the two ends as separate intervals, using only explicit exported coordinates."""
     _, fields, rows = edge_table
     if not {"source", "sign", "item", "source_start", "source_start_deg", "source_width_deg",
@@ -126,6 +127,8 @@ def _endpoint_evidence(exports, inputs, edge_table):
         return math.isclose(x, y, rel_tol=1e-8, abs_tol=1e-6)
 
     matched, ordered = 0, 0
+    reserve = Counter()
+    largest_shift = 0.
     for (key, side), entries in sources.items():
         bank, row = banks[key], counts.get(key, {})
         total = int(row[side]) if counts else len(entries)
@@ -140,6 +143,11 @@ def _endpoint_evidence(exports, inputs, edge_table):
                               and close((b - origin - step * a + 180) % 360 - 180, 0)
                               for n, (a, w, b, _) in enumerate(entries)))
         matched += consistent
+        if consistent and total > len(entries):
+            after = total - len(entries) - pad
+            reserve["balanced" if close(pad, after) else "trailing_only" if close(pad, 0)
+                    else "leading_only" if close(after, 0) else "asymmetric"] += 1
+            largest_shift = max(largest_shift, abs(pad - after) * step / 2)
     tiled, priority_ok, weights = 0, 0, []
     for key, entries in targets.items():
         entries.sort()
@@ -154,6 +162,10 @@ def _endpoint_evidence(exports, inputs, edge_table):
               "item_slots": len(slots), "equally_tiled_item_slots": tiled}
     if ranked:
         result.update(source_arcs_in_supplied_order=ordered, item_slots_in_supplied_order=priority_ok)
+    if reserve and matched == len(sources):
+        result["unlinked_space"] = {**reserve, "largest_visible_midpoint_shift_deg": round(largest_shift, 5)}
+    if projection := declared_projection(package, tables):
+        result["declared_layout"] = projection
     if (matched == len(sources) and tiled == len(slots) and math.isclose(min(units), max(units), rel_tol=1e-7)
             and math.isclose(min(weights), max(weights), rel_tol=1e-7)):
         result["item_total_in_source_units"] = round(weights[0], 7)
@@ -359,7 +371,7 @@ def membership_evidence(pdf: Path, labels: list[str], *, runs=None, center=None)
         summary = _summarize(edges, marks, actual, labels, export_marks)
         if summary and exact:
             try:
-                ends = _endpoint_evidence(exports, inputs, edge_table)
+                ends = _endpoint_evidence(exports, inputs, edge_table, package)
             except (KeyError, TypeError, ValueError, IndexError, ArithmeticError):
                 ends = {}
             if ends:

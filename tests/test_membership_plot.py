@@ -312,6 +312,14 @@ class MembershipTest(unittest.TestCase):
         self.assertEqual(report["item_slots_in_supplied_order"], 105)
         self.assertEqual(report["source_arcs_in_supplied_order"], 6)
         self.assertEqual(report["item_total_in_source_units"], 25)
+        self.assertNotIn("declared_layout", report)  # The CLI overrode a fixed-bank contract.
+        self.change(item_weight=25)
+        projection = audit_pdf_text_collisions(out/"preview.pdf")["membership_coverage"][
+            "endpoint_allocation"]["declared_layout"]
+        self.assertEqual(projection["matching_source_arcs"], 6)
+        self.assertEqual(projection["matching_item_slots"], 105)
+        self.assertEqual(projection["items_by_side"], [63, 42])
+        self.change(item_weight=0)
         for data in (ranked.replace("rank.C", "rank.D"), ranked.replace("\t400\t", "\t399\t"),
                      ranked.replace("\t400\t", "\t0\t"), originals):
             members.write_text(data)
