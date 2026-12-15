@@ -5,7 +5,7 @@ import numpy as np
 from PIL import Image
 
 from tools.ring_geometry import inspect_ring
-from tools.ring_sectors import inspect_sectors
+from tools.ring_sectors import allocation_profile, inspect_sectors
 from tools.radial_fidelity import radial_fidelity
 
 
@@ -17,10 +17,13 @@ def ring_evidence(image: Image.Image, *, include_positions=False) -> dict:
         ring = inspect_ring(image)
         if not ring.get("available"):
             return {}
-        cells = inspect_sectors(image, ring, include_positions=include_positions)
+        cells = inspect_sectors(image, ring, include_positions=True)
         if cells.get("available"):
             ring["visible_divisions"] = {k: cells[k] for k in (
                 "estimated_cells", "estimated_groups", "confidence") if k in cells}
+            profile = allocation_profile(cells, ring["radii_px_xy"])
+            if profile:
+                ring["angular_allocation"] = profile
             if include_positions and cells.get("positions"):
                 ring["positions"] = cells["positions"]
                 ring["division_evidence"] = cells["evidence"]

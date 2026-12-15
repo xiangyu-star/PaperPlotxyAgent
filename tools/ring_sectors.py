@@ -97,6 +97,67 @@ def _cell_positions(edges, counts, n, rx, ry):
     return rows
 
 
+def allocation_profile(cells: dict, radii: list) -> dict:
+    """Compare two large breaks to an equal-cell angular allocation.
+
+    This is a conditional measurement of the raster, never an inference
+    about data identity or whether the author anchored a break explicitly.
+    Distances are measured in the unstretched circle to avoid ellipse bias.
+    """
+    positions = cells.get("positions")
+    if not positions or len(positions) < 24 or cells.get("confidence", 0) < .8:
+        return {}
+    rx, ry = radii
+    angles = np.radians([[x["start_deg"], x["end_deg"]] for x in positions])
+    start, end = np.degrees(np.arctan2(ry * np.sin(angles), rx * np.cos(angles))).T % 360
+    width = (end - start) % 360
+    groups = np.array([x["group_index"] for x in positions])
+    after_group = groups != np.roll(groups, -1)
+    gaps = (np.roll(start, -1) - end) % 360
+    if (after_group.sum() < 6 or (~after_group).sum() < 8 or np.any(width <= 0)
+            or not np.isclose((width + gaps).sum(), 360, atol=.02)):
+        return {}
+    ranked = np.argsort(-gaps)
+    a, b, third = ranked[:3]
+    if not (after_group[a] and after_group[b] and gaps[b] >= max(4., 2.5 * gaps[third])):
+        return {}
+    centres = (end + gaps / 2) % 360
+    # Report the first break closest to north, not the widest of two
+    # nearly equal breaks, which can switch order with antialiasing.
+    if abs((centres[b] + 180) % 360 - 180) < abs((centres[a] + 180) % 360 - 180):
+        a, b = b, a
+    observed = (centres[b] - centres[a]) % 360 - 180
+    if abs(observed) > 65:
+        return {}
+    interior = after_group.copy()
+    interior[[a, b]] = False
+    step = float(width.mean() + gaps[~after_group].mean())
+    extra = float(gaps[interior].mean() - gaps[~after_group].mean())
+    if extra <= 0 or np.quantile(gaps[interior], .9) > 1.5 * np.quantile(gaps[interior], .1):
+        return {}
+    idx = np.arange(len(groups))
+    along = (idx - a - 1) % len(groups) < (b - a) % len(groups)
+    counts = [int(mask.sum()) for mask in (along, ~along)]
+    blocks = [int(after_group[mask].sum()) for mask in (along, ~along)]
+    if min(counts) < 6 or min(blocks) < 2:
+        return {}
+    # Half the difference between the two occupied spans equals the
+    # separation of the two break centres minus half a revolution.
+    cell_term = .5 * (counts[0] - counts[1]) * step
+    block_term = .5 * (blocks[0] - blocks[1]) * extra
+    predicted = cell_term + block_term
+    return {
+        "break_centres_deg": [round(float(centres[i]), 2) % 360 for i in (a, b)],
+        "cells_per_side": counts, "groups_per_side": blocks,
+        "observed_offset_from_opposite_deg": round(float(observed), 2),
+        "equal_pitch_prediction_deg": round(predicted, 2),
+        "cell_count_term_deg": round(cell_term, 2), "group_gap_term_deg": round(block_term, 2),
+        "residual_deg": round(float(observed - predicted), 2),
+        "scope": "Clockwise from top in the unstretched ring. First side follows the first break. "
+                 "Geometric fit only. Neither cell identities nor the author's allocation rule is established.",
+    }
+
+
 def inspect_sectors(image: Image.Image, geometry: dict, *, include_positions=False) -> dict:
     """Inspect a PIL image and the corresponding result from inspect_ring.
 

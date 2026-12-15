@@ -698,6 +698,16 @@ def critique_figure_pair(
             "\nOnly some radial labels could be measured. A zero contact count does not clear "
             "unmeasured labels. Inspect the remaining ring visually.")
     if diff_info["metrics"].get("ring_geometry"):
+        fitted = diff_info["metrics"]["ring_geometry"].get("generated", {})
+        if fitted.get("angular_allocation"):
+            user_prompt += (
+                "\nFor two prominent breaks compare measured separation with angular_allocation. "
+                "A small residual means the offset is consistent with the visible division counts "
+                "and a common pitch. The starting angle is a separate question. Inspect the actual "
+                "allocation rule before calling a shifted second break a rotation error. If supported "
+                "data explain the shift under the same rule, record it as a data difference. If the "
+                "source instead fixes both anchors or uses different weights, check the layout code. "
+                "Never force sectors to opposite positions just to copy a reference or change the data.")
         capacity = text_audit.get("radial_capacity") or {}
         if capacity.get("tight_neighbors_if_one_row"):
             user_prompt += (
