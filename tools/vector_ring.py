@@ -5,6 +5,7 @@ bitmap downsample. Require the full size distribution of the current signed
 groups before comparing gaps. Do not infer identifiers or accept a drawing.
 """
 from collections import Counter, defaultdict
+from hashlib import sha256
 from pathlib import Path
 import math
 
@@ -72,6 +73,29 @@ def _band(polygons, group_sizes):
     return positions, profile, radius, (x, y)
 
 
+def _occupied_cells(positions, measured, radius):
+    """Upper bound only. No identities, cyclic order or fitted group mapping required.
+
+    Allow for R's rounded direction matrices as well as vector vertex precision.
+    Count ambiguous hits in *every* possible cell to favour the candidate.
+    """
+    angles = np.sort([float(v) for v, _ in measured])
+    if len(angles) != len(positions) or not np.all((angles >= 0) & (angles < 360)):
+        return {}
+    angles = np.r_[angles-360, angles, angles+360]
+    tol = max(.065, math.degrees(.025/radius))
+    starts = np.array([p["start_deg"] for p in positions])
+    widths = (np.array([p["end_deg"] for p in positions]) - starts) % 360
+    if min(widths) <= 2*tol:
+        return {}
+    seen = (np.searchsorted(angles, starts+widths+tol, side="right") -
+            np.searchsorted(angles, starts-tol, side="left"))
+    return {"cells": len(positions), "measured_names": len(measured),
+            "cells_with_possible_ray": int(np.count_nonzero(seen)),
+            "cells_with_multiple_rays": int(np.count_nonzero(seen > 1)),
+            "allowance_deg": round(tol, 5)}
+
+
 def vector_allocation(pdf: Path, names, signatures, rays, *, painted=None) -> dict:
     """Measure separation and alignment, abstaining on uncertain or multiple bands."""
     if not isinstance(pdf, Path) or not 24 <= len(names) == len(signatures) <= 3000:
@@ -121,6 +145,10 @@ def vector_allocation(pdf: Path, names, signatures, rays, *, painted=None) -> di
             "break_centres_deg", "cells_per_side", "groups_per_side", "observed_offset_from_opposite_deg",
             "cell_count_term_deg", "group_gap_term_deg", "residual_deg")}
         report["count_partition"] = assignment
+        # For same-drawing layout trials only. Do not compare occupancy
+        # across different grids, including a changed absolute rotation.
+        fingerprint = [(round(p["start_deg"], 4), round(p["end_deg"], 4)) for p in positions]
+        report["grid_id"] = sha256(repr(fingerprint).encode("ascii")).hexdigest()[:20]
         identifiers = [v.replace("\u2212", "-") for v in names]
         if len(set(identifiers)) != len(names):
             return report
@@ -135,6 +163,8 @@ def vector_allocation(pdf: Path, names, signatures, rays, *, painted=None) -> di
                     rays[run["text"].replace("\u2212", "-")].append(angle)
         if rays and all(len(rays.get(k, ())) == 1 for k in identifiers):
             measured = [(rays[k][0], sig) for k, sig in zip(identifiers, signatures)]
+            if occupancy := _occupied_cells(positions, measured, radius):
+                report["radial_occupancy"] = {"text_basis": basis, **occupancy}
             fit = _alignment(positions, measured, min(radius / .025, 10000))
             if fit:
                 report["conditional_name_alignment"] = {"text_basis": basis, **fit}
@@ -142,3 +172,25 @@ def vector_allocation(pdf: Path, names, signatures, rays, *, painted=None) -> di
     except (OSError, KeyError, RuntimeError, ImportError, AttributeError, TypeError, ValueError, IndexError,
             ArithmeticError, np.linalg.LinAlgError):
         return {}
+
+
+def occupancy_summary(match):
+    """Comparable full measurements only, never convert missing evidence into zero."""
+    if not isinstance(match, dict):
+        return {}
+    layout = match.get("pdf_cell_allocation")
+    if not isinstance(layout, dict):
+        return {}
+    evidence = layout.get("radial_occupancy")
+    key = layout.get("grid_id")
+    if (not isinstance(evidence, dict) or not isinstance(key, str) or len(key) != 20
+            or any(ch not in "0123456789abcdef" for ch in key)):
+        return {}
+    n, measured, covered = (evidence.get(k) for k in ("cells", "measured_names", "cells_with_possible_ray"))
+    total = match.get("input_items")
+    basis = evidence.get("text_basis")
+    if (not all(type(i) is int for i in (n, measured, covered, total))
+            or not 24 <= n == measured == total <= 3000 or not 0 <= covered <= n
+            or basis not in ("pdf_lines", "paint_runs")):
+        return {}
+    return {"grid_id": key, "cells_measured": n, "possible_radial_slots": covered, "ray_basis": basis}

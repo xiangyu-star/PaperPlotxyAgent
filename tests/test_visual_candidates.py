@@ -147,6 +147,28 @@ class CandidateTests(unittest.TestCase):
         self.assertEqual(archive_candidate(self.package, *self.review(1)), {})
         self.assertEqual((backup / "plot.R").read_bytes(), b"plot.R")
 
+    def test_slot_regression_requires_complete_counts_and_matching_candidate_grids(self):
+        def put(n, count, key=None, observed=50, basis="paint_runs"):
+            (self.package / self.png).write_text(str(n))
+            folder, receipt = self.review(n, collisions=max(0, 12-n))
+            match = {"input_items": 50}
+            if key is None:
+                match["angular_alignment"] = {"name_rays_measured": observed, "name_rays_in_own_slot": count}
+            else:
+                match["pdf_cell_allocation"] = {"grid_id": key*20, "radial_occupancy": {
+                    "cells": 50, "measured_names": observed, "text_basis": basis, "cells_with_possible_ray": count}}
+            receipt["text_collision_audit"]["membership_coverage"] = match
+            return archive_candidate(self.package, folder, receipt)["visual_candidate"].get("regressions")
+
+        put(1, 50)
+        self.assertIn("对准本格", put(2, 48)[0])
+        self.assertFalse(put(3, 40, observed=45))
+        self.assertFalse(put(4, 50, "a"))
+        self.assertIn("有名称指向", put(5, 40, "a")[0])
+        self.assertFalse(put(6, 34, "b"))
+        self.assertFalse(put(7, 26, "b", basis="pdf_lines"))
+        self.assertFalse(put(8, 21, "b", observed=49, basis="pdf_lines"))
+
     def test_python_small_variations_or_same_png_are_not_regression(self):
         for stem in ("main", "plot"):
             (self.package / f"{stem}.R").rename(self.package / f"{stem}.py")

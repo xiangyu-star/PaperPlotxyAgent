@@ -91,7 +91,7 @@ STRICT RULES:
      (b) Labels pushed visibly farther away from tracks/axes/bars than in the Reference, OR group annotations (`*`/`NS`/callouts) pushed out to a distant outer halo instead of matching the Reference's close local offset.
      (c) Text labels visibly smaller, thinner, or paler than the Reference at equal display width (e.g., shrunk down to tiny 3 pt text instead of matching the Reference's readable ~4.5–5.5 pt weight).
      (d) Invented visual elements NOT present in the Reference (e.g., added grey leader lines/radial connector ticks, extra divider boxes, or new concentric tracks that imply another variable).
-   - When fixing text collisions, preserve the Reference's full plot-body diameter, label attachment and element set. Never shrink the plot body, invent unreferenced leader ticks or remove required labels. Judge local label offsets as a layout choice: check proximity, legibility, consistent alignment and unambiguous association to the correct mark. Report gratuitous multi-row fringes, detached labels and avoidable extra space. When independently supported text cannot fit the original baseline, require the smallest legible adjustment that keeps each identity and its anchor.
+   - Compare plot-body diameter at equal display size. Correct an oversized or undersized body toward the measured reference. Never shrink a correctly sized body to hide crowding, invent unreferenced leader ticks or remove required labels. Check proximity, legibility and unambiguous association to the correct mark. Report gratuitous multi-row fringes, detached labels and avoidable extra space. When independently supported text cannot fit the original baseline, require the smallest legible adjustment that keeps each identity and its anchor.
 8. Distinguish **blocking_defects** vs **minor_polish** rigorously so refinement converges instead of oscillating:
    - `blocking_defects` MUST ONLY contain clearly visible rendering/layout/semantic defects at normal publication viewing scale (e.g., ANY text overlap or clipping, shrunk plot body/ring diameter, pushed-away labels or outer-halo annotations, visibly undersized text, invented leader lines/ticks, wrong orientation/rotation, wrong track/layer order, missing/broken layer, wrong color family/hue, unreadable/flipped labels, wrong text capitalization/superscripts, missing/misplaced significance marks, unwanted corner tag `a`/`b`/`c`/`d`, or glaringly thick/missing axis spines/borders).
    - `minor_polish` is for subtle micro-aesthetic nuances mainly visible under zoomed hotspot magnification when layout/proportions, font scale, text legibility (0 overlaps!), color family, geometry, track hierarchy, and annotations are already faithful (e.g., ±10–15% chord/ribbon alpha nuance, tiny sub-pixel stroke-edge contrast, minor raster anti-aliasing differences). NEVER escalate such micro-polish into `blocking_defects`.
@@ -597,8 +597,8 @@ def label_guidance(overlaps: int, clipped: int) -> str:
         hints.append("Separate colliding labels locally using measured widths, independent tick "
                      "and title offsets, or baseline adjustments. Check neighboring labels.")
     if hints:
-        hints.append("Keep every label and the plot scale. Recheck both collisions and clipping "
-                     "after each change. Do not move all labels outward or shrink the whole plot.")
+        hints.append("Keep every label and match the reference plot scale. Recheck both collisions and clipping "
+                     "after each change. Do not move all labels outward or shrink a correctly scaled plot.")
     return " ".join(hints)
 
 
@@ -786,7 +786,10 @@ def critique_figure_pair(
                     "is near zero, report the centre displacement explained by the cell_count_term_deg and "
                     "group_gap_term_deg as a data difference. Do not block on this displacement or force "
                     "opposite openings. Check the actual start, widths, ordering and layers independently. "
-                    "conditional_name_alignment assumes one label per cell in unchanged cyclic order. "
+                    "radial_occupancy counts cells reached by any measured name baseline with rounding "
+                    "allowance. It is an upper bound on one-to-one placement, even with no cyclic match. "
+                    "Inspect shared rays, empty slots and leader lines before diagnosing displacement. "
+                    "conditional_name_alignment additionally assumes unchanged cyclic order. "
                     "A missing fit is inconclusive. A larger nested_selection_rows table is a candidate "
                     "selection set; it does not establish the upstream method.")
             if text_audit["membership_coverage"].get("pdf_ribbons"):

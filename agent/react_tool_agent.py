@@ -159,7 +159,8 @@ DEFAULT_SYSTEM_PROMPT = (
     "label attachment distance (anchored directly next to "
     "tracks/axes just like the author's code), close local placement of annotations (`*`/`NS`), and readable label font scale (**4.2–5.2 pt** "
     "even on ultra-dense >100-label rings, floor **>= 4.0 pt**) while maintaining **ZERO true-ink overlaps and ZERO clipping**. "
-    "NEVER shrink the main plot/circle diameter, NEVER push labels far away from tracks, NEVER shrink labels down to tiny 3 pt text, "
+    "Match the reference's measured body-to-canvas ratio in either direction. Do not shrink a correctly scaled "
+    "body to mask label collisions, move text far from tracks or reduce it to tiny 3 pt text. "
     "NEVER push annotations out to a distant outer halo, and NEVER invent leader lines/connector ticks that do not exist in the published reference! "
     "NEVER finalize or build the release ZIP while `visual_critique_figures` returns `verdict == 'NEEDS_REFINEMENT'` and `convergence_status == 'REFINING'`. "
     "Omit corner letters by default. A renderer without tags already complies. Never add a tag control or "
@@ -3733,7 +3734,7 @@ class ReActToolAgent:
                             guidance += ("文字碰撞和裁切总数没有下降。暂停重复视觉请求，先对具体冲突的文字测量边界，"
                                          "在 _work 内用同一输入比较少量局部位置、朝向和间距组合。"
                                          "用 compare_label_layouts 一次比较各候选 PDF，按实际字宽和字号计算间距，"
-                                         "同时检查碰撞和裁切，不删标签、不缩小主体。将有效调整写回绘图代码和默认配置，"
+                                         "保留标签，检查碰撞和裁切。主体比例以实测原图为准。将有效调整写回绘图代码和默认配置，"
                                          "重绘后查看 pdf_preflight，再进行完整视觉复核。")
                         if pivot == "layer_pivot":
                             guidance += ("同一参考图下，连续三张不同画面仍有图层或配色问题。先确定是否是同一区域，"

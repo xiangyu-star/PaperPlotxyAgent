@@ -105,3 +105,17 @@ class AttachmentTests(unittest.TestCase):
             "name_rays_measured": 42, "name_rays_in_own_slot": 41}
         self.assertIn("导出格", memory.preflight_hint(result))
         self.assertEqual(memory.snapshot(), [])
+
+    def test_occupancy_is_a_conditional_warning_and_exact_slot_evidence_takes_priority(self):
+        occ = {"cells": 60, "measured_names": 60, "cells_with_possible_ray": 51}
+        match = {"pdf_cell_allocation": {"radial_occupancy": occ}}
+        draft = dict(available=True, total_labels=72, collision_count=1, clipped_count=0,
+                     membership_coverage=match)
+        hint = lambda: RevisionMemory().preflight_hint(dict(ok=True, pdf_preflight=draft))
+        self.assertIn("至少 9 个", hint())
+        self.assertIn("引线", hint())
+        occ["measured_names"] = 59
+        self.assertEqual(hint(), "")
+        occ["measured_names"] = 60
+        match["angular_alignment"] = {"name_rays_measured": 60, "name_rays_in_own_slot": 60}
+        self.assertEqual(hint(), "")

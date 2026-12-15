@@ -95,3 +95,55 @@ class VectorRingTests(unittest.TestCase):
         for key in ("irregular", "repeat", "missing"):
             self.draw(**{key: True})
             self.assertFalse(vector_allocation(self.path, self.names, self.signs, {}))
+
+    def test_shared_baselines_reveal_empty_cells_without_supposing_label_order(self):
+        rays = self.draw()
+        def check():
+            return vector_allocation(self.path, self.names, self.signs, rays)
+        self.assertEqual(check()["radial_occupancy"]["cells_with_possible_ray"], 42)
+        for i in range(1, 6):
+            rays[self.names[i]] = rays[self.names[0]]
+        result = check()
+        self.assertNotIn("conditional_name_alignment", result)
+        self.assertEqual(result["radial_occupancy"]["cells_with_possible_ray"], 37)
+        self.assertEqual(result["radial_occupancy"]["cells_with_multiple_rays"], 1)
+        del rays[self.names[3]]
+        self.assertNotIn("radial_occupancy", check())
+
+    def test_local_trial_cannot_trade_a_caption_collision_for_the_loss_of_a_cell(self):
+        from tools.pdf_text_audit import compare_label_layouts
+        root = self.path.parent
+        src = root / "package/example_input"
+        base = root / "package/example_output/preview.pdf"
+        work = root / "_work"
+        for path in (src, base.parent, work):
+            path.mkdir(parents=True)
+        keys = ("A", "B", "C")
+        (src/"totals.tsv").write_text("source\tpositive\tnegative\nA\t40\t40\nB\t40\t40\nC\t40\t40\n")
+        (src/"members.tsv").write_text("item\tA\tB\tC\n" + "".join(
+            "\t".join([name, *map(str, signs)]) + "\n" for name, signs in zip(self.names, self.signs)))
+        rays = self.draw()
+
+        def render(path, *, shift=False, crowded=False):
+            with pymupdf.open(self.path) as doc:
+                p = doc[0]
+                for n, name in enumerate(self.names):
+                    moved = n == 5 and shift
+                    angle = rays[self.names[n - int(moved)]][0]
+                    rad = math.radians(angle)
+                    radius = 205 if moved else 177
+                    xy = (235 + radius*math.sin(rad), 249 - radius*math.cos(rad))
+                    p.insert_text(xy, name, fontsize=5,
+                                  morph=(pymupdf.Point(xy), pymupdf.Matrix(90-angle)))
+                p.insert_text((202, 235), "Above", fontsize=10)
+                p.insert_text((203, 235 if crowded else 248), "Below", fontsize=10)
+                doc.save(path)
+        render(base, crowded=True)
+        bad, good = work/"shift.pdf", work/"kept.pdf"
+        render(bad, shift=True)
+        render(good)
+        report = compare_label_layouts(base, [bad, good])
+        self.assertEqual(report["baseline_collisions"], 1)
+        self.assertEqual(report["best_index"], 1)
+        self.assertEqual([row["collisions"] for row in report["results"]], [0, 0])
+        self.assertEqual([row["possible_radial_slots"] for row in report["results"]], [41, 42])

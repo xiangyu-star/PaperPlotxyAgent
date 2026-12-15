@@ -143,6 +143,14 @@ def _summary(review: dict) -> dict:
     stats = {}
     audit = review.get("text_collision_audit")
     if isinstance(audit, dict) and audit.get("available") is True:
+        from tools.vector_ring import occupancy_summary
+        match = audit.get("membership_coverage")
+        stats.update(occupancy_summary(match))
+        alignment = match.get("angular_alignment") if isinstance(match, dict) else None
+        if isinstance(alignment, dict):
+            n, seen, placed = match.get("input_items"), alignment.get("name_rays_measured"), alignment.get("name_rays_in_own_slot")
+            if all(type(i) is int for i in (n, seen, placed)) and 12 <= n == seen <= 8000 and 0 <= placed <= n:
+                stats.update(measured_names=seen, names_in_own_slot=placed)
         for key in ("total_labels", "collision_count", "clipped_count"):
             value = audit.get(key)
             if type(value) is int and 0 <= value <= 10**9:
@@ -178,6 +186,11 @@ def _regressions(old: dict, new: dict) -> list[str]:
             flags.append(f"文字裁切从 {prior} 项增至 {current} 项")
         elif key == "ink_contacts" and current > prior and old.get("ink_measured") == new.get("ink_measured"):
             flags.append(f"相同检测数量下，环周字形接触从 {prior} 对增至 {current} 对")
+        elif (key == "names_in_own_slot" and current < prior and old.get("measured_names") == new.get("measured_names")):
+            flags.append(f"名称基线对准本格的数量从 {prior} 降至 {current}，请检查避让是否造成错位")
+        elif (key == "possible_radial_slots" and current < prior
+              and all(old.get(k) == new.get(k) for k in ("grid_id", "cells_measured", "ray_basis"))):
+            flags.append(f"同一圈格子中有名称指向的格数从 {prior} 降至 {current}，先核实引线和标注规则")
         elif key in _DIMENSIONS and 100 >= prior >= current + 15:
             flags.append(f"{_DIMENSIONS[key]}评分从 {prior} 降至 {current}，需目视复核")
     return flags

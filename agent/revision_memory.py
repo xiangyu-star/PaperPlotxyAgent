@@ -308,7 +308,18 @@ class RevisionMemory:
                     return (f"本稿 {measured} 个可测名称中，{measured-inside} 个基线未指向自己的导出格。"
                             "先核实表、图及名称键是否一致。若要求逐格对应，保留格中心角，沿半径错排，"
                             "同时检查组合标注。不要通过移动文字到隔壁格子来消除相交。")
-            inferred = coverage.get("conditional_grid_alignment")
+            vector = coverage.get("pdf_cell_allocation")
+            vector = vector if isinstance(vector, dict) else {}
+            occupied = vector.get("radial_occupancy")
+            if isinstance(occupied, dict) and not isinstance(placed, dict):
+                cells, seen, measured = (occupied.get(k) for k in (
+                    "cells", "cells_with_possible_ray", "measured_names"))
+                if (all(type(v) is int for v in (cells, seen, measured))
+                        and 24 <= cells == measured <= 3000 and 0 <= seen < .95*cells):
+                    return (f"同一份 PDF 的 {cells} 个格子中，至少 {cells-seen} 个没有任何名称基线指向。"
+                            "这只说明排布需核查，不能据此判断缺数据。检查是否有引线、共享标签或非径向标注。"
+                            "若名称应逐格对应，固定格中心角，只调整径向排布，比较时不要只看碰撞总数。")
+            inferred = vector.get("conditional_name_alignment") or coverage.get("conditional_grid_alignment")
             if isinstance(inferred, dict):
                 n, fits, aligned = (inferred.get(k) for k in (
                     "measured_names", "ordered_pattern_fits", "best_rays_over_cells"))

@@ -815,6 +815,8 @@ def compare_label_layouts(baseline: Path, candidates: list[Path]) -> dict:
     from collections import Counter
     from statistics import median
     import pymupdf
+    from tools.vector_ring import occupancy_summary
+    from tools.signed_input import signed_input
 
     def profile(path):
         with pymupdf.open(path) as doc:
@@ -849,6 +851,48 @@ def compare_label_layouts(baseline: Path, candidates: list[Path]) -> dict:
                 "radial_ink_contacts": ink.get("contact_count") if measured else None}
 
     original = warnings(base_audit)
+    active = baseline.absolute()
+    package = active.parent.parent
+    grid = occupancy_summary(base_audit.get("membership_coverage"))
+    if (not grid or active != package / "example_output/preview.pdf" or package.name != "package"
+            or active.resolve() != active):
+        grid = {}
+
+    def same_grid(candidate):
+        """Check temporary PDFs against the *same* input; never read their sidecars."""
+        if not grid:
+            return {}
+        try:
+            target = candidate.absolute()
+            if (target.resolve(strict=True) != target or not target.is_relative_to(package.parent / "_work")
+                    or target.stat().st_nlink != 1 or target.stat().st_size > 16 << 20):
+                return {}
+            with pymupdf.open(target) as doc:
+                painted = []
+                _trace_directions(doc[0], painted)
+            if not painted:
+                return {}
+            trial = signed_input(package / "example_input", [r["text"] for r in painted],
+                                 pdf=target, painted=painted)
+            match = occupancy_summary(trial)
+            if (not match or match["grid_id"] != grid["grid_id"]
+                    or match["cells_measured"] != grid["cells_measured"]):
+                return {}
+            return {"cells_measured": grid["cells_measured"],
+                    "possible_radial_slots": match["possible_radial_slots"],
+                    "baseline_possible_radial_slots": grid["possible_radial_slots"]}
+        except (OSError, ValueError, RuntimeError, TypeError, KeyError):
+            return {}
+
+    # Compare like with like. An active report can use line extraction, but
+    # independent proof PDFs are measured from isolated paint operations.
+    if grid and grid["ray_basis"] != "paint_runs":
+        with pymupdf.open(active) as doc:
+            runs = []
+            _trace_directions(doc[0], runs)
+        from_spans = occupancy_summary(signed_input(package / "example_input", [r["text"] for r in runs],
+                                                   pdf=active, painted=runs)) if runs else {}
+        grid = from_spans if from_spans.get("grid_id") == grid["grid_id"] else {}
     results = []
     for index, path in enumerate(candidates):
         try:
@@ -863,6 +907,7 @@ def compare_label_layouts(baseline: Path, candidates: list[Path]) -> dict:
             results.append({
                 "candidate": index, "file": path.name, "collisions": collisions, "clipped": clipped,
                 **warnings(audit),
+                **(same_grid(path) if not missing and extent == page else {}),
                 "missing_glyphs": missing, "extra_glyphs": sum(added.values()),
                 "removed_characters": dict(removed.most_common(12)),
                 "added_characters": dict(added.most_common(12)),
@@ -880,6 +925,8 @@ def compare_label_layouts(baseline: Path, candidates: list[Path]) -> dict:
     # Keep all candidates visible, but only recommend a strict improvement.
     def improves(row):
         if not row["comparable"]:
+            return False
+        if row.get("possible_radial_slots", 0) < row.get("baseline_possible_radial_slots", 0):
             return False
         old_ink, new_ink = original["radial_ink_contacts"], row["radial_ink_contacts"]
         if old_ink is not None and (new_ink is None or new_ink > old_ink):
@@ -915,6 +962,8 @@ def compare_label_layouts(baseline: Path, candidates: list[Path]) -> dict:
             "baseline_collisions": base_audit["collision_count"], "baseline_clipped": base_audit["clipped_count"],
             "note": "Zero-based input index. Character deltas show up to 12 types per direction. "
                     "Check sign, case, decimal and exponent changes against the source before choosing a layout. "
+                    "Possible radial slots count cells reached by any name ray on unchanged grids. "
+                    "Fewer occupied cells are not recommended. Inspect leaders and mark associations. "
                     "Glyph counts alone cannot establish label identity. "
                     "Reduced measurement coverage is not evidence of better spacing. "
                     "Check label identity, order, plot size and readability against the original. "
