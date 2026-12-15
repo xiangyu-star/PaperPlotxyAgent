@@ -247,7 +247,20 @@ def _baseline_runs(line: dict, direction: tuple[float, float], trace_dirs=None):
                 # Require an actual step perpendicular to the baseline too.
                 turned = traced and ux * traced[0] + uy * traced[1] < _SAME_DIRECTION
                 tolerance = (0.2 if similar_size or turned else 0.75) * max(size, base_size)
-                if base_size and abs(baseline - base_line) > max(0.1, tolerance):
+                # A numeric tick and a larger heading can be collinear. MuPDF
+                # may join their *separate* paint operations with an inferred
+                # space. Extending the numeral's box over the heading and its
+                # superscripts creates a false collision with a neighbouring
+                # tick. Never split a literal space or a tight inline script.
+                after_tick = False
+                if (run and not similar_size and size > base_size and char["c"].isalpha()
+                        and run[-1].get("synthetic") and run[-1]["c"].isspace()):
+                    sx, sy = run[-1]["origin"]
+                    after_tick = ((x - sx) * ux + (y - sy) * uy >= .4 * size
+                                  and _is_numeric_tick("".join(c["c"] for c in run[:-1])))
+                if base_size and (after_tick or abs(baseline - base_line) > max(0.1, tolerance)):
+                    if after_tick:
+                        run.pop()
                     yield run
                     run = []
                     base_size = 0.0

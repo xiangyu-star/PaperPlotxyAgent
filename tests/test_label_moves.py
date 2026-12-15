@@ -33,6 +33,36 @@ class LabelMoves(unittest.TestCase):
                   span("fold", 19, 10), span("x", 39, 7, 7), span("0", 42, 4)]
         self.assertEqual(runs(inline, (1, 0)), ["Log2foldx", "0"])
 
+    def test_tick_next_to_heading_does_not_inherit_the_heading_height(self):
+        def read(space=True, gap=5, size=11, text="250"):
+            parts = [
+                {"size": 7., "chars": [{"c": c, "origin": (40, 50 + i * 4)} for i, c in enumerate(text)]},
+                {"size": size, "chars": [{"c": " ", "origin": (40, 62), "synthetic": space}]},
+                {"size": size, "chars": [{"c": c, "origin": (40, 62 + gap + i * 6)} for i, c in enumerate("Signal")]},
+                {"size": 6., "chars": [{"c": "+", "origin": (43, 98 + gap)}]},
+            ]
+            return ["".join(c["c"] for c in run) for run in _baseline_runs({"spans": parts}, (0, 1))]
+        self.assertEqual(read(), ["250", "Signal+"])
+        self.assertEqual(read(space=False), ["250 Signal+"])
+        self.assertEqual(read(gap=2), ["250 Signal+"])
+        self.assertEqual(read(size=7), ["250 Signal+"])
+        self.assertEqual(read(text="Log"), ["Log Signal+"])
+
+    def test_adjacent_vertical_scale_and_title_remain_distinct_on_pdf(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "vertical.pdf"
+            for other_x, expected in ((54, 0), (58, 1)):
+                with self.subTest(other_x=other_x), pymupdf.open() as doc:
+                    page = doc.new_page(width=160, height=180)
+                    page.insert_text((60, 30), "250", fontsize=7, rotate=270)
+                    end = 30 + pymupdf.get_text_length("250", fontsize=7)
+                    page.insert_text((60, end + 5), "Signal", fontsize=11, rotate=270)
+                    page.insert_text((other_x, 31), "0", fontsize=7, rotate=270)
+                    doc.save(path)
+                    result = audit_pdf_text_collisions(path)
+                    self.assertEqual(result["total_labels"], 3)
+                    self.assertEqual(result["collision_count"], expected)
+
     @unittest.skipUnless(hasattr(pymupdf, "TEXT_ACCURATE_BBOXES"), "requires glyph bounds")
     def test_distant_descender_does_not_raise_a_false_collision(self):
         with tempfile.TemporaryDirectory() as folder:
