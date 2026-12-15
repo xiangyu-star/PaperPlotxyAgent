@@ -769,6 +769,13 @@ def critique_figure_pair(
                 "individual cells. For any proposed reflow, check its feasibility at the current data "
                 "density with the required labels, original ordering, readable sizes and zero collisions.")
         if text_audit.get("membership_coverage"):
+            if text_audit["membership_coverage"].get("matched_direction_counts"):
+                user_prompt += (
+                    "\nmatched_direction_counts verifies only the number of input rows by source and direction. "
+                    "input_endpoint_examples describe widths declared in those same input rows. Neither checks "
+                    "the paper's measurements, the intended formula, individual link paths or actual visibility. "
+                    "Compare the drawing with the current inputs under the supported mapping. Separate changes "
+                    "in count-dependent spans and ribbon density from incorrect widths or misplaced labels.")
             if text_audit["membership_coverage"].get("conditional_grid_alignment"):
                 user_prompt += (
                     "\nconditional_grid_alignment compares this draft's PDF text rays with its own PNG cells. "

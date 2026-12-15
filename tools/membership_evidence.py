@@ -332,6 +332,16 @@ def _angular_evidence(exports, edges, marks, runs, center):
     return result
 
 
+def _input_coverage(pdf, labels, runs, center, expected_edges=None):
+    rays = defaultdict(list)
+    if runs and center is not None:
+        for run in runs:
+            if (bearing := _ray(run, center)) is not None:
+                rays[_label_key(run["text"])].append(bearing)
+    return signed_input(pdf.parent.parent / "example_input", labels, rays=rays,
+                        preview=pdf.with_suffix(".png"), expected_edges=expected_edges)
+
+
 def membership_evidence(pdf: Path, labels: list[str], *, runs=None, center=None) -> dict:
     """Return bounded aggregate diagnostics only for a comparable pair of tables."""
     try:
@@ -346,13 +356,7 @@ def membership_evidence(pdf: Path, labels: list[str], *, runs=None, center=None)
         if not links:
             # Copied result matrices do not attest to rendered edges. We can
             # still measure names on the page against a corroborated input.
-            rays = defaultdict(list)
-            if runs and center is not None:
-                for run in runs:
-                    if (bearing := _ray(run, center)) is not None:
-                        rays[_label_key(run["text"])].append(bearing)
-            return signed_input(package / "example_input", labels, rays=rays,
-                                preview=pdf.with_suffix(".png"))
+            return _input_coverage(pdf, labels, runs, center)
         if len(links) != 1:
             return {}
         edge_table, actual = links[0]
@@ -394,6 +398,14 @@ def membership_evidence(pdf: Path, labels: list[str], *, runs=None, center=None)
                 check = {}
             if check:
                 summary["angular_alignment"] = check
+            else:
+                # A matching long edge export need not include slot angles.
+                # It must not suppress the independent PNG-to-PDF check.
+                extra = _input_coverage(pdf, labels, runs, center, expected_edges=edges)
+                for name in ("conditional_grid_alignment", "matched_direction_counts", "equal_total_item_width",
+                             "input_item_weight", "input_endpoint_examples"):
+                    if name in extra:
+                        summary[name] = extra[name]
         return summary
     except (OSError, RuntimeError, TypeError, ValueError, IndexError):
         return {}

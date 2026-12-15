@@ -5,6 +5,7 @@ Integer codes other than explicit signs require an independent pattern key.
 Only aggregate diagnostics leave this module.
 """
 from collections import Counter
+import math
 from pathlib import Path
 import re
 
@@ -102,6 +103,10 @@ def _directions(fields, records, sources, tables):
         return None
     if hints and len(set(signed)) != len(hints):
         return None
+    return _describe(names, signed, keys, sources, bool(hints))
+
+
+def _describe(names, signed, keys, sources, corroborated):
     totals = [Counter(column) for column in zip(*signed)]
     if any(col[1] > sources[key][0] or col[-1] > sources[key][1] for key, col in zip(keys, totals)):
         return None
@@ -110,30 +115,127 @@ def _directions(fields, records, sources, tables):
     side = [int(sum(row) <= 0) for row in signed]
     if set(side) != {0, 1}:
         return None
-    return names, signed, {
-        "input_items": len(records), "input_signed_links": sum(sum(map(abs, v)) for v in signed),
+    return names, signed, keys, {
+        "input_items": len(names), "input_signed_links": sum(sum(map(abs, v)) for v in signed),
         "input_patterns": len(set(signed)), "sources": len(keys),
         "items_by_net_sign": [side.count(i) for i in (0, 1)],
-        "directions_cross_checked": bool(hints),
+        "directions_cross_checked": corroborated,
         "observed_degrees": sorted({sum(map(abs, v)) for v in signed}),
         "whole_source_counts": [sum(t) for t in zip(*sources.values())],
-        "unlinked_counts": [sum(sources[k][i]-c[sgn] for k,c in zip(keys,totals))
-                            for i,sgn in enumerate((1,-1))],
+        "unlinked_counts": [sum(sources[k][i] - c[sgn] for k, c in zip(keys, totals))
+                            for i, sgn in enumerate((1, -1))],
     }
 
 
-def signed_input(folder: Path, labels=None, *, rays=None, preview=None) -> dict:
+def _side(value):
+    return {"up": 1, "down": -1, "positive": 1, "negative": -1, "1": 1, "+1": 1, "-1": -1}.get(
+        value.casefold())
+
+
+def _long_counts(fields, rows):
+    """A full and a displayed count for each named source and direction."""
+    if not 4 <= len(rows) <= 24:
+        return None
+    idx = [_one(fields, part) for part in (_SOURCE, {"sign", "direction"},
+           {"total", "n_total", "selected", "source_total"}, {"n_overlap", "n_visible", "displayed", "n_links"})]
+    if None in idx:
+        return None
+    counts = {}
+    for row in rows:
+        key, raw, whole, visible = (row[i] for i in idx)
+        sign = _side(raw)
+        if (not sign or not key or key.casefold() in {"na", "null"} or key != key.strip() or (key, sign) in counts
+                or not all(re.fullmatch("[0-9]{1,12}", v) for v in (whole, visible))
+                or int(visible) > int(whole)):
+            return None
+        counts[key, sign] = int(whole), int(visible)
+    keys = list(dict.fromkeys(k for k, _ in counts))
+    if len(counts) == 2 * len(keys):
+        return keys, counts
+
+
+def _long_edges(fields, rows, counts):
+    """Require unique memberships and reconcile every source, including zero cells."""
+    keys, totals = counts
+    idx = [_one(fields, part) for part in (_ID, _SOURCE, {"sign", "direction"})]
+    if None in idx:
+        return None
+    degree = _one(fields, {"degree", "n_links", "n_sources"})
+    widths = [_one(fields, options) for options in ({"source_width", "from_width"},
+              {"item_width", "target_width", "to_width", "gene_width", "member_width"})]
+    coded, observed = {}, Counter()
+    for row in rows:
+        name, source, raw = (row[i] for i in idx)
+        sign = _side(raw)
+        if ((source, sign) not in totals or not name or name != name.strip()
+                or name.casefold() in {"na", "null"} or not any(c.isalpha() for c in name)):
+            return None
+        i = keys.index(source)
+        vector = coded.setdefault(name, [0] * len(keys))
+        if vector[i]:
+            return None
+        vector[i] = sign
+        observed[source, sign] += 1
+    if not 12 <= len(coded) <= 5000 or any(observed[k] != pair[1] for k, pair in totals.items()):
+        return None
+    whole = {k: (totals[k, 1][0], totals[k, -1][0]) for k in keys}
+    values = [tuple(v) for v in coded.values()]
+    result = _describe(list(coded), values, keys, whole, False)
+    if not result:
+        return None
+    diagnostics = result[-1]
+    diagnostics["matched_direction_counts"] = len(totals)
+    examples = {}
+    for row in rows:
+        n = sum(map(abs, coded[row[idx[0]]]))
+        if degree is not None and row[degree] != str(n):
+            return None
+        present = [float(row[i]) for i in widths if i is not None]
+        if not all(0 < v <= 1e100 for v in present):
+            return None
+        if len(present) != 2:
+            continue
+        a, b = present
+        first = examples.setdefault(n, (a, b))
+        if not (math.isclose(a, first[0], rel_tol=1e-8) and math.isclose(b, first[1], rel_tol=1e-8)):
+            diagnostics["equal_total_item_width"] = False
+    if examples and "equal_total_item_width" not in diagnostics:
+        degree0, (a0, b0) = next(iter(examples.items()))
+        total = degree0 * b0 / a0
+        equal = (0 < total <= 1e7 and all(math.isclose(a, a0, rel_tol=1e-8)
+                 and math.isclose(n * b / a, total, rel_tol=1e-8) for n, (a, b) in examples.items()))
+        diagnostics["equal_total_item_width"] = equal
+        if equal:
+            diagnostics["input_item_weight"] = float(f"{total:.10g}")
+            diagnostics["input_endpoint_examples"] = [
+                {"degree": n, "source_width": a, "item_width": b} for n, (a, b) in sorted(examples.items())]
+    return result
+
+
+def signed_input(folder: Path, labels=None, *, rays=None, preview=None, expected_edges=None) -> dict:
     """Abstain on multiple candidate tables or ambiguous directional coding."""
     try:
         tables = list(_tables(folder, display_columns=True))
         counts = [v for _, fields, rows in tables if (v := _source_counts(fields, rows))]
-        if len(counts) != 1:
+        long_counts = [v for _, fields, rows in tables if (v := _long_counts(fields, rows))]
+        if len(counts) + len(long_counts) != 1:
             return {}
-        candidates = [result for _, fields, rows in tables
-                      if (result := _directions(fields, rows, counts[0], tables))]
+        if counts:
+            candidates = [result for _, fields, rows in tables
+                          if (result := _directions(fields, rows, counts[0], tables))]
+        else:
+            candidates = [result for _, fields, rows in tables
+                          if (result := _long_edges(fields, rows, long_counts[0]))]
         if len(candidates) != 1:
             return {}
-        names, signs, diagnostics = candidates[0]
+        names, signs, keys, diagnostics = candidates[0]
+        if expected_edges is not None:
+            # Equal dimensions and matching margins cannot rule out an item
+            # swap. Require the exact signed relation before attaching evidence.
+            observed = {(item, source): sign for item, vector in zip(names, signs)
+                        for source, sign in zip(keys, vector) if sign}
+            if observed != expected_edges:
+                return {}
         if labels is not None:
             identifiers = {k.replace("\u2212", "-") for k in names}
             if len(identifiers) != len(names):
@@ -145,5 +247,44 @@ def signed_input(folder: Path, labels=None, *, rays=None, preview=None) -> dict:
                 if placement := grid_attachment(preview, rays, names, signs):
                     diagnostics["conditional_grid_alignment"] = placement
         return diagnostics
-    except (OSError, RuntimeError, ValueError, KeyError, TypeError, IndexError):
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError, IndexError, ArithmeticError):
         return {}
+
+
+def prepared_layout(work: Path, family: str) -> dict:
+    """Offer a compatible first implementation before custom backend work starts.
+
+    Limit this to the current job's direct derivation folders. File names and
+    memberships stay local. No chart family is inferred from tables alone.
+    """
+    from tools.column_profile import table_stamps
+    if not isinstance(family, str) or not re.search(
+            r"(?<![A-Za-z])(?:circos|chords?|chorddiagram|circlize)(?![A-Za-z])|弦图", family, re.I):
+        return {}
+    folders = Counter(p.parent for p in table_stamps(work) if p.is_relative_to(work)
+                      and p.suffix.lower() in {".tsv", ".csv"})
+    suitable = [p for p, number in folders.items() if number >= 2]
+    if not 1 <= len(suitable) <= 6:
+        return {}
+    options = [report for folder in suitable if (report := signed_input(folder))]
+    if len(options) != 1:
+        return {}
+    return options[0]
+
+
+def layout_options(report: dict) -> str:
+    """A table-based capability hint, never an author method or review result."""
+    if report.get("equal_total_item_width") is False:
+        return ("The declared endpoints do not share a single equal-item scale. Verify the width units "
+                "against the source and retain the applicable variable-width renderer. Do not average weights.")
+    detail = ("input_endpoint_examples are per-edge pairs from the current tables, not the paper. Compare them "
+              "with the author's final call before using settings.endpoint_examples. "
+              if report.get("input_endpoint_examples") else
+              "Compute widths at each observed degree from the author's final call. ")
+    return ("The signed memberships and source counts reconcile. This does not establish the chart type. "
+            + detail + "For two source banks and equal total item widths, first render a full candidate with "
+            "configure_membership_chords(settings=...) on an empty scaffold, before hand-writing the controls. "
+            "It includes editable R functions, 100 controls, fixed-angle label packing, both endpoint tables "
+            "and exports. Read radial_layout for the input format, source offsets and edge order. Check the "
+            "actual source, statistics and reference. For an existing backend use trial_only. If the author "
+            "layout requires a different encoding, preserve it and check name-to-cell angles separately.")

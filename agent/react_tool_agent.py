@@ -68,7 +68,7 @@ from tools.reference_outline import outline_issues, parameter_table_issues, refe
 from tools.visual_critic import critique_figure_pair, orientation_check
 from tools.visual_candidates import matches_review_inputs
 from tools.column_profile import changed_key_profiles, first_column_profile, table_stamps
-from tools.signed_input import signed_input
+from tools.signed_input import layout_options, prepared_layout, signed_input
 from tools.pdf_text_audit import audit_pdf_text_collisions, compare_label_layouts
 from tools.table_witness import build_witness, current_witness
 from agent.step_budget import PREVIEW_PDF, PREVIEW_PNG, REFERENCE_PNG, StepBudget
@@ -1383,14 +1383,7 @@ def build_default_registry(
                     layout = signed_input(inputs)
                     if layout:
                         diagnostics["input_layout"] = layout
-                        diagnostics["layout_options"] = (
-                            "Directional source counts and a signed matrix agree structurally. This does not "
-                            "identify the plot. For two-bank chords, check the author mapping, ordering, "
-                            "per-edge formula at each observed degree and treatment of unlinked counts. "
-                            "For equal total item weights, test configure_membership_chords(settings=...) "
-                            "on a blank scaffold first. It supplies standalone controls, layout, export and "
-                            "label packing. Use trial_only for a custom implementation. For different "
-                            "semantics keep the appropriate renderer. Do not replace statistics or labels.")
+                        diagnostics["layout_options"] = layout_options(layout)
             if not proc.returncode and current_preview and current_preview != previous_preview:
                 pdf = current_preview[0]
                 diagnostics["render_command_seconds"] = round(elapsed, 2)
@@ -1544,6 +1537,10 @@ def build_default_registry(
                 notes = drawing_plan.save(registry.active_work, layout_plan)
             if signed_membership is not None and registry.active_work is not None:
                 notes["membership_backend"] = _membership_backend(settings=signed_membership)
+            elif (registry.active_work is not None and language == "R" and delivery_profile == "compact"
+                  and (layout := prepared_layout(registry.active_work, plot_family))):
+                notes["prepared_input_layout"] = layout
+                notes["layout_options"] = layout_options(layout)
         return {
             **notes,
             "package_dir": str(dest),

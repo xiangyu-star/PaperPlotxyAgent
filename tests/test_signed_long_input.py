@@ -1,0 +1,152 @@
+"""Use a long membership table only when its independent margins reconcile."""
+import json
+from pathlib import Path
+import shutil
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+from agent.react_tool_agent import build_default_registry
+from tools.membership_evidence import membership_evidence
+from tools.signed_input import layout_options, prepared_layout, signed_input
+
+
+class SignedLongInputTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.work = self.root / "jobs/demo/_work"
+        self.data = self.work / "stage1"
+        self.data.mkdir(parents=True)
+        self.counts = self.data / "x.csv"
+        self.counts.write_text("source,direction,selected,n_visible\n"
+                               "A,up,10,6\nA,down,9,6\nB,down,8,6\nB,up,7,6\nC,up,14,6\nC,down,5,0\n")
+        self.table = self.data / "y.csv"
+        self.labels = [f"Private{i}" for i in range(12)]
+        self.content = "feature,source,direction,degree,source_width,target_width\n" + "".join(
+            f"{key},{source},{'positive' if i < 6 else '-1'},{3 if i < 6 else 2},2,{12 if i < 6 else 18}\n"
+            for i, key in enumerate(self.labels) for source in ("ABC" if i < 6 else "AB"))
+        self.table.write_text(self.content)
+
+    def test_input_widths_use_both_ends_and_all_observed_degrees(self):
+        report = signed_input(self.data)
+        self.assertEqual(report["items_by_net_sign"], [6, 6])
+        self.assertEqual(report["input_signed_links"], 30)
+        self.assertEqual(report["input_patterns"], 2)
+        self.assertEqual(report["whole_source_counts"], [31, 22])
+        self.assertEqual(report["unlinked_counts"], [13, 10])
+        self.assertEqual(report["matched_direction_counts"], 6)
+        self.assertFalse(report["directions_cross_checked"])
+        self.assertEqual(report["input_item_weight"], 18)
+        self.assertTrue(report["equal_total_item_width"])
+        self.assertEqual(report["input_endpoint_examples"],
+                         [{"degree": 2, "source_width": 2, "item_width": 18},
+                          {"degree": 3, "source_width": 2, "item_width": 12}])
+        self.assertNotIn("Private", repr(report))
+        self.assertNotIn("passed", report)
+        self.assertIn("endpoint_examples", layout_options(report))
+
+    def test_unknown_units_and_variable_widths_do_not_generate_a_shared_scale(self):
+        for variant in (self.content.replace("2,18", "2,20"), self.content.replace("2,12", "2,6", 1),
+                        self.content.replace("2,18", "3,27")):
+            self.table.write_text(variant)
+            result = signed_input(self.data)
+            self.assertFalse(result["equal_total_item_width"])
+            self.assertNotIn("input_item_weight", result)
+            self.assertNotIn("input_endpoint_examples", result)
+            self.assertNotIn("configure_membership_chords", layout_options(result))
+        self.table.write_text("\n".join(",".join(r.split(",")[:3]) for r in self.content.splitlines()))
+        report = signed_input(self.data)
+        self.assertEqual(report["input_items"], 12)
+        self.assertNotIn("equal_total_item_width", report)
+        self.assertIn("Compute widths", layout_options(report))
+
+    def test_bad_rows_abstain_including_zero_directions_and_undefined_units(self):
+        for variant in (self.content + self.content.splitlines()[1] + "\n",
+                        self.content.replace("A,positive", "B,positive", 1),
+                        self.content.replace(",3,2,12", ",2,2,12", 1),
+                        self.content.replace("positive", "both", 1),
+                        self.content.replace("2,12", "2,NaN", 1),
+                        self.content.replace("2,12", "inf,12", 1),
+                        self.content.replace("2,12", "0,12", 1)):
+            self.table.write_text(variant)
+            self.assertEqual(signed_input(self.data), {})
+        self.table.write_text(self.content)
+        content = self.counts.read_text()
+        for variant in (content.replace("5,0", "5,1"), content.replace("C,down,5,0\n", ""),
+                        content.replace("14,6", "5,6"), content.replace("A,down", "A,up")):
+            self.counts.write_text(variant)
+            self.assertEqual(signed_input(self.data), {})
+        self.counts.write_text(content)
+        shutil.copyfile(self.table, self.data / "second.csv")
+        self.assertFalse(signed_input(self.data))
+
+    def test_only_explicit_families_and_one_preparation_in_this_job(self):
+        for family in ("signed_circos", "diverging-chord", "circlize", "双向弦图"):
+            self.assertEqual(prepared_layout(self.work, family)["input_items"], 12)
+        for family in ("embedding", "scatter", "chordate", "circosity", "circular", None):
+            self.assertFalse(prepared_layout(self.work, family))
+        for folder in ("repo", "stage1repo", "stage1/derived", "archive", "stage123"):
+            dest = self.work / folder
+            dest.mkdir()
+            for path in (self.counts, self.table):
+                shutil.copyfile(path, dest / path.name)
+        sibling = self.root / "jobs/other/_work"
+        sibling.mkdir(parents=True)
+        self.assertFalse(prepared_layout(sibling, "chord"))
+        self.assertTrue(prepared_layout(self.work, "chord"))
+        shutil.copytree(self.data, self.work / "derived")
+        self.assertFalse(prepared_layout(self.work, "chord"))
+
+    @patch("agent.react_tool_agent.BackendSkillBridge.run_new_case")
+    def test_scaffold_returns_advisory_before_an_implementation_is_written(self, run):
+        skill = self.root / ".agents/skills/paper-figure-reproduction-backend"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").touch()
+        registry = build_default_registry(self.root, provider=Mock())
+        registry.active_work = self.work
+        run.return_value = dict(returncode=0, passed=True, stdout="", stderr="")
+
+        def scaffold(language="R", family="chord"):
+            return json.loads(registry.execute("scaffold_backend_case", dict(
+                case_name="demo", paper="Test", doi="example", panel="Fig. 1",
+                language=language, plot_family=family)))
+
+        report = scaffold()
+        self.assertIn("configure_membership_chords", report["layout_options"])
+        self.assertEqual(report["prepared_input_layout"]["input_item_weight"], 18)
+        self.assertNotIn("Private", repr(report))
+        self.assertNotIn("layout_options", scaffold(family="dot"))
+        self.assertNotIn("layout_options", scaffold(language="Python"))
+        run.return_value.update(passed=False, returncode=1)
+        self.assertNotIn("layout_options", scaffold())
+
+    @patch("tools.signed_input.grid_attachment", return_value={"ordered_pattern_fits": 1})
+    def test_matching_exports_keep_coverage_without_claiming_rendered_coordinates(self, attach):
+        pkg = self.work.parent / "package"
+        shutil.copytree(self.data, pkg / "example_input")
+        out = pkg / "example_output"
+        out.mkdir()
+        pdf = out / "preview.pdf"
+        pdf.touch()
+        edges = out / "links.csv"
+        edges.write_text(self.content)
+        runs = [dict(text=k, dir=(1, 0), bbox=(3, -1, 9, 1)) for k in self.labels]
+        result = membership_evidence(pdf, self.labels, runs=runs, center=(0, 0))
+        self.assertEqual(result["conditional_grid_alignment"]["ordered_pattern_fits"], 1)
+        self.assertEqual(result["input_item_weight"], 18)
+        self.assertEqual(result["signed_links_matched_in_export"], 30)
+        self.assertNotIn("angular_alignment", result)
+        self.assertNotIn("endpoint_allocation", result)
+        changed = self.content.replace("Private0,A,positive", "Private0,A,-1").replace(
+            "Private6,A,-1", "Private6,A,positive")
+        edges.write_text(changed)
+        result = membership_evidence(pdf, self.labels, runs=runs, center=(0, 0))
+        self.assertEqual(result["signed_links_matched_in_export"], 28)
+        self.assertNotIn("conditional_grid_alignment", result)
+        self.assertNotIn("matched_direction_counts", result)
+        attach.assert_called_once()
+        swapped = {(v[0], v[1]): (1 if v[2] == "positive" else -1)
+                   for v in (row.split(",") for row in changed.splitlines()[1:])}
+        self.assertFalse(signed_input(self.data, expected_edges=swapped))

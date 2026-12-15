@@ -15,7 +15,7 @@ _MAX_ROWS = 100_000
 _NUMERIC = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?", re.ASCII)
 _KEY_NAME = re.compile(r"(?:(?:gene|protein|item|feature|entity|sample|subject|member|target)[._ -]?)?"
                        r"(?:id|identifier|symbol|name|key|label)|gene|feature|member|item", re.I)
-_WORK_TABLES = re.compile(r"(?:(?:stage|step|phase)[0-9]+[-_])?"
+_WORK_TABLES = re.compile(r"(?:stage|step|phase)[0-9]{1,2}|(?:(?:stage|step|phase)[0-9]+[-_])?"
                           r"(?:analysis|data|derived|prepared|processed|reconstructed|results|statistics|layers|"
                           r"tables|intermediate|inputs|normalized)(?:[-_](?:data|tables|inputs|layers))?", re.I)
 
