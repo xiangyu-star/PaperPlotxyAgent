@@ -3,13 +3,13 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from PIL import Image, ImageDraw, ImageOps
 
 from tools.radial_fidelity import radial_fidelity
 from tools.radial_layout import ring_comparison
-from tools.visual_critic import SCORE_FLOORS, critique_figure_pair
+from tools.visual_critic import SCORE_FLOORS, _perimeter_grid, critique_figure_pair
 
 
 def chart(size=400, radius=.32, colors=("red", "orange", "green", "blue"), *, ellipse=1., center=.5):
@@ -59,6 +59,61 @@ class RadialFidelityTests(unittest.TestCase):
         self.assertAlmostEqual(result["radius_ratio"], 1, delta=.02)
         self.assertEqual(len(result["warnings"]), 1)
         self.assertIn("switch sides", result["warnings"][0])
+
+    def test_perimeter_keeps_side_order_and_relative_scale_at_different_resolutions(self):
+        dense = {"available": True, "radial_capacity": {"radial_labels": 72}}
+        with tempfile.TemporaryDirectory() as tmp:
+            a, b, out = (Path(tmp)/name for name in ("a.png", "b.png", "out.png"))
+            fits = {}
+            for name, size, path in [("reference", 800, b), ("generated", 1600, a)]:
+                frame = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+                draw = ImageDraw.Draw(frame)
+                r = int(.4*size)
+                for dx, dy, color in [(0, -1, "red"), (1, 0, "blue"), (0, 1, "yellow"), (-1, 0, "green")]:
+                    x, y = size//2 + dx*r, size//2 + dy*r
+                    pad = size // (100 if name == "generated" else 50)
+                    draw.rectangle([x-pad, y-pad, x+pad-1, y+pad-1], fill=color)
+                frame.save(path)
+                fits[name] = {**fitted(), "radii_px_xy": [r, r]}
+            for audit, geo in [({}, fits), (dense, {}), (dense, {"generated": fitted()}),
+                               ({"available": True, "radial_capacity": {"radial_labels": 20}}, fits),
+                               (dense, {**fits, "reference": {**fitted(), "radii_px_xy": [999, 222]}})]:
+                self.assertIsNone(_perimeter_grid(a, b, geo, audit, out))
+                self.assertFalse(out.exists())
+            self.assertEqual(_perimeter_grid(a, b, fits, dense, out), str(out))
+            with Image.open(out) as grid:
+                self.assertLessEqual(max(grid.size), 1800)
+                # The crops end at the edge of the page and use one scale
+                # for both pages, even with a 2x raster export.
+                centers = [(220, 200), (1128, 248), (220, 754), (1032, 706)]
+                colors = [(255, 0, 0), (0, 0, 255), (255, 255, 0), (0, 128, 0)]
+                for (x, y), color in zip(centers, colors):
+                    self.assertEqual(grid.getpixel((x, y)), color)
+                    self.assertEqual(grid.getpixel((x+430, y)), color)
+                    self.assertEqual(grid.getpixel((x+24, y)), (255, 255, 255))
+                    self.assertEqual(grid.getpixel((x+430+24, y)), color)
+
+    def test_dense_comparison_attaches_perimeter_to_existing_critique_only(self):
+        reviewer = Mock()
+        reviewer.analyze_images_prompt.return_value = json.dumps({
+            "overall_score": 96, "verdict": "PASS", "blocking_defects": [],
+            "dimension_scores": {k: 96 for k in SCORE_FLOORS}})
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ref, preview = root / "ref.png", root / "preview.png"
+            chart(840).save(ref)
+            chart(980).save(preview)
+            preview.with_suffix(".pdf").touch()
+            audit = {"available": True, "radial_capacity": {"radial_labels": 80}, "total_labels": 92}
+            with patch("tools.visual_critic.audit_pdf_text_collisions", return_value=audit):
+                result = critique_figure_pair(reviewer, preview, ref, root / "audit")
+            reviewer.analyze_images_prompt.assert_called_once()
+            detail = result["artifacts"]["perimeter_grid"]
+            self.assertTrue(Path(detail).is_file())
+            args = reviewer.analyze_images_prompt.call_args.kwargs
+            self.assertIn(detail, [path for label, path in args["image_paths"]])
+            self.assertIn("26%", args["user_prompt"])
+            self.assertEqual(result["verdict"], "PASS")
 
     def test_visual_gate_requires_combined_evidence_even_with_a_high_model_score(self):
         reviewer = Mock()

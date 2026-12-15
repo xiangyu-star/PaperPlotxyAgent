@@ -258,6 +258,61 @@ def _native_crop(raw, canvas_size, box):
     return out
 
 
+def _perimeter_grid(generated, reference, geometry, audit, target):
+    """Pair local type and tracks at the same page width, not the same ring size.
+
+    Global difference crops may all land on the dense interior. Sample the
+    four cardinal edges without unwrapping, rotating or stretching labels.
+    The independent crop centres must not be used to judge overall position.
+    """
+    capacity = audit.get("radial_capacity") or {}
+    observed = capacity.get("radial_labels") if isinstance(capacity, dict) else None
+    if audit.get("available") is not True or type(observed) is not int or observed < 48:
+        return None
+    tile, header, pad = 420, 28, 10
+    block = 2 * tile + pad
+    grid = Image.new("RGB", (2 * block + 3 * pad, 2 * (tile + header) + 3 * pad), "#e5e9ef")
+    draw = ImageDraw.Draw(grid)
+    font = _load_font(15)
+    regions = [("12 o'clock", 0, -1), ("3 o'clock", 1, 0),
+               ("6 o'clock", 0, 1), ("9 o'clock", -1, 0)]
+    for column, (key, filename) in enumerate((("generated", generated), ("reference", reference))):
+        fit = geometry.get(key)
+        if not isinstance(fit, dict) or fit.get("available") is not True:
+            return None
+        try:
+            x, y = map(float, fit["center_pct_xy"])
+            rx, ry = map(float, fit["radii_px_xy"])
+            with Image.open(filename) as src:
+                w, h = src.size
+                if min(w, h) < 600 or w*h > 50_000_000 or not .6 <= w/h <= 1.6:
+                    return None
+                cx, cy = w*x/100, h*y/100
+                if not (w*.2 <= rx <= min(cx, w-cx) and h*.2 <= ry <= min(cy, h-cy)):
+                    return None
+                # A fixed fraction of the *page width* preserves relative type
+                # and stroke size even when the original is slightly oval.
+                span = round(w*.26)
+                for index, (label, dx, dy) in enumerate(regions):
+                    left = max(0, min(w-span, round(cx + dx*rx - span/2)))
+                    top = max(0, min(h-span, round(cy + dy*ry - span/2)))
+                    box = (left, top, left + span, top + span)
+                    part = src.crop(box).convert("RGBA")
+                    white = Image.new("RGB", part.size, "white")
+                    white.paste(part, mask=part.getchannel("A"))
+                    ox = pad + (index % 2)*(block + pad) + column*(tile + pad)
+                    oy = pad + (index // 2)*(tile + header + pad)
+                    draw.text((ox+5, oy+3), f"{label}    {key.upper()}", fill="#25405b", font=font)
+                    grid.paste(white.resize((tile, tile), Image.Resampling.LANCZOS), (ox, oy + header))
+        except (TypeError, ValueError, OSError, KeyError, Image.DecompressionBombError):
+            return None
+    try:
+        grid.save(target)
+    except OSError:
+        return None
+    return str(target)
+
+
 def _thin_ink(rgb):
     """Local two-sided contrast emphasizes strokes over solid data regions."""
     gray = rgb.mean(axis=2)
@@ -679,6 +734,18 @@ def critique_figure_pair(
             ("text_collision_grid (T1-T4 PDF text crops, red boxes locate evidence. CHECK INK and "
              "CHECK CLIP are candidates to verify, not confirmed failures.)", collision_grid_path)
         )
+
+    perimeter = _perimeter_grid(generated_image, reference_image, diff_info["metrics"].get("ring_geometry") or {},
+                                text_audit_summary, round_dir / "perimeter_grid.png")
+    if perimeter:
+        diff_info["artifacts"]["perimeter_grid"] = perimeter
+        image_inputs.append(("Perimeter at 12, 3, 6, 9 o'clock. Each local pair is generated left and reference right.",
+                             perimeter))
+        user_prompt += (
+            "\nEach perimeter crop covers 26% of that page's width, separately centred on the fitted rim. "
+            "Use these for type, tracks, annotation clearance and tick weight. Judge overall position and "
+            "clipping only from the full views and PDF checks. Never treat a crop edge as clipping or infer "
+            "statistical values from visible symbols.")
 
     context = {}
     if source_dir:

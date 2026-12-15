@@ -3477,7 +3477,8 @@ class ReActToolAgent:
                 else:
                     observation = self.registry.execute(fn_name, parsed_args)
                 if budget and budget.stage == "stage2_reconstruction" and not invalid_call:
-                    if fn_name in {"write_job_file", "run_job_script", "compare_label_layouts"}:
+                    if fn_name in {"write_job_file", "run_job_script", "compare_label_layouts",
+                                    "randomize_membership_patterns", "configure_membership_chords"}:
                         try:
                             action = json.loads(observation)
                         except (TypeError, ValueError):

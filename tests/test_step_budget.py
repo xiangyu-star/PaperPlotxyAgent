@@ -893,6 +893,24 @@ class BudgetTests(unittest.TestCase):
                 "text_collision_audit": {"available": True, "collision_count": 0, "clipped_count": 0},
                 **extra}
 
+    def test_revision_memory_receives_successful_registered_plot_and_count_operations(self):
+        agent = self.agent
+        agent._case = self.work.parent
+        agent._budget = budget = StepBudget(stage="stage2_reconstruction")
+        budget.observe_layout(self._scored_review("a", "old"))
+        agent.provider.chat_with_tools.side_effect = [
+            tool_turn(1, "randomize_membership_patterns"), tool_turn(2, "configure_membership_chords"),
+            {"content": "done"}, tool_turn(3, "randomize_membership_patterns"),
+            tool_turn(4, "configure_membership_chords"), {"content": "done"}]
+        with patch.object(agent.registry, "execute", side_effect=[
+                json.dumps({"ok": value}) for value in [True, True, False, False]]):
+            agent.chat_turn("test", verbose=False)
+            budget.observe_layout(self._scored_review("b", "changed"))
+            self.assertEqual(budget.revisions.snapshot()[-1]["actions"], ["randomization", "write"])
+            agent.chat_turn("test again", verbose=False)
+            budget.observe_layout(self._scored_review("c", "another"))
+            self.assertEqual(budget.revisions.snapshot()[-1]["actions"], [])
+
     def test_last_repair_window_defers_batch_sweeps_only_after_two_blocked_renders(self):
         agent = self.agent
         agent._budget = budget = StepBudget(stage="stage2_reconstruction", used=69)
