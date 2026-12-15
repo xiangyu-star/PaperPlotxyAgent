@@ -1042,6 +1042,32 @@ class BudgetTests(unittest.TestCase):
         budget.review_unavailable = False
         self.assertEqual(budget.visual_repair_window(files), 10)
 
+    def test_trial_at_ceiling_can_use_the_same_spare_without_installing_the_candidate(self):
+        from agent.step_budget import PREVIEW_PDF, PREVIEW_PNG, REFERENCE_PNG
+
+        files = {PREVIEW_PNG: "new", PREVIEW_PDF: "b", REFERENCE_PNG: "ref"}
+        case = {"ok": True, "active_baseline_content": "b", "baseline_collisions": 2,
+                "baseline_clipped": 0, "baseline_warnings": {"radial_ink_contacts": 14}}
+        example = {"same_canvas": True, "missing_glyphs": 1, "extra_glyphs": 1, "collisions": 3,
+                   "clipped": 0, "radial_ink_contacts": 8}
+        trial = {**case, "results": [example]}
+        budget = StepBudget(160, used=36)
+        budget.start_stage("stage2_reconstruction")
+        review = self._scored_review("new", "b")
+        review["text_collision_audit"] = {"available": True, "collision_count": 2, "clipped_count": 0}
+        budget.observe_layout(review)
+        budget.used += 80
+        for bad in [None, {**trial, "active_baseline_content": "old"}, {**trial, "ok": False},
+                    *(dict(case, results=[{**example, **v}]) for v in (
+                        {"missing_glyphs": 2}, {"same_canvas": False}, {"radial_ink_contacts": 14}))]:
+            self.assertEqual(budget.trial_repair_window(files, bad), 0)
+        for key in files:
+            self.assertEqual(budget.trial_repair_window({**files, key: "other"}, trial), 0)
+        self.assertEqual(budget.trial_repair_window(files, trial), 9)
+        self.assertEqual(budget.events[-1]["trigger"], "layout_trial")
+        self.assertEqual(budget.visual_repair_window(files), 0)
+        self.assertEqual(budget.trial_repair_window(files, trial), 0)
+
     def test_review_at_last_planner_step_keeps_tools_for_a_real_redraw(self):
         from PIL import Image
         from agent.react_tool_agent import repair_snapshot

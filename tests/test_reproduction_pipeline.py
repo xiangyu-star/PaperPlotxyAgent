@@ -1921,6 +1921,9 @@ class ReproductionTests(unittest.TestCase):
             draw("lost.pdf", 31, False), draw("overlap.pdf", 31), draw("clear.pdf", 58)]}
         result = json.loads(registry.execute("compare_label_layouts", args))
         self.assertFalse(result["results"][0]["comparable"])
+        self.assertEqual(result["results"][0]["removed_characters"], dict.fromkeys("Tick", 1))
+        self.assertEqual(result["results"][0]["added_characters"], {})
+        self.assertNotIn("active_baseline_content", result)
         self.assertGreater(result["results"][1]["collisions"], 0)
         self.assertEqual(result["best_index"], 2)
         self.assertNotIn("verdict", result)

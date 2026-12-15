@@ -453,6 +453,35 @@ class StepBudget:
                             "steps": grant, "reason": reason})
         return grant
 
+    def trial_repair_window(self, files: dict[str, str], comparison: dict | None) -> int:
+        """Use the existing spare once when a layout experiment ends the window.
+
+        A diagnostic PDF is deliberately outside the package snapshot. A real
+        trial can improve one metric and still be unsafe to install. Allow a
+        correction on the reviewed baseline, never automatic promotion.
+        """
+        if (not comparison or comparison.get("ok") is not True or not self._reviewed_candidate
+                or not all(self._reviewed_candidate) or not self._last_review or not self._last_review[2]
+                or tuple(files.get(k) for k in (PREVIEW_PNG, PREVIEW_PDF, REFERENCE_PNG)) != self._reviewed_candidate
+                or comparison.get("active_baseline_content") != files.get(PREVIEW_PDF)):
+            return 0
+        base = comparison.get("baseline_warnings") or {}
+        before = (comparison.get("baseline_collisions"), comparison.get("baseline_clipped"),
+                  base.get("radial_ink_contacts"), base.get("internal_clip_warnings"))
+        for row in comparison.get("results") or ():
+            if (not isinstance(row, dict) or row.get("same_canvas") is not True
+                    or type(row.get("missing_glyphs")) is not int
+                    or row["missing_glyphs"] > row.get("extra_glyphs", 0)):
+                continue
+            after = tuple(row.get(k) for k in ("collisions", "clipped", "radial_ink_contacts",
+                                               "internal_clip_warnings"))
+            if any(type(a) is int and type(b) is int and 0 <= b < a for a, b in zip(before, after)):
+                extra = self.visual_repair_window(files)
+                if extra:
+                    self.events[-1]["trigger"] = "layout_trial"
+                return extra
+        return 0
+
     def finish_script_window(self, files: dict[str, str]) -> int:
         """Let the planner run and check a final repair script against a reviewed render."""
         if (self.stage != "stage2_reconstruction" or self._borrowed or self.review_unavailable

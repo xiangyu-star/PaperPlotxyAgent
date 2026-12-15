@@ -1819,7 +1819,10 @@ def build_default_registry(
             if (not path.is_relative_to(_active_case()) or path.suffix.lower() != ".pdf"
                     or not path.is_file() or path.stat().st_size > 64 * 1024 * 1024):
                 return {"ok": False, "error": "Use PDFs up to 64 MiB inside this case."}
-        return compare_label_layouts(paths[0], paths[1:])
+        comparison = compare_label_layouts(paths[0], paths[1:])
+        if paths[0] == _active_case() / "package" / PREVIEW_PDF:
+            comparison["active_baseline_content"] = _pdf_content_digest(paths[0])
+        return comparison
 
     # Only one in-memory entry, scoped to this registry and case. Do not hydrate
     # provider feedback from arbitrary JSON a plotting script may have written.
@@ -3409,6 +3412,7 @@ class ReActToolAgent:
             if budget and not budget.take():
                 break
             step += 1
+            comparison = None
             if self.progress_callback:
                 self.progress_callback(step=step, tool=None, budget=self._budget_summary() if budget else None)
             remaining = self.max_steps - step + 1
@@ -3500,6 +3504,8 @@ class ReActToolAgent:
                             action = None
                         if isinstance(action, dict):
                             budget.revisions.note(fn_name, action)
+                            if fn_name == "compare_label_layouts":
+                                comparison = action
                             if fn_name == "run_job_script":
                                 guidance += budget.revisions.preflight_hint(action)
                                 if action.get("ok") is True:
@@ -3676,6 +3682,11 @@ class ReActToolAgent:
                 if step == self.max_steps:
                     snapshot = repair_snapshot(self._case, budget.stage)
                     extra = budget.extension(snapshot, checks)
+                    if not extra and comparison:
+                        extra = budget.trial_repair_window(snapshot, comparison)
+                        if extra:
+                            guidance += ("试排已有局部改善。先核对增删字符、笔画和裁切，再修正正式代码。"
+                                         "不要用有回退的候选覆盖原稿。重绘后复核当前输出。")
                     if not extra and pending_scripts:
                         for name in sorted(pending_scripts):
                             try:

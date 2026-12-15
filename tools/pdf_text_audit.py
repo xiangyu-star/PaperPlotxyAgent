@@ -797,13 +797,16 @@ def compare_label_layouts(baseline: Path, candidates: list[Path]) -> dict:
             audit = audit_pdf_text_collisions(path)
             if not audit.get("ok"):
                 raise ValueError("PDF audit unavailable")
-            missing = sum((chars - observed).values())
+            removed, added = chars - observed, observed - chars
+            missing = sum(removed.values())
             collisions = audit["collision_count"]
             clipped = audit["clipped_count"]
             results.append({
                 "candidate": index, "file": path.name, "collisions": collisions, "clipped": clipped,
                 **warnings(audit),
-                "missing_glyphs": missing, "extra_glyphs": sum((observed - chars).values()),
+                "missing_glyphs": missing, "extra_glyphs": sum(added.values()),
+                "removed_characters": dict(removed.most_common(12)),
+                "added_characters": dict(added.most_common(12)),
                 "median_pt": round(font, 2), "same_canvas": extent == page,
                 "comparable": not missing and extent == page and font >= size * .9,
                 "examples": [[c["label_a"], c["label_b"]] for c in audit["top_collisions"][:3]],
@@ -851,7 +854,9 @@ def compare_label_layouts(baseline: Path, candidates: list[Path]) -> dict:
             "baseline_warnings": original,
             "baseline_median_pt": round(size, 2), "baseline_issues": base_total,
             "baseline_collisions": base_audit["collision_count"], "baseline_clipped": base_audit["clipped_count"],
-            "note": "Zero-based input index. Glyph counts are only a screen for missing text. "
+            "note": "Zero-based input index. Character deltas show up to 12 types per direction. "
+                    "Check sign, case, decimal and exponent changes against the source before choosing a layout. "
+                    "Glyph counts alone cannot establish label identity. "
                     "Reduced measurement coverage is not evidence of better spacing. "
                     "Check label identity, order, plot size and readability against the original. "
                     + ("Apply the improved settings to source, redraw and run visual_critique_figures."
