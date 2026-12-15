@@ -320,6 +320,15 @@ def _read(path, limit=1024**2):
     return path.read_text(encoding="utf8")
 
 
+def profile_source(skill: Path) -> str:
+    """The self-contained renderer, shared by the deliverable and temporary type trials."""
+    ref = skill / "references"
+    layout = _read(ref/"signed-chords.R", 65536).split("# Run with links = FALSE first", 1)[0]
+    if "signed_chord_layout <- function(" not in layout:
+        raise ValueError("Missing signed layout implementation.")
+    return layout.rstrip() + "\n\n" + _read(ref/"signed-profile.R", 65536)
+
+
 def radial_label_source(skill: Path) -> str:
     """Share the tested packing code with independently written base-R backends."""
     ref = skill / "references"
@@ -497,11 +506,7 @@ def prepare(package: Path, skill: Path, settings=None, changes=None):
                                  "source_width. Verify the source formula and correct the conflicting default.")
             overrides = {**overrides, "item_weight": total}
         _overrides(params, overrides, len(keys))
-        ref = skill/"references"
-        layout = _read(ref/"signed-chords.R", 65536).split("# Run with links = FALSE first", 1)[0]
-        if "signed_chord_layout <- function(" not in layout:
-            raise ValueError("Missing signed layout implementation.")
-        output["plot.R"] = layout.rstrip() + "\n\n" + _read(ref/"signed-profile.R", 65536)
+        output["plot.R"] = profile_source(skill)
         contract.pop("plotxy_soft_palette", None)
         contract.update(
             source_keys=keys, parameters=params, bearing_anchor=settings.get("bearing_anchor", "center"),

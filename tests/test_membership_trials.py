@@ -1,0 +1,125 @@
+"""Typography search uses a generated case. It cannot change data or carry release authority."""
+import csv
+from hashlib import sha256
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from agent.react_tool_agent import _review_excerpt
+from scripts.blind_trial import SKILL
+from tools import membership_plot as profile
+from tools.membership_trials import blocked_layout_trials, _variants, _clean
+
+
+LIB = Path(__file__).resolve().parents[1] / SKILL
+SETTINGS = dict(source_keys=["A", "B", "C"],
+                positive_titles=["High {A}^+", "High B", "High C"],
+                negative_titles=["Low {A}^+", "Low B", "Low C"],
+                positive_colors=["#D77F22", "#B24322", "#8B3028"],
+                negative_colors=["#76BB83", "#448C8C", "#255C83"])
+RIM = {"reference": {"body_radius_pct_short_side": 32.2, "center_source": "fitted"},
+       "generated": {"body_radius_pct_short_side": 39.5, "center_source": "fitted"}}
+
+
+class LayoutProofs(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.case = Path(tmp.name).resolve()
+        self.work = self.case / "_work"
+        self.work.mkdir()
+        self.pkg = self.case / "package"
+        (self.pkg / "example_input").mkdir(parents=True)
+        for file in ("main.R", "plot.R", "package_list.txt"):
+            shutil.copyfile(LIB/"assets/protected-template"/(file + ".template"), self.pkg/file)
+        contract = {"entrypoint": "main.R", "backend": "plot.R", "delivery_profile": "compact"}
+        (self.pkg / "backend_contract.json").write_text(json.dumps(contract))
+        self.defaults = profile.prepare(self.pkg, LIB, settings={
+            **SETTINGS, "defaults": {"body_radius": .395, "figure_width": 7.1, "figure_height": 7.2,
+                                     "major_step": 40, "dpi": 96}})["defaults"]
+        with (self.pkg / "example_input/members.tsv").open("w", encoding="utf8", newline="") as f:
+            writer = csv.writer(f, delimiter="\t")
+            writer.writerow(["item", "A", "B", "C", "emphasis", "mark"])
+            for n in range(288):
+                signs = [(1, 1, 0), (-1, -1, 0), (0, 1, 1), (0, -1, -1)][n % 4]
+                writer.writerow([f"Name{n}", *signs, int(n % 31 == 0), "NS"])
+        self.review = dict(ok=True, verdict="NEEDS_REFINEMENT", reference_extent="complete",
+                           blocking_defects=[{"category": "labels_and_typography"}],
+                           text_collision_audit={"available": True, "membership_coverage": {"input_items": 288},
+                                                 "radial_capacity": {}, "clipped_count": 2, "collision_count": 0},
+                           metrics={"ring_geometry": {"fidelity": RIM}})
+
+    def check(self, **changes):
+        return blocked_layout_trials(self.work, LIB, {**self.review, **changes}, "Rscript", os.environ.copy())
+
+    def snapshot(self):
+        return {str(f.relative_to(self.case)): sha256(f.read_bytes()).hexdigest()
+                for f in self.case.rglob("*") if f.is_file()}
+
+    def test_limited_to_unchanged_controlled_input_and_a_blocked_review(self):
+        before = self.snapshot()
+        with patch("tools.membership_trials.run_script", side_effect=subprocess.TimeoutExpired("Rscript", 1)) as run:
+            self.assertFalse(self.check(verdict="PASS"))
+            self.assertFalse(self.check(reference_extent="incomplete"))
+            self.assertFalse(self.check(blocking_defects=[]))
+            self.assertFalse(self.check(text_collision_audit={}))
+            run.assert_not_called()
+            self.assertFalse(self.check())
+            run.assert_called_once()
+            self.assertEqual(before, self.snapshot())
+            self.assertEqual(list(self.work.iterdir()), [])
+            (self.pkg / "plot.R").write_text("stop('custom job code should not run')")
+            self.assertFalse(self.check())
+            run.assert_called_once()
+
+    def test_variants_use_fitted_body_proportion_only_and_never_change_the_data_map(self):
+        for metrics, expected in ((RIM, .322), (None, .395),
+                                  (dict(RIM, generated=dict(RIM["generated"], center_source="frame_midpoint")), .395),
+                                  (dict(RIM, generated=dict(RIM["generated"], body_radius_pct_short_side=31)), .395)):
+            opts = _variants(self.defaults, metrics)
+            self.assertTrue(1 <= len(opts) <= 6)
+            for change in opts:
+                self.assertLessEqual(set(change), {"item_layout", "item_pt", "accent_pt", "item_row_gap_pt", "body_radius"})
+                self.assertEqual(change.get("body_radius", .395), expected)
+                self.assertGreaterEqual(change.get("item_pt", 4.2), 4.2)
+        brief = _review_excerpt(json.dumps(dict(self.review, layout_proofs={"options": [{"changes": opts[0]}]})))
+        self.assertIn("Local type proofs", brief)
+        self.assertIn("Rerender", brief)
+
+    def test_incomplete_ink_coverage_or_a_single_displaced_name_disqualifies_a_proof(self):
+        coverage = {"input_items": 288, "names_matched_in_pdf": 288, "angular_alignment": {
+            "name_rays_in_own_slot": 288, "marked_groups_in_place": 4}, "input_marked_patterns": 4,
+            "mark_counts_agree": True}
+        ink = {"available": True, "contact_count": 0, "label_count": 303}
+        audit = dict(available=True, collision_count=0, clipped_count=0, internal_clip_check_complete=True,
+                     membership_coverage=coverage, radial_capacity={"ink": ink})
+        with patch("tools.membership_trials.audit_pdf_text_collisions", return_value=audit):
+            self.assertTrue(_clean(None, 288, False))
+            for prop in (dict(partial_coverage=True), dict(contact_count=1), dict(available=False)):
+                with patch.dict(ink, prop):
+                    self.assertFalse(_clean(None, 288, False))
+            for prop in (dict(name_rays_in_own_slot=287), dict(marked_groups_in_place=3)):
+                with patch.dict(coverage["angular_alignment"], prop):
+                    self.assertFalse(_clean(None, 288, False))
+
+    @unittest.skipUnless(shutil.which("Rscript") and importlib.util.find_spec("pymupdf"), "R and PDF required")
+    def test_offline_trials_measure_all_names_and_leave_no_files_or_verdict(self):
+        before = self.snapshot()
+        res = self.check()
+        self.assertTrue(res, "Expected a complete scratch proof on the current inputs")
+        self.assertLessEqual(len(res["options"]), 2)
+        for opt in res["options"]:
+            self.assertEqual(opt["names_in_own_slot"], 288)
+            self.assertEqual(opt["group_marks_in_place"], 4)
+            self.assertAlmostEqual(opt["changes"]["body_radius"], .322)
+            self.assertGreaterEqual(opt["ink_runs"], 292)
+        self.assertNotIn("verdict", res)
+        self.assertNotIn("Name27", json.dumps(res))
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(list(self.work.iterdir()), [])

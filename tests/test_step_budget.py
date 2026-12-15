@@ -1088,6 +1088,68 @@ class BudgetTests(unittest.TestCase):
         budget.review_unavailable = False
         self.assertEqual(budget.visual_repair_window(files), 10)
 
+    def _text_redraw(self):
+        from agent.step_budget import REFERENCE_PNG
+        from tools.visual_candidates import _inputs
+
+        files, _ = self._pending_render()
+        pkg = self.work.parent / "package"
+        table = pkg / "example_input/rows.tsv"
+        table.parent.mkdir()
+        table.write_text("item\na\nb\n")
+        ink = {"available": True, "label_count": 45, "contact_count": 0}
+        before = {"available": True, "total_labels": 42, "internal_clip_check_complete": True,
+                  "clipped_count": 8, "collision_count": 0, "radial_capacity": {"ink": ink}}
+        self.agent._budget.observe_layout(self._scored_review(
+            "first", "earlier", ref=files[REFERENCE_PNG], text_collision_audit=before,
+            reference_extent="complete", visual_candidate={"input_sha256": _inputs(table.parent.resolve())}))
+        return self.agent._budget, pkg, files, dict(before, clipped_count=1), table
+
+    def test_unreviewed_redraw_must_improve_on_same_inputs_without_trading_faults(self):
+        from agent.step_budget import PREVIEW_PDF, PREVIEW_PNG, REFERENCE_PNG
+
+        budget, pkg, files, audit, table = self._text_redraw()
+        read = Mock(return_value=audit)
+        for key, old in ((PREVIEW_PNG, "first"), (PREVIEW_PDF, "earlier"), (REFERENCE_PNG, "other"),
+                         (PREVIEW_PNG, "old-2"), (PREVIEW_PDF, "old-pdf-3")):
+            self.assertEqual(budget.redraw_window({**files, key: old}, pkg, read), 0)
+        original = table.read_bytes()
+        table.write_text("item\na\n")
+        self.assertEqual(budget.redraw_window(files, pkg, read), 0)
+        read.assert_not_called()
+        table.write_bytes(original)
+        ink = audit["radial_capacity"]["ink"]
+        for change in ({"clipped_count": 3}, {"total_labels": 41}, {"collision_count": 1},
+                       {"clipped_count": -1}, {"clipped_count": False}, {"radial_capacity": None},
+                       {"internal_clip_check_complete": False}, {"internal_clip_warnings": [{}]},
+                       *({"radial_capacity": {"ink": dict(ink, **c)}} for c in (
+                           {"partial_coverage": True}, {"contact_count": 1}, {"label_count": 44}))):
+            self.assertEqual(budget.redraw_window(files, pkg, lambda p: {**audit, **change}), 0)
+        budget.used = 123
+        self.assertEqual(budget.redraw_window(files, pkg, read), 0)
+        budget.used = 116
+        self.assertEqual(budget.redraw_window(files, pkg, read), 9)
+        self.assertEqual(budget.events[-1]["after"], 1)
+        self.assertTrue(budget.pending_revision(files))
+        self.assertEqual(budget.redraw_window(files, pkg, read), 0)
+        self.assertEqual(budget.visual_repair_window({PREVIEW_PNG: "first", PREVIEW_PDF: "earlier"}), 0)
+
+    def test_last_default_render_can_finish_a_real_repair_within_the_original_budget(self):
+        budget, pkg, files, audit, _ = self._text_redraw()
+        budget.used -= 1
+        self.agent.max_steps = 1
+        self.agent.provider.chat_with_tools.side_effect = [
+            tool_turn(1, "run_job_script"), {"role": "assistant", "content": "Continue the repair."}]
+        with patch.object(self.agent.registry, "execute", return_value='{"ok":true,"pdf_preflight":{}}'), \
+                patch("agent.react_tool_agent.audit_pdf_text_collisions", return_value=audit) as check:
+            self.agent.chat_turn("repair", verbose=False)
+        check.assert_called_once_with(pkg / "example_output/preview.pdf")
+        self.assertEqual(budget.events[-1]["reason"], "measured_redraw")
+        self.assertEqual(budget.events[-1]["steps"], 10)
+        self.assertEqual(budget.limit, 160)
+        self.assertTrue(budget.pending_revision(files))
+        self.assertIn("正式视觉复核", self.agent.messages[-2]["content"])
+
     def test_trial_at_ceiling_can_use_the_same_spare_without_installing_the_candidate(self):
         from agent.step_budget import PREVIEW_PDF, PREVIEW_PNG, REFERENCE_PNG
 

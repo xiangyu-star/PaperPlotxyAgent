@@ -32,6 +32,7 @@ from agent import layout_plan as drawing_plan
 from agent.revision_memory import RevisionMemory
 from tools.parameter_probe import probe_parameters
 from tools import membership_plot, pattern_null
+from tools.membership_trials import blocked_layout_trials
 from tools.text_search import repeated_catalogue, text_hits
 from providers.openai_provider import OpenAIProvider, request_failure, wait_for_retry
 from skills_runtime.backend_skill_bridge import BackendSkillBridge
@@ -1892,6 +1893,7 @@ def build_default_registry(
     # One source query per render, even if the planner switches output paths,
     # refreshes PDF metadata, or restores an older image.
     table_reviews = set()
+    layout_proofs = set()
 
     def _visual_critique_figures(
         generated_image: str,
@@ -2029,6 +2031,18 @@ def build_default_registry(
                                  digest=hashlib.sha256(receipt.read_bytes()).digest())
             if table_candidate:
                 table_reviews.add(table_candidate)
+            # A finite, local type comparison follows the independent review.
+            # Never submit proof pages to the critic or transfer an approval.
+            if (review.get("verdict") == "NEEDS_REFINEMENT" and review.get("reference_extent") == "complete"
+                    and gen_p == _active_case() / "package" / PREVIEW_PNG
+                    and ref_p == _active_case() / "package" / REFERENCE_PNG
+                    and out_p == key[0] / "visual_audit" and key[0] not in layout_proofs
+                    and isinstance(review.get("text_collision_audit"), dict)
+                    and review["text_collision_audit"].get("membership_coverage")):
+                layout_proofs.add(key[0])
+                trials = blocked_layout_trials(key[0], bridge.skill_dir, review, _find_rscript(), _analysis_env(r=True))
+                if trials:
+                    return {"layout_proofs": trials, **review}
         return review
 
     registry.register(
@@ -3060,6 +3074,11 @@ def _review_excerpt(content: str) -> str:
         lines.append(f"Equal-width type (generated/reference): median {ratio}, range {spread}, {matches} matches.")
     if drift := _draft_changes(row):
         lines.append(drift)
+    trials = row.get("layout_proofs")
+    if isinstance(trials, dict) and isinstance(trials.get("options"), list) and trials["options"]:
+        lines.append("Local type proofs, no links or approval. Rerender and review. Changes: " +
+                     _short_review_text([o.get("changes") for o in trials["options"][:2]
+                                         if isinstance(o, dict)], 340))
     allowance = min(1100, 1400 - len("\n".join(lines)))
     lines.extend(_review_fix_lines(issues, allowance))
     if row.get("expected_data_differences"):
@@ -3497,6 +3516,7 @@ class ReActToolAgent:
                 break
             step += 1
             comparison = None
+            rendered_default = False
             if self.progress_callback:
                 self.progress_callback(step=step, tool=None, budget=self._budget_summary() if budget else None)
             remaining = self.max_steps - step + 1
@@ -3592,6 +3612,8 @@ class ReActToolAgent:
                             if fn_name == "compare_label_layouts":
                                 comparison = action
                             if fn_name == "run_job_script":
+                                rendered_default = (action.get("ok") is True
+                                                    and isinstance(action.get("pdf_preflight"), dict))
                                 if action.get("ok") is True and action.get("trial_pdf_preflight"):
                                     self._trial_pending = True
                                 elif action.get("pdf_preflight"):
@@ -3786,6 +3808,11 @@ class ReActToolAgent:
                 if step == self.max_steps:
                     snapshot = repair_snapshot(self._case, budget.stage)
                     extra = budget.extension(snapshot, checks)
+                    if not extra and rendered_default:
+                        extra = budget.redraw_window(snapshot, self._case / "package", audit_pdf_text_collisions)
+                        if extra:
+                            guidance += ("同一输入的新图已减少文字问题。核对剩余的裁切、重叠和标注归属，"
+                                         "只修有证据的问题，随后对完整默认图执行正式视觉复核。")
                     if not extra and comparison:
                         extra = budget.trial_repair_window(snapshot, comparison)
                         if extra:

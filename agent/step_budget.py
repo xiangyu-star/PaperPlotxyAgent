@@ -41,6 +41,25 @@ WINDOWS = {
 }
 
 
+def _text_measurement(audit: dict) -> tuple[int, ...] | None:
+    """Only compare complete measurements. Include ink when the document supports it."""
+    if (not isinstance(audit, dict) or audit.get("available") is not True
+            or audit.get("internal_clip_check_complete") is not True or audit.get("internal_clip_warnings")):
+        return None
+    counts = (audit.get("collision_count"), audit.get("clipped_count"), audit.get("total_labels"))
+    if any(type(v) is not int or v < 0 for v in counts) or not counts[2]:
+        return None
+    ring = audit.get("radial_capacity")
+    if not ring:
+        return (*counts, 0, 0)
+    ink = ring.get("ink") if isinstance(ring, dict) else None
+    if (not isinstance(ink, dict) or ink.get("available") is not True or ink.get("partial_coverage")
+            or type(ink.get("contact_count")) is not int or ink["contact_count"] < 0
+            or type(ink.get("label_count")) is not int or ink["label_count"] <= 0):
+        return None
+    return (*counts, ink["contact_count"], ink["label_count"])
+
+
 @dataclass
 class StepBudget:
     """One step is one planner turn. Completion summaries also consume a step."""
@@ -57,6 +76,7 @@ class StepBudget:
     _paused_read: str = ""
     _resume_after: int = 0
     _labels: list[tuple[int, int]] = field(default_factory=list)
+    _text_baseline: tuple[str, tuple[int, ...]] | None = None
     _type_scores: list[float] = field(default_factory=list)
     _layer_revisions: set[str] = field(default_factory=set)
     _reviewed_candidate: tuple[str, str, str] | None = None
@@ -85,6 +105,7 @@ class StepBudget:
         self._paused_read = ""
         self._resume_after = 0
         self._labels.clear()
+        self._text_baseline = None
         self._type_scores.clear()
         self._layer_revisions.clear()
         self._reviewed_candidate = None
@@ -293,6 +314,7 @@ class StepBudget:
                 or not isinstance(defects, list)):
             return False
         self._table_reviewed = True
+        self._text_baseline = None
         self.revisions.replace_latest(candidate[2], review, self.used)
         self._progress_reason = ""
         # Do not compare two scores of the same rendering or grant a repair
@@ -389,6 +411,13 @@ class StepBudget:
         else:
             self._layer_revisions.clear()
         audit = review.get("text_collision_audit") or {}
+        self._text_baseline = None
+        record = review.get("visual_candidate")
+        digest = record.get("input_sha256") if isinstance(record, dict) else None
+        measured = _text_measurement(audit)
+        if (unseen_render and defects and measured and review.get("reference_extent") == "complete"
+                and isinstance(digest, str) and re.fullmatch("[0-9a-f]{64}", digest)):
+            self._text_baseline = digest, measured
         if not audit.get("available"):
             self._labels.clear()
             self._type_scores.clear()
@@ -471,6 +500,41 @@ class StepBudget:
         reason = "reviewed_layout_repair" if sum(self._labels[-1]) else self._progress_reason
         self.events.append({"stage": self.stage, "step": self.used, "event": "extend",
                             "steps": grant, "reason": reason})
+        return grant
+
+    def redraw_window(self, files: dict[str, str], package, audit_pdf) -> int:
+        """Keep one repair and review possible for a measured, almost clean redraw.
+
+        Called only on a fresh default render at the local ceiling. Inspect the
+        on-disk document, never planner output, and share the existing spare.
+        """
+        if (not self._text_baseline or self._borrowed or self._idle >= 3 or not self._reviewed_candidate
+                or not self._last_review or not self._last_review[2] or not self.pending_revision(files)):
+            return 0
+        chunk, ceiling, reserve = WINDOWS[self.stage]
+        grant = min(chunk, self.remaining - reserve - 1)
+        if (grant < 3 or self.used - self.stage_start < ceiling
+                or files[REFERENCE_PNG] != self._reviewed_candidate[2]
+                or any(files[PREVIEW_PNG] == png or files[PREVIEW_PDF] == pdf
+                       for png, pdf, _ in self._reviewed_candidates)):
+            return 0
+        from tools.visual_candidates import matches_review_inputs
+        digest, before = self._text_baseline
+        if not matches_review_inputs(package, {"visual_candidate": {"input_sha256": digest}}):
+            return 0
+        try:
+            after = _text_measurement(audit_pdf(package / PREVIEW_PDF))
+        except (OSError, RuntimeError, ValueError, ImportError):
+            return 0
+        if (not after or after[2] < before[2] or after[4] < before[4]
+                or any(after[i] > before[i] for i in (0, 1, 3))):
+            return 0
+        old, new = (sum(t[i] for i in (0, 1, 3)) for t in (before, after))
+        if new > 2 or new >= old:
+            return 0
+        self._borrowed = True
+        self.events.append({"stage": self.stage, "step": self.used, "event": "extend",
+                            "reason": "measured_redraw", "steps": grant, "before": old, "after": new})
         return grant
 
     def trial_repair_window(self, files: dict[str, str], comparison: dict | None) -> int:
