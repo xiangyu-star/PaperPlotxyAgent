@@ -104,7 +104,8 @@ class RadialFidelityTests(unittest.TestCase):
             chart(840).save(ref)
             chart(980).save(preview)
             preview.with_suffix(".pdf").touch()
-            audit = {"available": True, "radial_capacity": {"radial_labels": 80}, "total_labels": 92}
+            audit = {"available": True, "radial_capacity": {"radial_labels": 80,
+                     "tight_neighbors_if_one_row": 29}, "total_labels": 92}
             with patch("tools.visual_critic.audit_pdf_text_collisions", return_value=audit):
                 result = critique_figure_pair(reviewer, preview, ref, root / "audit")
             reviewer.analyze_images_prompt.assert_called_once()
@@ -113,7 +114,16 @@ class RadialFidelityTests(unittest.TestCase):
             args = reviewer.analyze_images_prompt.call_args.kwargs
             self.assertIn(detail, [path for label, path in args["image_paths"]])
             self.assertIn("26%", args["user_prompt"])
+            self.assertIn("neither an observed collision count", args["user_prompt"])
+            self.assertIn("smallest legible adjustment", args["system_prompt"])
+            self.assertIn("zero collisions", args["user_prompt"])
             self.assertEqual(result["verdict"], "PASS")
+            audit["collision_count"] = 1
+            with patch("tools.visual_critic.audit_pdf_text_collisions", return_value=audit), \
+                    patch("tools.visual_critic.render_text_collision_grid", return_value=None):
+                conflict = critique_figure_pair(reviewer, preview, ref, root / "audit", round_index=2)
+            self.assertEqual(conflict["verdict"], "NEEDS_REFINEMENT")
+            self.assertIn("V_TEXT_OVERLAP", [r["id"] for r in conflict["blocking_defects"]])
 
     def test_visual_gate_requires_combined_evidence_even_with_a_high_model_score(self):
         reviewer = Mock()
