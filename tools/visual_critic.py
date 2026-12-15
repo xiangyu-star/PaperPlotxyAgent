@@ -259,6 +259,37 @@ def _native_crop(raw, canvas_size, box):
     return out
 
 
+def _paired_openings(geometry):
+    """Pair only unambiguous breaks close to the same opposite clock positions."""
+    locations = []
+    for side in ("generated", "reference"):
+        fit = geometry.get(side)
+        if not isinstance(fit, dict):
+            return {}
+        allocation = fit.get("angular_allocation")
+        if not isinstance(allocation, dict):
+            return {}
+        centres = allocation.get("break_centres_deg")
+        if not isinstance(centres, list) or len(centres) != 2:
+            return {}
+        slots = {}
+        for angle in centres:
+            if type(angle) not in (int, float) or not 0 <= angle < 360:
+                return {}
+            slot = round(angle / 90)
+            if abs(angle - slot * 90) > 32:
+                return {}
+            slots[slot % 4] = angle
+        if set(slots) not in ({0, 2}, {1, 3}):
+            return {}
+        locations.append(slots)
+    first, second = locations
+    if first.keys() != second.keys() or any(
+            abs((first[i] - second[i] + 180) % 360 - 180) > 30 for i in first):
+        return {}
+    return {i: (first[i], second[i]) for i in first}
+
+
 def _perimeter_grid(generated, reference, geometry, audit, target):
     """Pair local type and tracks at the same page width, not the same ring size.
 
@@ -277,6 +308,7 @@ def _perimeter_grid(generated, reference, geometry, audit, target):
     font = _load_font(15)
     regions = [("12 o'clock", 0, -1), ("3 o'clock", 1, 0),
                ("6 o'clock", 0, 1), ("9 o'clock", -1, 0)]
+    openings = _paired_openings(geometry)
     for column, (key, filename) in enumerate((("generated", generated), ("reference", reference))):
         fit = geometry.get(key)
         if not isinstance(fit, dict) or fit.get("available") is not True:
@@ -295,6 +327,13 @@ def _perimeter_grid(generated, reference, geometry, audit, target):
                 # and stroke size even when the original is slightly oval.
                 span = round(w*.26)
                 for index, (label, dx, dy) in enumerate(regions):
+                    if index in openings:
+                        # Bearings refer to the unstretched circle. Project to
+                        # the fitted axes. Never rotate or scale the content.
+                        angle = openings[index][column]
+                        theta = np.radians(angle)
+                        dx, dy = np.sin(theta), -np.cos(theta)
+                        label = f"Near {label}  ({angle:.1f} deg)"
                     left = max(0, min(w-span, round(cx + dx*rx - span/2)))
                     top = max(0, min(h-span, round(cy + dy*ry - span/2)))
                     box = (left, top, left + span, top + span)
@@ -775,11 +814,15 @@ def critique_figure_pair(
                                 text_audit_summary, round_dir / "perimeter_grid.png")
     if perimeter:
         diff_info["artifacts"]["perimeter_grid"] = perimeter
-        image_inputs.append(("Perimeter at 12, 3, 6, 9 o'clock. Each local pair is generated left and reference right.",
+        image_inputs.append(("Perimeter near 12, 3, 6, 9 o'clock. Each local pair is generated left and reference right.",
                              perimeter))
         user_prompt += (
             "\nEach perimeter crop covers 26% of that page's width, separately centred on the fitted rim. "
-            "Use these for type, tracks, annotation clearance and tick weight. Judge overall position and "
+            "A degree caption indicates a measured opening near that clock position in each chart. "
+            "The crops retain the original angles. Verify superscripts and group identifiers independently "
+            "of direction words. Read a scale within one sector from its own zero to a second visible tick. "
+            "Adjacent scales restart. Do not infer a reversed axis from the direction the text faces. "
+            "Check type, tracks, annotation clearance and tick weight. Judge overall position and "
             "clipping only from the full views and PDF checks. Never treat a crop edge as clipping or infer "
             "statistical values from visible symbols.")
 

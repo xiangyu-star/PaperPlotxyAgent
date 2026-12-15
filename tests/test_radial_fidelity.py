@@ -9,7 +9,7 @@ from PIL import Image, ImageDraw, ImageOps
 
 from tools.radial_fidelity import radial_fidelity
 from tools.radial_layout import ring_comparison
-from tools.visual_critic import SCORE_FLOORS, _perimeter_grid, critique_figure_pair
+from tools.visual_critic import SCORE_FLOORS, _paired_openings, _perimeter_grid, critique_figure_pair
 
 
 def chart(size=400, radius=.32, colors=("red", "orange", "green", "blue"), *, ellipse=1., center=.5):
@@ -92,6 +92,29 @@ class RadialFidelityTests(unittest.TestCase):
                     self.assertEqual(grid.getpixel((x+430, y)), color)
                     self.assertEqual(grid.getpixel((x+24, y)), (255, 255, 255))
                     self.assertEqual(grid.getpixel((x+430+24, y)), color)
+
+    def test_break_alignment_preserves_orientation_and_abstains_on_ambiguous_pairs(self):
+        def fit(a, b):
+            return {**fitted(), "radii_px_xy": [400, 400], "angular_allocation": {"break_centres_deg": [a, b]}}
+
+        fits = {"reference": fit(180, 359), "generated": fit(1, 150)}
+        self.assertEqual(_paired_openings(fits), {0: (1, 359), 2: (150, 180)})
+        for bad in (None, {}, fit(88, 270), fit(35, 178), fit(0, 148), fit(2, 8), fit(2, float("nan"))):
+            self.assertFalse(_paired_openings({**fits, "generated": bad}))
+        with tempfile.TemporaryDirectory() as tmp:
+            a, b, out = (Path(tmp)/name for name in ("a.png", "b.png", "out.png"))
+            for name, x, y in [(a, 700, 846), (b, 500, 900)]:
+                frame = Image.new("RGB", (1000, 1000), "white")
+                draw = ImageDraw.Draw(frame)
+                draw.rectangle((x-10, y-10, x+10, y+10), fill="teal")
+                draw.rectangle((x+25, y-10, x+45, y+10), fill="purple")
+                frame.save(name)
+            dense = {"available": True, "radial_capacity": {"radial_labels": 72}}
+            self.assertEqual(_perimeter_grid(a, b, fits, dense, out), str(out))
+            with Image.open(out) as image:
+                for x, y in ((220, 706), (650, 754)):
+                    self.assertEqual(image.getpixel((x, y)), (0, 128, 128))
+                    self.assertEqual(image.getpixel((x+56, y)), (128, 0, 128))
 
     def test_dense_comparison_attaches_perimeter_to_existing_critique_only(self):
         reviewer = Mock()
