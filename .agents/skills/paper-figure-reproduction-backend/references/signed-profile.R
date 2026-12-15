@@ -416,7 +416,7 @@ plot_signed_layout <- function(layout, data, p, palette, titles) {
       keep <- at != 0 | p$show_zero
       if (any(keep)) {
         tick_data[[length(tick_data) + 1L]] <- data.frame(
-          sector = i, angle = a[keep], text = as.character(at[keep]), zero = at[keep] == 0)
+          angle = a[keep], text = as.character(at[keep]))
       }
     }
     low <- start[bank[1]]
@@ -425,17 +425,25 @@ plot_signed_layout <- function(layout, data, p, palette, titles) {
     heading_r <- if (p$show_axis) tick_r else origin_top
     if (length(tick_data) && p$show_tick_labels) {
       ticks <- do.call(rbind, tick_data)
-      half <- angle_pad(p$tick_pt + p$tick_space_pt, tick_r)
-      # Labels remain at their true tick positions. If space runs out at a
-      # shared boundary, keep the graduation and prefer each origin's zero.
-      allocated <- numeric()
-      for (j in order(!ticks$zero, seq_len(nrow(ticks)))) {
-        a <- ticks$angle[j]
-        if (any(abs(allocated - a) < 2 * half)) next
-        allocated <- c(allocated, a)
-        label(a, tick_r, ticks$text[j], p$tick_pt, p$tick_color, p$tick_face, p$tick_upright)
-        width <- label_metrics(ticks$text[j], p$tick_pt, p$tick_face)["width"]
-        heading_r <- max(heading_r, tick_r + width)
+      # Two scales can restart closer than one numeral height. Keep the
+      # exact ray and every requested value, including each origin's zero.
+      widths <- vapply(ticks$text, function(value) {
+        unname(label_metrics(value, p$tick_pt, p$tick_face)["width"])
+      }, numeric(1))
+      extent <- angle_pad(p$tick_pt + p$tick_space_pt, tick_r)
+      limit <- page_limit(ticks$angle, center, size, p$tick_pt / 2 + 1)
+      if (sum(widths) * 2 * extent > (high - low + 2 * extent) * max(limit - tick_r)) {
+        stop("The requested tick labels cannot fit in this bank. Increase major_step or page size.")
+      }
+      row_r <- pack_item_rays(ticks$angle, rep(extent, nrow(ticks)), widths,
+                              tick_r, limit, p$tick_space_pt + .6)
+      heading_r <- max(row_r + widths)
+      if (any(row_r + widths > limit)) {
+        warning("Axis labels approach the page edge. Check major_step and the page dimensions.")
+      }
+      for (j in order(row_r)) {
+        label(ticks$angle[j], row_r[j], ticks$text[j], p$tick_pt, p$tick_color,
+              p$tick_face, p$tick_upright)
       }
     }
     if (!p$show_titles) next

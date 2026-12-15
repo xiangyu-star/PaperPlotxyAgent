@@ -246,6 +246,33 @@ class MembershipTest(unittest.TestCase):
         a = audit_pdf_text_collisions(out/"preview.pdf")
         self.assertTrue(a["available"])
         self.assertEqual((a["collision_count"], a["clipped_count"]), (0, 0))
+        # With adjacent scales, a terminal number can be closer than one
+        # numeral height to the following zero. Test every printed value
+        # against its own physical ray, not just the total number of labels.
+        import math
+        import pymupdf
+        with (out/"preview.sources.tsv").open(encoding="utf8") as f:
+            sources = list(csv.DictReader(f, delimiter="\t"))
+        ticks = []
+        for row in sources:
+            for side in ("positive", "negative"):
+                extent = int(row[side + "_total"])
+                first = float(row[side + "_start_deg"])
+                unit = float(row[side + "_width_deg"]) / extent
+                ticks.extend((str(k), (first + k * unit) % 360) for k in range(0, extent + 1, 100))
+        with pymupdf.open(out/"preview.pdf") as doc:
+            actual = []
+            for span in doc[0].get_texttrace():
+                label = "".join(chr(part[0]) for part in span["chars"]).strip()
+                if label.isdigit():
+                    x, y = span["dir"]
+                    actual.append((label, math.degrees(math.atan2(x, -y)) % 360))
+        self.assertEqual(len(actual), len(ticks))
+        for label, angle in ticks:
+            match = min((abs((b - angle + 180) % 360 - 180), i)
+                        for i, (name, b) in enumerate(actual) if name == label)
+            self.assertLess(match[0], .005)
+            actual.pop(match[1])
         expected = sum(sum(map(abs, pattern[i % len(pattern)])) for i in range(105))
         self.assertEqual(len((out/"preview.links.tsv").read_text().splitlines()), expected+1)
         self.assertEqual(len((out/"preview.items.tsv").read_text().splitlines()), 106)
