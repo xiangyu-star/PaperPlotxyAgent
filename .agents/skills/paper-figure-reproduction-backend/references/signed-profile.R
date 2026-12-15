@@ -29,6 +29,7 @@ read_membership <- function(root, keys) {
   if (any(distinct > 1L)) stop("One direction pattern has inconsistent annotations")
   counts <- c(colSums(flags == 1L), colSums(flags == -1L))
   totals <- counts
+  offsets <- numeric(length(counts))
   file <- file.path(root, "example_input", "totals.tsv")
   if (file.exists(file)) {
     u <- read_tab("totals.tsv")
@@ -39,8 +40,18 @@ read_membership <- function(root, keys) {
     if (!all(is.finite(totals) & totals >= counts & totals == floor(totals))) {
       stop("Each source total must be an integer at least as large as its visible membership")
     }
+    # An optional leading blank belongs to the source axis. It is separate
+    # from the gaps between sectors and does not add observations.
+    read_offset <- function(key) {
+      if (key %in% names(u)) as.numeric(u[[key]]) else numeric(nrow(u))
+    }
+    offsets <- c(read_offset("positive_offset"), read_offset("negative_offset"))
+    if (!all(is.finite(offsets) & offsets >= 0 & offsets <= totals - counts)) {
+      stop("Each source offset must lie between zero and the unlinked count")
+    }
   }
-  list(x = flags, emphasis = z$emphasis == "1", mark = z$mark, signature = signature, totals = totals)
+  list(x = flags, emphasis = z$emphasis == "1", mark = z$mark, signature = signature,
+       totals = totals, offsets = offsets)
 }
 
 # For sorted anchors, find the closest feasible centers. Forward bounds
@@ -192,10 +203,9 @@ plot_signed_layout <- function(layout, data, p, palette, titles) {
       mid <- (a + b) * (p$link_tension - .5)
       (1 - t)^2 * a + 2 * (1 - t) * t * mid + t^2 * b
     }
-    source_span <- s$width[edge$origin] / s$extent[edge$origin]
-    a <- start[edge$origin] + (edge$from + .5) * source_span
+    a <- edge$source_start_deg + .5 * edge$source_width_deg
     b <- edge$target_start_deg + .5 * edge$target_width_deg
-    da <- .5 * source_span * p$link_origin_fill
+    da <- .5 * edge$source_width_deg * p$link_origin_fill
     db <- .5 * edge$target_width_deg * p$link_target_fill
     paint <- switch(p$link_order, source = order(edge$source, edge$from),
                     target = seq_len(nrow(edge)), reverse = rev(seq_len(nrow(edge))),
@@ -447,7 +457,7 @@ read_plot_controls <- function(spec, overrides = list()) {
   parameters
 }
 
-write_chord_tables <- function(path, layout, data, drawn) {
+write_chord_tables <- function(path, layout, data, drawn, p) {
   rows <- layout$items$item
   item_info <- data.frame(item = rownames(data$x), pattern = data$signature,
                           emphasis = data$emphasis, mark = data$mark,
@@ -460,12 +470,30 @@ write_chord_tables <- function(path, layout, data, drawn) {
                         positive_visible = colSums(data$x > 0), negative_visible = colSums(data$x < 0))
   edges <- layout$edge
   m <- ncol(data$x)
+  s <- layout$sectors
+  for (side in c("positive", "negative")) {
+    ids <- seq_len(m) + if (side == "positive") 0L else m
+    index <- match(ids, s$source)
+    summary[[paste0(side, "_offset")]] <- data$offsets[ids]
+    summary[[paste0(side, "_start_deg")]] <- (90 - s$start[index]) %% 360
+    summary[[paste0(side, "_width_deg")]] <- ifelse(is.na(index), 0, s$width[index])
+  }
   pins <- data.frame(source = colnames(data$x)[(edges$source - 1L) %% m + 1L],
                      sign = ifelse(edges$source <= m, 1L, -1L),
                      item = rownames(data$x)[edges$item],
                      source_start = edges$from, target_start = edges$to,
                      target_width = edges$to_width,
-                     target_start_deg = edges$target_start_deg %% 360, target_width_deg = edges$target_width_deg)
+                     source_start_deg = edges$source_start_deg %% 360, source_width_deg = edges$source_width_deg,
+                     target_start_deg = edges$target_start_deg %% 360, target_width_deg = edges$target_width_deg,
+                     link_drawn = p$show_links)
+  # Keep allocated intervals even when display controls inset or hide the fill.
+  for (side in c("source", "target")) {
+    prop <- if (side == "source") p$link_origin_fill else p$link_target_fill
+    a <- pins[[paste0(side, "_start_deg")]]
+    width <- pins[[paste0(side, "_width_deg")]]
+    pins[[paste0(side, "_fill_start_deg")]] <- (a + (1 - prop) * width / 2) %% 360
+    pins[[paste0(side, "_fill_width_deg")]] <- prop * width
+  }
   save_tab <- function(tbl, name) {
     write.table(tbl, file.path(path, name), sep = "\t", quote = FALSE,
                 row.names = FALSE, fileEncoding = "UTF-8")
@@ -485,8 +513,10 @@ render_membership <- function(root, overrides = list()) {
   data <- read_membership(root, keys)
   palette <- c(p$positive_colors, p$negative_colors)
   titles <- c(p$positive_titles, p$negative_titles)
+  anchor <- if (is.null(spec$bearing_anchor)) "center" else spec$bearing_anchor
   layout <- signed_chord_layout(data$x, c(p$positive_span, p$negative_span),
-                                p$group_gap, p$source_gap, p$bearing, data$totals, p$item_weight)
+                                p$group_gap, p$source_gap, p$bearing, data$totals, p$item_weight,
+                                data$offsets, anchor)
   stopifnot(nrow(layout$edge) == sum(abs(data$x)),
             all(abs(rowsum(layout$edge$to_width, layout$edge$item) - 1) < 1e-8))
   output <- file.path(root, "example_output")
@@ -505,7 +535,7 @@ render_membership <- function(root, overrides = list()) {
                                   filenames = file.path(gsub("%", "%%", pending, fixed = TRUE),
                                                         "proof-%d.%s"), verbose = FALSE)
   if (!file.rename(bitmap, file.path(pending, "preview.png"))) stop("PNG export failed")
-  write_chord_tables(pending, layout, data, drawn)
+  write_chord_tables(pending, layout, data, drawn, p)
   files <- basename(unlist(spec$required_outputs))
   if (!setequal(list.files(pending), files) || !all(file.size(file.path(pending, files)) > 0)) {
     stop("Incomplete output set")
@@ -538,6 +568,14 @@ render_membership <- function(root, overrides = list()) {
   bearings <- (90 - layout$sectors$start[first] + layout$source_degrees / 2) %% 360
   message(sprintf("Bank centres clockwise from north: %.3f and %.3f degrees (%s)",
                   bearings[1], bearings[2], if (p$item_weight > 0) "weighted" else "opposite"))
+  message(sprintf("First source starts at %.3f degrees. Bank spans: %.3f and %.3f degrees.",
+                  (90 - layout$sectors$start[1]) %% 360, layout$source_degrees[1], layout$source_degrees[2]))
+  if (p$item_weight > 0) {
+    degree <- sort(unique(rowSums(abs(data$x))))
+    message(sprintf("Item-end total %.6g in source units. Check per-edge values against the source formula: %s",
+                    p$item_weight, paste(sprintf("degree %d = %.6g", degree, p$item_weight / degree),
+                                         collapse = ", ")))
+  }
   invisible(list(parameters = p, layout = layout, labels = drawn))
 }
 

@@ -30,8 +30,50 @@ def schema():
     return {"type": "object", "properties": {
         **{key: {"type": "array", "minItems": 2, "maxItems": 12, "description": label,
                  "items": {"type": "string"}} for key, label in fields.items()},
-        "defaults": {"type": "object", "description": "Optional named overrides of the control defaults."},
+        "endpoint_examples": {
+            "description": "For a shared scale, evaluate the original per-edge formula at the observed "
+                           "degrees. Supply one example per distinct degree. Widths are per edge, before "
+                           "spacing or display opacity. The renderer will compute the total item_weight.",
+            "type": "array", "minItems": 1, "maxItems": 12,
+            "items": {"type": "object", "properties": {
+                "degree": {"type": "integer", "minimum": 1, "maximum": 12},
+                "source_width": {"type": "number", "exclusiveMinimum": 0},
+                "item_width": {"type": "number", "exclusiveMinimum": 0}},
+                "required": ["degree", "source_width", "item_width"], "additionalProperties": False}},
+        "bearing_anchor": {"type": "string", "enum": ["center", "start"],
+                           "description": "Bearing denotes the first bank center (default) or its leading edge. "
+                                          "Convert mathematical degrees to clockwise from north first."},
+        "defaults": {"type": "object", "description": "Optional named overrides. For weighted allocation "
+                     "prefer endpoint_examples. item_weight is the sum over all incident item ends, "
+                     "in units of a single source observation."},
     }, "required": list(fields), "additionalProperties": False}
+
+
+def _endpoint_weight(examples, n):
+    """Convert per-edge widths to item totals independently of renderer defaults."""
+    if not isinstance(examples, list) or not 1 <= len(examples) <= n:
+        raise ValueError("Supply one numeric pair of per-edge widths per distinct member degree.")
+    by_degree = {}
+    for row in examples:
+        if not isinstance(row, dict) or set(row) != {"degree", "source_width", "item_width"}:
+            raise ValueError("Each example requires degree, source_width and item_width.")
+        d = row["degree"]
+        a, b = row["source_width"], row["item_width"]
+        if type(d) is not int or not 1 <= d <= n or d in by_degree:
+            raise ValueError("Use distinct positive integer degrees up to the number of sources.")
+        if any(type(x) not in (float, int) or not 0 < x <= 1e100 for x in (a, b)):
+            raise ValueError("Both per-edge widths must be finite positive numbers.")
+        if not math.isclose(a, examples[0]["source_width"], rel_tol=1e-8):
+            raise ValueError("Use a single common width per source observation or a quantitative flow layout.")
+        total = d * b / a
+        if not 0 < total <= 1e7:
+            raise ValueError("Total endpoint width per member is outside the supported range.")
+        by_degree[d] = total
+    weight = next(iter(by_degree.values()))
+    if not all(math.isclose(v, weight, rel_tol=1e-8) for v in by_degree.values()):
+        raise ValueError("Per-edge examples imply unequal item totals. Recheck the complete formula and "
+                         "units, or use a layout that supports unequal items. Never average totals.")
+    return weight
 
 
 def _vector(key, values, n):
@@ -85,11 +127,17 @@ def _parameters(settings):
     add("center_x_pt", 0., "Horizontal offset in pt, positive to the right", "圆心横移量，向右为正，单位为 pt", (-120, 120))
     add("center_y_pt", 0., "Vertical offset in pt, positive upwards", "圆心纵移量，向上为正，单位为 pt", (-120, 120))
     group = "sources"
-    add("item_weight", 0., "Weight per item in source count units. Zero fixes opposite banks",
-        "成员相对单个来源计数的权重，0 表示固定两侧来源区相对", (0, 1e7))
+    add("item_weight", 0., "Sum of item-end widths per member in source count units. Zero fixes opposite banks",
+        "每个成员全部连线在成员端的总宽度，以一个来源计数为单位。0 表示固定两侧来源区相对", (0, 1e7))
     add("positive_span", 25., "Positive bank span in degrees when item_weight is zero", "成员权重为 0 时正方向来源区的角宽，单位为度", (3, 140))
     add("negative_span", 25., "Negative bank span in degrees when item_weight is zero", "成员权重为 0 时负方向来源区的角宽，单位为度", (3, 140))
-    add("bearing", 0., "Center of the first bank clockwise from twelve in degrees", "第一组来源区中心相对正上方的顺时针角度", (-360, 360))
+    anchor = settings.get("bearing_anchor", "center")
+    if anchor not in ("center", "start"):
+        raise ValueError("bearing_anchor must be center or start.")
+    if anchor == "start":
+        add("bearing", 0., "Start of the first source clockwise from twelve in degrees", "首个来源起点相对正上方的顺时针角度", (-360, 360))
+    else:
+        add("bearing", 0., "Center of the first bank clockwise from twelve in degrees", "第一组来源区中心相对正上方的顺时针角度", (-360, 360))
     add("group_gap", 1.2, "Gap between patterns in degrees", "方向组合之间的间隔角度", (0, 12))
     add("source_gap", .15, "Gap in degrees between sources and, in weighted mode, within item groups",
         "来源之间的间隔角度，按权重分配时也用于同组成员之间", (0, 6))
@@ -326,14 +374,24 @@ def prepare(package: Path, skill: Path, settings=None, changes=None):
     output = {}
     if settings is not None:
         if (changes is not None or not isinstance(settings, dict) or not set(_FIELDS) <= settings.keys()
-                or settings.keys() - {*_FIELDS, "defaults"}):
+                or settings.keys() - {*_FIELDS, "defaults", "endpoint_examples", "bearing_anchor"}):
             raise ValueError("Specify source keys, both title vectors and both palettes once, or pass changes.")
         if ("# Routine entry point for " not in main or "Implement the case-specific scientific rendering function"
                 not in plot or "source_keys" in contract):
             raise ValueError("Existing R implementation found. Use changes on an initialized profile or edit it directly.")
         params = _parameters(settings)
         keys = settings["source_keys"]
-        _overrides(params, settings.get("defaults", {}), len(keys))
+        overrides = settings.get("defaults", {})
+        if "endpoint_examples" in settings:
+            total = _endpoint_weight(settings["endpoint_examples"], len(keys))
+            if not isinstance(overrides, dict):
+                raise ValueError("Expected a dictionary of control defaults.")
+            entered = overrides.get("item_weight", total)
+            if type(entered) not in (float, int) or not math.isclose(entered, total, rel_tol=1e-8):
+                raise ValueError(f"Endpoint examples imply item_weight={total:g} from degree × item_width / "
+                                 "source_width. Verify the source formula and correct the conflicting default.")
+            overrides = {**overrides, "item_weight": total}
+        _overrides(params, overrides, len(keys))
         ref = skill/"references"
         layout = _read(ref/"signed-chords.R", 65536).split("# Run with links = FALSE first", 1)[0]
         if "signed_chord_layout <- function(" not in layout:
@@ -341,20 +399,24 @@ def prepare(package: Path, skill: Path, settings=None, changes=None):
         output["plot.R"] = layout.rstrip() + "\n\n" + _read(ref/"signed-profile.R", 65536)
         contract.pop("plotxy_soft_palette", None)
         contract.update(
-            source_keys=keys, parameters=params,
+            source_keys=keys, parameters=params, bearing_anchor=settings.get("bearing_anchor", "center"),
             routine_input=[
                 {"path": "example_input/members.tsv", "role": "signed_membership", "required": True,
                  "columns": ["item", *keys], "optional_columns": ["emphasis", "mark"]},
                 {"path": "example_input/totals.tsv", "role": "source_counts", "required": False,
-                 "columns": ["source", "positive", "negative"]}],
+                 "columns": ["source", "positive", "negative"],
+                 "optional_columns": ["positive_offset", "negative_offset"]}],
             required_outputs=_OUTPUTS, success_condition="The routine exits successfully after exporting all declared files.",
             scientific_rules={"membership": "-1 and 1 encode opposite directions. 0 means no displayed link.",
                               "counts": "Use supplied whole-source counts or count visible links if totals.tsv is absent.",
-                              "angles": "Positive item_weight shares an angular scale with source totals. Zero fixes opposite bank centers. Angles run clockwise from north.",
+                              "angles": "Positive item_weight sums every incident item-end width in source units. Zero fixes opposite bank centers. Bearing uses bearing_anchor, clockwise from north.",
+                              "offsets": "Optional offsets reserve unlinked source counts before visible links. Both directions default to zero.",
                               "marks": "One optional supplied label per identical direction pattern. Blank means unavailable.",
                               "order": "Order by sign, magnitude, pattern, then original row. Reverse second source bank.",
                               "links": "One endpoint per signed membership. Split each item slot equally among its edges."},
         )
+        if "endpoint_examples" in settings:
+            contract["scientific_rules"]["endpoint_examples"] = settings["endpoint_examples"]
         _read(package/"package_list.txt")
         output["package_list.txt"] = "jsonlite\npdftools\nrmarkdown\nknitr\nhtmltools\n"
     else:
@@ -363,7 +425,8 @@ def prepare(package: Path, skill: Path, settings=None, changes=None):
         if not changes or not keys or not params or "plot_signed_layout <- function(" not in plot:
             raise ValueError("Supply an initial profile, or named changes to the installed profile.")
         # Do not interpret editable contract strings as code or replace custom main files.
-        expected = _parameters({"source_keys": keys, **{r["name"]: r["default"] for r in params
+        expected = _parameters({"source_keys": keys, "bearing_anchor": contract.get("bearing_anchor", "center"),
+                                **{r["name"]: r["default"] for r in params
                                                          if r.get("name") in _FIELDS[1:]}})
         _overrides(expected, {r["name"]: r["default"] for r in params}, len(keys))
         if expected != params or _main(expected) != main:
@@ -371,10 +434,20 @@ def prepare(package: Path, skill: Path, settings=None, changes=None):
         _overrides(params, changes, len(keys))
     output["main.R"] = _main(params)
     output["backend_contract.json"] = json.dumps(contract, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
+    defaults = {p["name"]: p["default"] for p in params}
+    weight = defaults["item_weight"]
+    scale = {"bearing_anchor": contract.get("bearing_anchor", "center"), "item_weight": weight}
+    if weight:
+        scale.update(item_end_per_edge_by_degree={str(k): weight / k for k in range(1, len(keys) + 1)},
+                     check="Compare these per-edge widths against the full source formula divided by a "
+                           "single source-end width. Recheck any multiplier and reserve unlinked counts separately.")
+    if examples := contract.get("scientific_rules", {}).get("endpoint_examples"):
+        scale["agrees_with_initial_examples"] = math.isclose(
+            weight, _endpoint_weight(examples, len(keys)), rel_tol=1e-8)
     _install(package, output)
-    return {"ok": True, "parameter_count": len(params),
+    return {"ok": True, "parameter_count": len(params), "angular_scale": scale,
             "inputs": contract["routine_input"], "outputs": _OUTPUTS,
-            "defaults": {p["name"]: p["default"] for p in params},
+            "defaults": defaults,
             "next": "Provide verified TSV input, source records and scientific rules in the contract. "
                     "Check author order, counts, labels and any optional marks. Run main.R and review current outputs. "
                     "Use changes for named controls. Reports and release gates still apply."}

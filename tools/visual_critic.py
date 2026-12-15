@@ -742,7 +742,12 @@ def critique_figure_pair(
             user_prompt += (
                 "\nFor two prominent breaks compare measured separation with angular_allocation. "
                 "A small residual means the offset is consistent with the visible division counts "
-                "and a common pitch. The starting angle is a separate question. Inspect the actual "
+                "and a common pitch. This does not test the starting angle or individual widths. "
+                "Compare break_widths_deg separately, allowing for the flanking spaces on the measured band. "
+                "When the source uses a shared scale, check the source totals, reserved space, and each "
+                "item's SUM of incident endpoint widths in source units, including multipliers. A difference "
+                "in angular width can follow from valid totals or a wrong scale. Do not infer weights from pixels. "
+                "Inspect the actual "
                 "allocation rule before calling a shifted second break a rotation error. If supported "
                 "data explain the shift under the same rule, record it as a data difference. If the "
                 "source instead fixes both anchors or uses different weights, check the layout code. "

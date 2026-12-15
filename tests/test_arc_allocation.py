@@ -43,8 +43,21 @@ class ArcAllocationTests(unittest.TestCase):
                 self.assertEqual(r["groups_per_side"], [4, 5])
                 self.assertEqual(r["break_centres_deg"][0], start % 360)
                 self.assertAlmostEqual(r["group_gap_term_deg"], -.965, delta=.01)
+                self.assertEqual(r["break_widths_deg"], [28., 22.])
+                self.assertEqual(r["median_inner_gap_deg"], .37)
+                self.assertEqual(r["median_group_gap_deg"], 2.3)
+                self.assertAlmostEqual(r["mean_cell_pitch_deg"], r["median_cell_width_deg"] + .37)
                 self.assertEqual(r["residual_deg"], 0)
                 self.assertEqual(r["equal_pitch_prediction_deg"], r["observed_offset_from_opposite_deg"])
+
+    def test_same_centres_and_counts_do_not_establish_individual_widths(self):
+        first = allocation_profile(cells(start=-3, openings=(28., 22.)), AXES)
+        other = allocation_profile(cells(start=-3, openings=(12., 38.)), AXES)
+        for key in ("residual_deg", "cells_per_side", "groups_per_side", "break_centres_deg",
+                    "mean_cell_pitch_deg", "median_cell_width_deg"):
+            self.assertEqual(first[key], other[key])
+        self.assertEqual(first["break_widths_deg"], [28., 22.])
+        self.assertEqual(other["break_widths_deg"], [12., 38.])
 
     def test_unequal_cell_angles_are_not_explained_by_counts(self):
         a = allocation_profile(cells(), AXES)

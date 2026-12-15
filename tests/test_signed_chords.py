@@ -85,6 +85,23 @@ for (n in c(2, 3, 5)) {
     stopifnot(abs(min(a) - (90 - cells$angle - 4 * unit)) < 1e-7,
               abs(max(b) - (90 - cells$angle + 4 * unit)) < 1e-7)
   }
+  # A fixed start must survive changing item mass. Offsets move only
+  # source endpoints, even after reversal of the second bank.
+  pad <- seq_len(2*n) / 2
+  for (mass in c(8,13)) {
+    z <- signed_chord_layout(x, c(30,30), 1.1, .12, 27, totals, mass, pad, "start")
+    z0 <- signed_chord_layout(x, c(30,30), 1.1, .12, 27, totals, mass, bearing_anchor="start")
+    id <- z$edge$source
+    stopifnot(abs(z$sectors$start[1] - 63) < 1e-7,
+              all(abs(z$edge$from - z0$edge$from - pad[id]) < 1e-7),
+              all(abs(z$edge$source_start_deg - z0$edge$source_start_deg -
+                      pad[id] * z$edge$source_width_deg) < 1e-7),
+              identical(z$edge$target_start_deg, z0$edge$target_start_deg),
+              identical(z$sectors, z0$sectors))
+  }
+  for (v in list(0, -pad, 3 * pad, rep(Inf,2*n))) {
+    stopifnot(inherits(try(signed_chord_layout(x, source_totals=totals, source_offsets=v),silent=TRUE),"try-error"))
+  }
   for (v in list(-1, Inf, NA, c(3, 5))) {
     stopifnot(inherits(try(signed_chord_layout(x, item_weight=v), silent=TRUE), "try-error"))
   }

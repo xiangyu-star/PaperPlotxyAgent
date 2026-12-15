@@ -8,11 +8,17 @@
 
 先确认来源弧宽的定义。若角度与来源总量、成员权重共用一个比例，设置正数 item_weight，每个成员的权重为其所有边在成员端的权重之和，以一个来源计数为单位。组内相邻来源和相邻成员的角间隙为 source_gap，分组之间用 group_gap。保留原始格间隔时可设 cell_gap 为 0，避免重复增加格内留白。只有来源区固定相对时使用 item_weight 为 0 的默认值，再设 positive_span 和 negative_span。不要从发表图反推权重。若各成员总权重不等，改用自定义布局。
 
-两种模式下，bearing 都指第一组来源中心相对正上方的顺时针角度。作者给出数学起始角时，先换算为顺时针方位，再加上第一组来源角宽的一半。加权模式先扣除全部间隙，将可用角度除以来源总量与全部成员权重之和得到每单位角宽。第二组中心由中间的成员数和组数共同决定，未必正好相对。核对 R 输出的中心方位与 preview.items.tsv、preview.links.tsv 中的角度。原图量得的 angular_allocation 仅用于检查假设，不能证明数据来源。
+改写加权脚本时，先从实际调用追到每条边两端的表达式。按不同连接数各取一个成员，把所有乘数、分母和单位代入后传入 settings.endpoint_examples。每项填写 degree（该成员的连接数）、source_width（单条边在来源端的宽度）、item_width（这条边在成员端的宽度）。工具按 degree × item_width / source_width 计算 item_weight。成员总宽度应相同，单条边的宽度可随连接数变化。若不同来源有不同计量单位、边不等分同一格或成员总宽度不同，需要按原方法单独实现。渲染后核对每种连接数对应的单边宽度，不能直接照填脚本中的基础宽度常数。
+
+bearing 为从正上方顺时针量得的角度。settings.bearing_anchor 默认 center，指首组来源中心。作者固定首扇区起点时选 start，数学起始角先用 (90 - 起始角) %% 360 换算，数据变化时仍固定起点。加权模式先扣除全部间隙，将可用角度除以来源总量与全部成员权重之和得到每单位角宽。第二组中心由中间的成员数和组数共同决定，未必正好相对。核对 R 输出的中心方位与 preview.items.tsv、preview.links.tsv 中的角度。
+
+分开核对起点、两个开口的中心角距和各自角宽。angular_allocation 的 residual_deg 只检验等节距条件下的中心角距，break_widths_deg 包含两个相邻空隙。即使中心和分组数完全吻合，来源区的宽度仍可能有误。先用当前总量、间隙和两端权重独立计算，再与实际输出核对。正确映射下由成员数量、组成或来源总量带来的变化单列为数据差异。倍率、方向、预留宽度用错或本次输入未被显示都需修正。不能从图像读数倒推统计值。
 
 新建紧凑型 R 包时可将 signed_membership 传入 scaffold_backend_case。也可在空骨架中调用 configure_membership_chords(settings=...) 初始化。两者均生成可独立运行的 main.R、plot.R、参数契约和依赖清单。按来源列顺序提供 source_keys、positive_titles、negative_titles、positive_colors、negative_colors。两个方向的标题与配色均按原列顺序填写，负向弧段由函数逆序排布。标题中花括号包住斜体词，脱字符后面是上标。自定义默认值可写入 defaults，也可后续用 configure_membership_chords(changes=...) 调整，工具同步更新 main.R 和契约。自定义了入口结构以后请直接同步维护两处。
 
 输入 example_input/members.tsv 每行一个 item，后接各来源的短列名，取值为 1、0 或 -1。可选列 emphasis 为 0 或 1，mark 为有证据支持的分组标注，同一方向组合必须一致。没有检验结果时保持空白。可选的 example_input/totals.tsv 使用 source、positive、negative 三列记录各来源的已知正负总数。缺少该表时只按可见成员计数。坐标轴与端点均受真实计数约束。不能以省略数据、隐藏标签或移除图层换取合格。
+
+来源全集大于展示子集时，按原逻辑核实可见弦线从轴上哪里开始。totals.tsv 可另列 positive_offset、negative_offset，填写首条可见边之前预留的来源计数，默认均为 0。仅在原方法居中放置时填入（来源总数 − 可见数）/ 2。不要把它再加进总数。preview.sources.tsv 记录各来源的起点、角宽和预留量。preview.links.tsv 中 source_start 与 target_start 是两端各自的局部坐标，带 deg 的列为实际分配的角度，fill 列为受填充比例控制的端点角度，link_drawn 指是否启用了弦线图层。可见性还需结合不透明度、遮挡和最终图检查。
 
 先在工作区核对作者检验所需的背景、抽样方法、重复次数与阈值。如果发布了完整可用的独立重建背景，可按原定义重算并明确标注为独立统计。缺失某些作者中间文件与缺失全部可验证背景是两种不同情况。只有展示子集时不可替代检验背景。来源文件、计算过程、独立校验和各图层限制由调用方填写入契约和手册。手册沿用骨架。依赖清单根据实际代码校正，并独立记录 sessionInfo。正常运行 main.R 后根据返回的真实输出检查方向、色带、名称、每条边及原图标注。
 

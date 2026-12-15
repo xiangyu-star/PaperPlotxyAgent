@@ -2,7 +2,7 @@
 # A zero means no displayed link. Validate missing values upstream.
 signed_chord_layout <- function(x, source_degrees = c(24, 24), group_gap = 1,
                                 source_gap = 0.2, bearing = 0, source_totals = NULL,
-                                item_weight = 0) {
+                                item_weight = 0, source_offsets = NULL, bearing_anchor = "center") {
   stopifnot(is.matrix(x), is.numeric(x), all(x %in% -1:1), ncol(x) >= 2,
             nrow(x) > 0, !is.null(rownames(x)), !is.null(colnames(x)),
             !anyNA(dimnames(x)[[1]]), !anyNA(dimnames(x)[[2]]),
@@ -17,8 +17,13 @@ signed_chord_layout <- function(x, source_degrees = c(24, 24), group_gap = 1,
   k <- ncol(x)
   counts <- c(colSums(x == 1), colSums(x == -1))
   if (is.null(source_totals)) source_totals <- counts
+  if (is.null(source_offsets)) source_offsets <- numeric(2L * k)
   stopifnot(is.numeric(source_totals), length(source_totals) == 2 * k,
-            all(is.finite(source_totals)), all(source_totals >= counts))
+            all(is.finite(source_totals)), all(source_totals >= counts),
+            is.numeric(source_offsets), length(source_offsets) == 2 * k,
+            all(is.finite(source_offsets)), all(source_offsets >= 0),
+            all(source_offsets <= source_totals - counts),
+            length(bearing_anchor) == 1L, bearing_anchor %in% c("center", "start"))
   # Membership takes precedence over an empty slot, including in the
   # negative bank. A missing source sorts after either observed direction.
   signature <- apply(x, 1L, function(z) paste0(match(z, c(1L, -1L, 0L)), collapse = ""))
@@ -64,7 +69,8 @@ signed_chord_layout <- function(x, source_degrees = c(24, 24), group_gap = 1,
     groups <- c(groups, unname(sets))
   }
   rownames(sec) <- NULL
-  sec$start <- 90 - bearing + source_degrees[1] / 2 - c(0, head(cumsum(sec$width + sec$gap), -1))
+  first <- if (bearing_anchor == "start") bearing else bearing - source_degrees[1] / 2
+  sec$start <- 90 - first - c(0, head(cumsum(sec$width + sec$gap), -1))
   stopifnot(abs(sum(sec$width + sec$gap) - 360) < 1e-7)
   # Every destination spans one cell. Its edges share that cell equally.
   g <- which(sec$source == 0)
@@ -87,13 +93,15 @@ signed_chord_layout <- function(x, source_degrees = c(24, 24), group_gap = 1,
   for (i in unique(origin)) {
     ix <- which(origin == i)
     cyc <- (dst[rid[ix]] - i) %% nrow(sec)
-    from[ix[order(-cyc, -rid[ix])]] <- seq_along(ix) - 1
+    from[ix[order(-cyc, -rid[ix])]] <- source_offsets[sec$source[i]] + seq_along(ix) - 1
   }
   edge <- data.frame(source = sec$source[origin], item = item[rid], origin = origin, target = dst[rid],
                      from = from, to = slot[rid] + (sequence(degrees) - 1) / degrees[rid],
                      to_width = 1 / degrees[rid])
   # Keep the normalized slot coordinates for tabular output. The angular
   # endpoints exclude separators in both the standalone and compact renderer.
+  edge$source_width_deg <- sec$width[origin] / sec$extent[origin]
+  edge$source_start_deg <- 90 - sec$start[origin] + edge$from * edge$source_width_deg
   edge$target_width_deg <- edge$to_width * cell_width[rid]
   edge$target_start_deg <- 90 - angle[rid] + (edge$to - slot[rid] - .5) * cell_width[rid]
   list(x = x, sectors = sec, groups = groups, edge = edge, counts = counts,

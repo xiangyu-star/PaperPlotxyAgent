@@ -2328,11 +2328,14 @@ def build_default_registry(
     registry.register(
         name="configure_membership_chords",
         description=("Build standalone R code for two signed source banks and equal-weight item endpoints. "
-                     "Includes dense label packing, group marks and count axes. Set defaults.item_weight > 0 for "
-                     "joint source/item angular weighting, 0 for fixed opposite banks. Can trial beside existing code "
+                     "Includes dense label packing, group marks and count axes. When adapting weighted source "
+                     "code, supply settings.endpoint_examples evaluated per edge at different degrees. The tool "
+                     "derives each item's TOTAL weight. Set bearing_anchor=start for an initial edge. Without "
+                     "examples defaults.item_weight > 0 shares a scale with sources, 0 fixes opposite banks. "
+                     "Can trial beside existing code "
                      "and synchronize defaults. Input members.tsv has item, signed columns "
                      "(-1,0,1), optional emphasis (0/1) and optional verified pattern mark. Optional totals.tsv supplies "
-                     "source,positive,negative counts. Never infers data, requires normal review and release checks."),
+                     "source,positive,negative counts and optional leading offsets. Requires normal review and release checks."),
         parameters={"type": "object", "properties": {
             "settings": membership_plot.schema(),
             "trial_only": {"type": "boolean", "description": "Use true for a separate trial in _work when an implementation already exists. Never changes the active package."},

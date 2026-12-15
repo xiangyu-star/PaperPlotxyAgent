@@ -64,6 +64,36 @@ class MembershipTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.create()
 
+    def test_endpoint_examples_use_all_edges_and_a_common_source_unit(self):
+        examples = [dict(degree=2, source_width=2, item_width=18),
+                    dict(degree=3, source_width=2, item_width=12)]
+        report = self.create(endpoint_examples=examples, bearing_anchor="start", defaults={"bearing": -31})
+        self.assertEqual(report["defaults"]["item_weight"], 18)
+        self.assertTrue(report["angular_scale"]["agrees_with_initial_examples"])
+        self.assertEqual(report["angular_scale"]["item_end_per_edge_by_degree"], {"1": 18, "2": 9, "3": 6})
+        spec = json.loads(self.contract.read_bytes())
+        self.assertEqual(spec["scientific_rules"]["endpoint_examples"], examples)
+        self.assertEqual(spec["bearing_anchor"], "start")
+        self.assertIn("首个来源起点", self.main.read_text("utf8"))
+        self.assertTrue(self.change(item_pt=5)["angular_scale"]["agrees_with_initial_examples"])
+        self.assertFalse(self.change(item_weight=6)["angular_scale"]["agrees_with_initial_examples"])
+        self.assertFalse(self.change(item_weight=0)["angular_scale"]["agrees_with_initial_examples"])
+
+    def test_contradictory_or_unsafe_widths_do_not_install_a_profile(self):
+        a = dict(degree=2, source_width=1, item_width=9)
+        b = dict(degree=3, source_width=1, item_width=6)
+        before = self.contract.read_bytes()
+        for values in [[], [a, a], [a, dict(b, item_width=9)], [a, dict(b, source_width=2, item_width=12)],
+                       [dict(a, degree=True)], [dict(a, degree=4)], [dict(a, source_width=0)],
+                       [dict(a, item_width=float("inf"))], [dict(a, item_width="9")], [{}], ""]:
+            with self.subTest(values=values), self.assertRaises(ValueError):
+                self.create(endpoint_examples=values)
+        with self.assertRaisesRegex(ValueError, "item_weight=18"):
+            self.create(endpoint_examples=[a, b], defaults={"item_weight": 9})
+        with self.assertRaises(ValueError):
+            self.create(bearing_anchor="arbitrary")
+        self.assertEqual(self.contract.read_bytes(), before)
+
     def test_rejects_invalid_data_and_preserves_customized_files(self):
         for args in (dict(source_keys=["A", "B", "B"]), dict(source_keys=["A", "item", "C"]),
                      dict(source_keys=["A", "B"]), dict(positive_colors=["red"] * 3),
@@ -188,6 +218,35 @@ class MembershipTest(unittest.TestCase):
         for row in rows:
             occupied = sum(float(r["target_width_deg"]) for r in edges if r["item"] == row["item"])
             self.assertAlmostEqual(occupied, float(row["width_deg"]), places=6)
+        counts.write_text("source\tpositive\tnegative\tpositive_offset\tnegative_offset\n"
+                          "A\t504\t720\t1.5\t2\nB\t832\t123\t0\t1\nC\t114\t376\t3\t4\n")
+        cfg.write_text('{"item_weight":25,"link_origin_fill":0.8,"link_target_fill":0.6}')
+        run([str(self.plot), "--config", str(cfg)])
+        with (out/"preview.sources.tsv").open(encoding="utf8") as f:
+            sectors = {r["source"]: r for r in csv.DictReader(f, delimiter="\t")}
+        with (out/"preview.links.tsv").open(encoding="utf8") as f:
+            edges = list(csv.DictReader(f, delimiter="\t"))
+        self.assertEqual(min(float(r["source_start"]) for r in edges
+                             if r["source"] == "A" and r["sign"] == "1"), 1.5)
+        for r in edges:
+            bank = sectors[r["source"]]
+            side = "positive" if r["sign"] == "1" else "negative"
+            unit = float(bank[side + "_width_deg"]) / int(bank[side + "_total"])
+            start = float(bank[side + "_start_deg"]) + float(r["source_start"]) * unit
+            self.assertAlmostEqual(float(r["source_start_deg"]), start % 360, places=6)
+            self.assertAlmostEqual(float(r["source_width_deg"]), unit, places=6)
+            self.assertEqual(r["link_drawn"], "TRUE")
+            for endpoint, fraction in [("source", .8), ("target", .6)]:
+                w = float(r[endpoint + "_width_deg"])
+                pos = float(r[endpoint + "_start_deg"])
+                self.assertAlmostEqual(float(r[endpoint + "_fill_width_deg"]), w * fraction, places=6)
+                self.assertAlmostEqual(float(r[endpoint + "_fill_start_deg"]),
+                                       (pos + w * (1 - fraction) / 2) % 360, places=6)
+        valid = counts.read_text()
+        for bad in ("-1", "500", "Inf", "xyz"):
+            counts.write_text(valid.replace("1.5", bad))
+            run([str(self.main)], ok=False)
+        counts.write_text(valid)
         cfg.write_text('{"negative_colors":["#00AA88","#00CC99","#112299"]}')
         run([str(self.plot), "--config", str(cfg)])
         changed = digest()

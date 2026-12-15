@@ -148,13 +148,21 @@ def allocation_profile(cells: dict, radii: list) -> dict:
     predicted = cell_term + block_term
     return {
         "break_centres_deg": [round(float(centres[i]), 2) % 360 for i in (a, b)],
+        # The unoccupied interval in this band contains any adjacent
+        # separators. It need not equal the painted width on a source band.
+        "break_widths_deg": [round(float(gaps[i]), 3) for i in (a, b)],
+        "median_cell_width_deg": round(float(np.median(width)), 3),
+        "median_inner_gap_deg": round(float(np.median(gaps[~after_group])), 3),
+        "median_group_gap_deg": round(float(np.median(gaps[interior])), 3),
+        "mean_cell_pitch_deg": round(step, 3),
         "cells_per_side": counts, "groups_per_side": blocks,
         "observed_offset_from_opposite_deg": round(float(observed), 2),
         "equal_pitch_prediction_deg": round(predicted, 2),
         "cell_count_term_deg": round(cell_term, 2), "group_gap_term_deg": round(block_term, 2),
         "residual_deg": round(float(observed - predicted), 2),
         "scope": "Clockwise from top in the unstretched ring. First side follows the first break. "
-                 "Geometric fit only. Neither cell identities nor the author's allocation rule is established.",
+                 "Break widths include flanking spaces on the measured band. The residual tests centre "
+                 "separation only. It cannot validate endpoint weights, break widths or item identities.",
     }
 
 
