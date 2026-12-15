@@ -12,6 +12,7 @@ import re
 
 from tools.layer_evidence import _tables
 from tools.membership_layout_check import declared_projection, primary_matrix
+from tools.membership_paths import ribbon_evidence
 from tools.signed_input import signed_input
 
 
@@ -402,6 +403,9 @@ def membership_evidence(pdf: Path, labels: list[str], *, runs=None, center=None)
                 ends = {}
             if ends:
                 summary["endpoint_allocation"] = ends
+                paths = ribbon_evidence(pdf, edge_table)
+                if paths:
+                    summary["pdf_ribbons"] = paths
         if summary and exact and runs and center is not None:
             try:
                 check = _angular_evidence(exports, edges, marks, runs, center)

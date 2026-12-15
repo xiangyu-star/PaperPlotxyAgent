@@ -959,7 +959,7 @@ def build_default_registry(
             return {"ok": False, "error": "Expected text content and a Boolean append flag."}
         # Only expand a literal opt-in marker in R code. The caller cannot
         # supply a template path. A standalone plot.R must not depend on the Skill.
-        marker = r"(?m)^# @plotxy-include (signed-chords|radial-labels)[ \t]*\r?$"
+        marker = r"(?m)^# @plotxy-include (signed-chords|radial-labels|chord-endpoints)[ \t]*\r?$"
         helpers = {}
         if registry.active_work and target.suffix.lower() == ".r":
             for stem in re.findall(marker, content):
@@ -969,7 +969,9 @@ def build_default_registry(
                     if stem == "radial-labels":
                         helpers[stem] = membership_plot.radial_label_source(bridge.skill_dir)
                     else:
-                        helper = bridge.skill_dir / "references/signed-chords.R"
+                        if stem == "chord-endpoints" and not target.is_relative_to(registry.active_work.resolve()):
+                            return {"ok": False, "error": "Use chord-endpoints only in an R preparation script under _work."}
+                        helper = bridge.skill_dir / "references" / (stem + ".R")
                         if (not helper.is_file() or helper.resolve() != helper or helper.stat().st_nlink != 1
                                 or not 0 < helper.stat().st_size <= 65536):
                             raise ValueError("Missing signed chord functions")
@@ -1581,8 +1583,12 @@ def build_default_registry(
                     raise ValueError("Use adopt_trial alone after checking the trial.")
                 return membership_plot.adopt_trial(_active_case() / "_work", bridge.skill_dir)
             if trial_only:
-                return membership_plot.try_layout(_active_case() / "_work", bridge.skill_dir, settings, changes)
-            return membership_plot.prepare(_active_case() / "package", bridge.skill_dir, settings, changes)
+                report = membership_plot.try_layout(_active_case() / "_work", bridge.skill_dir, settings, changes)
+            else:
+                report = membership_plot.prepare(_active_case() / "package", bridge.skill_dir, settings, changes)
+            if settings is not None:
+                return {**registry.plot_calls.chord_order_check(registry.active_work), **report}
+            return report
         except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError) as exc:
             return {"ok": False, "error": str(exc)[:250]}
 

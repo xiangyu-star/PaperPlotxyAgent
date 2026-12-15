@@ -109,6 +109,36 @@ class PlotCallHistory:
         target = root.parent / "package" / ("plot.R" if path.suffix.lower() == ".r" else "plot.py")
         return self.check(root, target)
 
+    def _current_sources(self, root, extension):
+        for (path, line), (mtime, size, calls) in reversed(self._seen.items()):
+            if path.suffix.lower() != extension or not path.is_relative_to(root):
+                continue
+            try:
+                stat = path.stat()
+                if path.resolve() != path or (stat.st_mtime_ns, stat.st_size) != (mtime, size):
+                    continue
+            except (OSError, RuntimeError):
+                continue
+            yield path, line, calls
+
+    def chord_order_check(self, work: Path) -> dict:
+        """Offer a native check only for explicit ordering arguments inspected in this job."""
+        root = work.resolve()
+        for path, line, calls in self._current_sources(root, ".r"):
+            keys = calls.get("chordDiagram", set())
+            if not {"link.sort", "link.decreasing"} <= keys:
+                continue
+            return {"order_check": {
+                "inspected": path.relative_to(root).as_posix()[:240], "excerpt_start_line": line,
+                "advice": "核实此调用属于目标图。扇区次序、端点占位和叠绘次序可不同。按作者实际排序列和因子水平"
+                          "恢复送入绘图函数的长表，勿将来源列顺序或字符排序直接当作端点优先级。"
+                          "若每个来源端等宽、各成员内部等宽、不可见自连接只占位且 self.link=2，"
+                          "在 _work 的 R 脚本用单行 # @plotxy-include chord-endpoints。"
+                          "调用 native_chord_order(四列长表, link.sort, link.decreasing)，保留占位行。"
+                          "按结果 links$placement_rank、leading_offsets 核实两端。仅原表行序叠绘时"
+                          "使用 input_paint_order。特殊叠绘或不能共用优先级时保留原生布局。"}}
+        return {}
+
     def check(self, work: Path, target: Path) -> dict:
         root = work.resolve()
         if (not self._seen or target.parent != root.parent / "package" or target.name not in ("plot.R", "plot.py")):
@@ -122,15 +152,7 @@ class PlotCallHistory:
             return {}
         if not current.keys() & _ANCHORS:
             return {}
-        for (path, line), (mtime, size, calls) in reversed(self._seen.items()):
-            if path.suffix.lower() != target.suffix.lower() or not path.is_relative_to(root):
-                continue
-            try:
-                stat = path.stat()
-                if path.resolve() != path or (stat.st_mtime_ns, stat.st_size) != (mtime, size):
-                    continue
-            except (OSError, RuntimeError):
-                continue
+        for path, line, calls in self._current_sources(root, target.suffix.lower()):
             if result := compare_calls(calls, current):
                 return {"plot_call_check": {**result, "inspected": path.relative_to(root).as_posix()[:240],
                                              "excerpt_start_line": line}}

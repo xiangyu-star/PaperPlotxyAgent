@@ -57,6 +57,22 @@ chordDiagram(tab, group=g, flag = list(secret=z), x==1, link.visible=ok)'''
         self.assertEqual(compare_calls(calls, _calls("ggplot(x) + geom_point()", ".r"))["check_calls"],
                          ["facet_wrap"])
 
+    def test_native_order_offer_requires_a_current_read_with_both_explicit_sort_arguments(self):
+        path = self.repo / "chords.R"
+        path.write_text("chordDiagram(m, link.sort=TRUE, a=list(link.decreasing=FALSE))\n"
+                        "chordDiagram(edges, link.sort=flag, link.decreasing=direction)")
+        check = self.registry.plot_calls.chord_order_check
+        self.read(path, end_line=1)
+        self.assertFalse(check(self.work))
+        self.read(path, start_line=2)
+        advisory = check(self.work)["order_check"]
+        self.assertIn("native_chord_order", advisory["advice"])
+        self.assertEqual(advisory["excerpt_start_line"], 2)
+        self.assertNotIn("flag", str(advisory))
+        self.assertFalse(check(self.root / "jobs/elsewhere/_work"))
+        path.write_text("chordDiagram(m)")
+        self.assertFalse(check(self.work))
+
     def test_python_no_execution_and_no_cross_family_or_stale_hints(self):
         source = self.repo / "panels.py"
         source.write_text('raise RuntimeError()\nax.scatter(x,y, alpha=.5, s=4)\nax.set_yscale("log")\n')

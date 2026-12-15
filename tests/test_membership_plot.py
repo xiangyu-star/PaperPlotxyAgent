@@ -262,6 +262,14 @@ class MembershipTest(unittest.TestCase):
         self.assertEqual(parameter_issue(self.folder), "")
         a = audit_pdf_text_collisions(out/"preview.pdf")
         self.assertTrue(a["available"])
+        # All path vertices, fills and draw positions are compared to the
+        # exported intervals independently of the count of non-zero signs.
+        expected = sum(sum(abs(x) for x in pattern[i % len(pattern)]) for i in range(105))
+        paths = a["membership_coverage"]["pdf_ribbons"]
+        self.assertEqual(paths["paint_positions_match_default"], expected)
+        self.assertEqual(paths["both_ends_match"], expected)
+        self.assertEqual(paths["source_color_matches_default"], expected)
+        self.assertEqual(paths["opacity_matches_default"], expected)
         self.assertEqual((a["collision_count"], a["clipped_count"]), (0, 0))
         # With adjacent scales, a terminal number can be closer than one
         # numeral height to the following zero. Test every printed value

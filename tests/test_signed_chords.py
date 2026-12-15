@@ -56,6 +56,46 @@ class SignedChordsTests(unittest.TestCase):
             self.assertEqual(write(marker + "\n" + radial)["included"], "signed-chords.R, radial-labels.R")
             (library / "signed-profile.R").write_text("unrelated")
             self.assertFalse(write(radial)["ok"])
+            preparation = "# @plotxy-include chord-endpoints"
+            shutil.copyfile(SOURCE.with_name("chord-endpoints.R"), library / "chord-endpoints.R")
+            old = dest.read_bytes()
+            self.assertFalse(write(preparation)["ok"])
+            self.assertEqual(old, dest.read_bytes())
+            task = {"rel_path": "c/_work/prepare.R", "content": preparation}
+            report = json.loads(registry.execute("write_job_file", task))
+            self.assertEqual(report["included"], "chord-endpoints.R")
+            self.assertIn("native_chord_order <- function", (registry.active_work / "prepare.R").read_text())
+
+    @unittest.skipUnless(shutil.which("Rscript"), "Rscript unavailable")
+    def test_native_ties_and_unconnected_weights_are_measured_on_both_ends(self):
+        script = SOURCE.with_name("chord-endpoints.R").read_text("utf8") + """
+if (!requireNamespace("circlize", quietly = TRUE)) quit(status = 77)
+edges <- data.frame(from = c("p","q","q","p","p","q"), to = c("m","n","m","n","p","q"),
+                    value = c(1,1,1,1,4,3), value2 = c(5,5,5,5,4,3))
+old <- dev.cur()
+down <- native_chord_order(edges, TRUE, TRUE)
+up <- native_chord_order(edges, TRUE, FALSE)
+stopifnot(identical(old, dev.cur()), down$input_paint_order == "reverse_rank",
+          identical(down$links$placement_rank, 4:1), all(down$leading_offsets == c(4,3)),
+          all(down$links$target_fraction == c(.5,.5,0,0)),
+          all(down$links$source_start == c(5,4,3,4)), up$input_paint_order == "rank",
+          identical(up$links$placement_rank, 1:4), all(up$leading_offsets == 0),
+          all(up$links$target_fraction == c(0,0,.5,.5)))
+fails <- function(...) inherits(try(native_chord_order(...), silent = TRUE), "try-error")
+stopifnot(fails(edges, TRUE, c(TRUE, FALSE)), fails(edges, "default", FALSE),
+          fails(rbind(edges, edges[1,]), TRUE, TRUE), fails(edges, TRUE, TRUE, 1L))
+edges$value[2] <- 7
+stopifnot(fails(edges, TRUE, TRUE), identical(old, dev.cur()))
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "order.R"
+            path.write_text(script, encoding="utf8")
+            result = subprocess.run(["Rscript", "--vanilla", "order.R"], cwd=tmp, timeout=30,
+                                    capture_output=True, text=True, encoding="utf8")
+            if result.returncode == 77:
+                self.skipTest("circlize unavailable")
+            self.assertEqual(result.returncode, 0, result.stderr[:600])
+            self.assertEqual(list(path.parent.iterdir()), [path])
 
     @unittest.skipUnless(shutil.which("Rscript"), "Rscript unavailable")
     def test_native_radial_text_preserves_angles_groups_counts_and_page_limits(self):

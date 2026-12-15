@@ -769,6 +769,15 @@ def critique_figure_pair(
                 "individual cells. For any proposed reflow, check its feasibility at the current data "
                 "density with the required labels, original ordering, readable sizes and zero collisions.")
         if text_audit.get("membership_coverage"):
+            if text_audit["membership_coverage"].get("pdf_ribbons"):
+                user_prompt += (
+                    "\npdf_ribbons measures filled paths in the current vector PDF, using the two exported "
+                    "target vertices to identify each link and then checking all four boundary vertices. "
+                    "Compare both_ends_match with exported. Colour, opacity and any paint-position counts "
+                    "use the declared default settings. Incomplete matches warrant inspecting active "
+                    "overrides, path resolution and export consistency, not inventing or dropping records. "
+                    "Matching the export does not establish agreement with the source algorithm or the "
+                    "final visible colour after overpainting. Assess those separately.")
             if text_audit["membership_coverage"].get("matched_direction_counts"):
                 user_prompt += (
                     "\nmatched_direction_counts verifies only the number of input rows by source and direction. "
