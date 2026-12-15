@@ -1844,6 +1844,17 @@ class ReproductionTests(unittest.TestCase):
         self.assertEqual(failed["incomplete_preview"], ["example_output/preview.png"])
         self.assertIn("current main entry once", failed["replay_hint"])
         self.assertEqual(png.stat().st_size, 0)
+        reason = subprocess.TimeoutExpired("test", 120, output=b"counts: 8, 0" + b"." * 9000 + b"phase 2",
+                                           stderr="incomplete step")
+        with patch("agent.react_tool_agent.run_script", side_effect=reason) as timed:
+            result = run()
+        self.assertTrue(result["partial_stdout"].startswith("counts: 8, 0"))
+        self.assertTrue(result["partial_stdout"].endswith("phase 2"))
+        self.assertLessEqual(len(result["partial_stdout"]), 1800)
+        self.assertEqual(result["partial_stderr"], "incomplete step")
+        self.assertEqual(timed.call_args.kwargs["env"]["PYTHONUNBUFFERED"], "1")
+        self.assertFalse(result["ok"])
+        self.assertNotIn("stdout", result)
 
     def test_layout_trial_cannot_trade_overlap_for_clipping_or_claim_a_tie(self):
         import pymupdf

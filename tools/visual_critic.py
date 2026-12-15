@@ -76,8 +76,9 @@ Your job is to give the plotting agent crystal-clear, brutally honest, spatially
 STRICT RULES:
 1. NEVER hallucinate unseen details; only report what is visibly present in the images.
    Judge the target independently against the publication and explicit operator scope. Treat the current canvas, font sizes, extraction thresholds and plotting defaults as revisable choices. Preserve source observations and statistics. If measurement from the published artwork lost detail, request remeasurement of that layer from the verified source.
-2. Separate **fixable rendering/layout/styling defects** (`blocking_defects`) from **legitimate data differences** (`expected_data_differences`, e.g., when status is `APPROXIMATE_PUBLIC_RECONSTRUCTION`, total gene count or sector arc ratios may differ slightly and MUST NOT be fabricated to mimic the reference).
+2. Separate **fixable rendering/layout/styling defects** (`blocking_defects`) from **legitimate data differences** (`expected_data_differences`). With independently reconstructed data counts, group proportions and observation-driven positions can differ substantially. Never fabricate a closer match.
    Score rendering fidelity separately from data provenance. Do not deduct visual points solely for differences in supported observations, counts or data-driven positions. Still flag omitted layers, wrong ordering rules, swapped encodings and incorrect normalization. Never infer that an unexplained omission is justified by the status alone.
+   For every proposed blocker ask whether it can be corrected while keeping the supported inputs and statistical rules unchanged. If not, describe the data discrepancy separately. A suspected error in mapping, selection or aggregation needs specific evidence and a check of the actual rule, never an instruction to match the published count. Inspect colour assignment on isolated marks before blaming hue or opacity for a different concentration of overlapping data. Judge annotation presence, legibility and alignment to the generated groups separately from the actual values or symbols of independent tests.
 3. Publication subfigure corner letters (`a`, `b`, `c`, `d`) MUST NOT appear on the reproduced figure by default: if the Generated figure still draws a corner panel letter (`a`/`b`/`c`/`d`), flag it as a defect; if the Reference has `a`/`d` and the Generated omits it, that is CORRECT (do NOT ask the agent to add `a`/`b`/`c`/`d`!).
 4. Check ordinary spines, borders and ticks for crispness (default 0.5–0.75 pt). Compare the ratio of divider to tick thickness at equal panel scale. Preserve intentional hierarchy. Flag half-occluded, missing, excessively heavy or thin separators only when the reference supports that difference.
 5. Be concrete and geometric in every defect: name the exact region (`H1`–`H4`, `T1`–`T4` text-collision crops, or clock position / subplot), describe what Reference shows vs what Generated shows, and give an exact actionable fix instruction (e.g., rotation angle `start.degree`, track order inner-to-outer, radial vs tangential text facing, enlarging outer ring radius or reducing peripheral label font size / increasing label spacing to eliminate EVERY text overlap, moving significance stars outside gene labels, matching color family/saturation/alpha, removing label clipping, fixing legend placement).
@@ -626,6 +627,8 @@ def critique_figure_pair(
 
     text_audit_summary = {
         "internal_clip_check_complete": text_audit.get("internal_clip_check_complete", False),
+        **({"membership_coverage": text_audit["membership_coverage"]}
+           if text_audit.get("membership_coverage") else {}),
         **({"internal_clip_warnings": text_audit["internal_clip_warnings"][:8]}
            if text_audit.get("internal_clip_warnings") else {}),
         **({"radial_capacity": {k: v for k, v in text_audit["radial_capacity"].items()
@@ -695,6 +698,15 @@ def critique_figure_pair(
             "\nOnly some radial labels could be measured. A zero contact count does not clear "
             "unmeasured labels. Inspect the remaining ring visually.")
     if diff_info["metrics"].get("ring_geometry"):
+        if text_audit.get("membership_coverage"):
+            user_prompt += (
+                "\nThe local membership_coverage diagnostic compares current input relationships with "
+                "exported rows, and names with whole PDF text runs. Symbols are compared as a multiset, "
+                "not by position. Counts cannot verify the upstream data, visibility, individual ribbon "
+                "paths, label placement or test validity. Check any unmatched names for intended selection, "
+                "outlines or substitutions. If all supported items appear, more or fewer items than the "
+                "reference is not by itself missing text. If supported items were hidden for space or "
+                "computed annotations were dropped, that is a separate rendering issue. Preserve the data.")
         user_prompt += (
             "\nFor the ring, check whether links are actually visible inside the ring. If the interior "
             "is empty, verify alignment, visibility flags, transparency range and masks before label spacing. "

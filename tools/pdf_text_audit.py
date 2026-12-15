@@ -25,6 +25,7 @@ from typing import Any
 from PIL import Image, ImageDraw, ImageFont
 
 from tools.radial_layout import radial_capacity
+from tools.membership_evidence import membership_evidence
 from tools.text_clip import inspect_radial_ink, inspect_text_clips
 
 
@@ -697,6 +698,7 @@ def audit_pdf_text_collisions(
                                   "top": round(y0, 2), "bottom": round(ph - y1, 2)},
         }
     capacity = radial_capacity(labels, hits, pw, ph)
+    matching = membership_evidence(pdf_p, [item["text"] for item in labels]) if capacity else {}
     if capacity and len(collisions) <= 12:
         # A cheap broad-phase pass has already located the ring. Only inspect
         # actual ink when isolated descender contacts could change the diagnosis.
@@ -731,6 +733,7 @@ def audit_pdf_text_collisions(
         "stroke_label_hints": _stroke_label_hints(labels, strokes),
         "shared_anchors": list(shared.values()),
         "candidate_moves": moves,
+        **({"membership_coverage": matching} if matching else {}),
         **({"radial_capacity": capacity} if capacity else {}),
     }
 

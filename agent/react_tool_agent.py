@@ -67,6 +67,7 @@ from tools.reference_resolution import resolution_choices
 from tools.reference_outline import outline_issues, parameter_table_issues, reference_outline
 from tools.visual_critic import critique_figure_pair, orientation_check
 from tools.visual_candidates import matches_review_inputs
+from tools.column_profile import first_column_profile
 from tools.pdf_text_audit import audit_pdf_text_collisions, compare_label_layouts
 from tools.table_witness import build_witness, current_witness
 from agent.step_budget import PREVIEW_PDF, PREVIEW_PNG, REFERENCE_PNG, StepBudget
@@ -1202,6 +1203,8 @@ def build_default_registry(
                         return interrupted("Expected ZIP but received an invalid archive. Verify the public source.")
                 partial.replace(target)
                 validator.unlink(missing_ok=True)
+                if registry.active_work and target.is_relative_to(registry.active_work.resolve()):
+                    inventory.update(first_column_profile(target))
                 if (registry.active_work and target.is_relative_to(registry.active_work.resolve())
                         and target.name.lower().endswith((".csv", ".tsv", ".csv.gz", ".tsv.gz"))):
                     registry.table_downloads[target] = digest.hexdigest()
@@ -1266,6 +1269,7 @@ def build_default_registry(
                 "available": True,
                 "total_labels": result.get("total_labels"),
                 **({"radial_capacity": result["radial_capacity"]} if result.get("radial_capacity") else {}),
+                **({"membership_coverage": result["membership_coverage"]} if result.get("membership_coverage") else {}),
                 "collision_count": result["collision_count"],
                 "clipped_count": result["clipped_count"],
                 **({"internal_clip_warnings": result["internal_clip_warnings"][:6]}
@@ -1317,6 +1321,8 @@ def build_default_registry(
         lang = language.strip().lower()
         env = _analysis_env(r=lang == "r")
         env["PYTHONDONTWRITEBYTECODE"] = "1"
+        if lang == "python":
+            env["PYTHONUNBUFFERED"] = "1"
         if lang == "r":
             rscript = _find_rscript()
             if not rscript:
@@ -1420,8 +1426,17 @@ def build_default_registry(
                 "stdout": excerpt(proc.stdout),
                 "stderr": excerpt(proc.stderr),
             }
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as exc:
             result = {"ok": False, "failure_kind": "timeout", "error": f"Execution timed out after {duration}s"}
+            for name, fragment in (("stdout", exc.stdout), ("stderr", exc.stderr)):
+                if isinstance(fragment, bytes):
+                    fragment = fragment.decode("utf-8", errors="replace")
+                if isinstance(fragment, str) and fragment.strip():
+                    result["partial_" + name] = (fragment if len(fragment) <= 1800 else
+                                                fragment[:850] + "\n[partial output shortened]\n" + fragment[-900:])
+            if "partial_stdout" in result or "partial_stderr" in result:
+                result["diagnostic"] = ("The command did not complete. Check the last successful operation and "
+                                        "row counts before retrying. Verify intermediate files independently.")
             if registry.active_work is not None:
                 # Check the designated default only. A wrapper can exit while writing the second device.
                 package = _active_case() / "package"
