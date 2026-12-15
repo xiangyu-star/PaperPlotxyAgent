@@ -17,7 +17,9 @@ signed_chord_layout <- function(x, source_degrees = c(24, 24), group_gap = 1,
   stopifnot(is.numeric(source_totals), length(source_totals) == 2 * k,
             all(is.finite(source_totals)), all(source_totals >= counts))
   # The display widths are independent of edge weights. No inferred observations.
-  signature <- apply(x, 1L, function(z) paste0(2L - z, collapse = ""))
+  # Membership takes precedence over an empty slot, including in the
+  # negative bank. A missing source sorts after either observed direction.
+  signature <- apply(x, 1L, function(z) paste0(match(z, c(1L, -1L, 0L)), collapse = ""))
   score <- rowSums(x)
   groups <- list()
   sec <- data.frame()

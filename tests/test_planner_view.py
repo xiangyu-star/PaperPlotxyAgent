@@ -102,6 +102,36 @@ class PlannerViewTests(unittest.TestCase):
         self.assertFalse(checkpoint_overviews(work, {str(i)+".jpg": digest for i in range(13)}))
 
     @patch("providers.openai_provider.requests.post")
+    def test_active_drawing_can_be_reinspected_without_becoming_author_data(self, post):
+        post.return_value = reply()
+        root = self.case.parent.resolve()
+        skill = root / ".agents/skills/paper-figure-reproduction-backend"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").touch()
+        reg = self.agent.registry = build_default_registry(root, provider=self.agent.provider)
+        case = root / "jobs/job"
+        reg.active_work = case/"_work"
+        reg.active_work.mkdir(parents=True)
+        self.agent._case = case
+        for role, rel in [("reference_crop", "figure_ref/original_figure.png"),
+                          ("generated_preview", "example_output/preview.png")]:
+            path = case/"package"/rel
+            path.parent.mkdir(parents=True)
+            Image.new("RGB", (120, 80), "blue").save(path)
+            read = lambda p: json.loads(reg.execute("read_local_file", {"file_path": str(p)}))
+            self.assertFalse(read(self.ref)["ok"])
+            result = read(path)
+            self.assertTrue(result["diagnostic_only"])
+            self.assertEqual(result["case_image"], role)
+            self.assertFalse(read(path)["ok"])
+            self.plan()
+            self.assertIsNone(reg.measurement_preview)
+            self.assertIn("data:image/jpeg", str(post.call_args.kwargs["json"]))
+            self.assertEqual(self.agent._budget.events[-1]["event"], role)
+            self.assertFalse(reg.image_downloads or reg.resume_images)
+            self.assertFalse((reg.active_work/"visual_audit").exists())
+
+    @patch("providers.openai_provider.requests.post")
     def test_measurement_does_not_replace_pending_overview_or_queue_if_disabled(self, post):
         post.return_value = reply()
         root = self.case.parent.resolve()

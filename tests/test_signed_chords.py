@@ -42,6 +42,9 @@ class SignedChordsTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("Rscript"), "Rscript unavailable")
     def test_signed_matrix_keeps_items_endpoints_widths_and_opposite_banks(self):
         text = SOURCE.read_text(encoding="utf8") + """
+ordered <- rbind(c(0,-1,-1), c(-1,0,-1), c(-1,-1,0), c(1,1,1), c(1,0,1), c(1,1,0))
+dimnames(ordered) <- list(letters[1:6], LETTERS[1:3])
+stopifnot(all(signed_chord_layout(ordered)$items$item == c(4, 6, 5, 3, 2, 1)))
 for (n in c(2, 3, 5)) {
   set.seed(n)
   x <- matrix(sample(-1:1, 24*n, replace=TRUE), 24, n)

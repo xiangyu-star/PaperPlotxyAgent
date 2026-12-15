@@ -893,6 +893,25 @@ class BudgetTests(unittest.TestCase):
                 "text_collision_audit": {"available": True, "collision_count": 0, "clipped_count": 0},
                 **extra}
 
+    def test_actual_glyph_contacts_get_one_bounded_repair_only_for_current_reviewed_type_issue(self):
+        from agent.step_budget import PREVIEW_PDF, PREVIEW_PNG, REFERENCE_PNG
+
+        files = {PREVIEW_PNG: "picture", PREVIEW_PDF: "pdf", REFERENCE_PNG: "ref"}
+        for contacts, category, same, expected in (
+            (12, "labels_and_typography", True, 10), (False, "labels_and_typography", True, 0),
+            (1, "other", True, 0), (0, "labels_and_typography", True, 0),
+            (4, "labels_and_typography", False, 0), (None, "labels_and_typography", True, 0),
+        ):
+            b = StepBudget(stage="stage2_reconstruction", used=80)
+            r = self._scored_review("picture", "pdf", 77, blocking_defects=[{"category": category}])
+            r["text_collision_audit"]["radial_capacity"] = {
+                "radial_labels": 100, "ink": {"available": True, "contact_count": contacts, "label_count": 100}}
+            b.observe_layout(r)
+            self.assertEqual(b.visual_repair_window({**files, REFERENCE_PNG: "ref" if same else "new"}), expected)
+            if expected:
+                self.assertEqual(b.events[-1]["reason"], "reviewed_glyph_repair")
+                self.assertEqual(b.visual_repair_window(files), 0)
+
     def test_visual_progress_requires_unseen_render_even_when_scores_improve(self):
         from agent.step_budget import PREVIEW_PDF, PREVIEW_PNG, REFERENCE_PNG
 
@@ -1101,6 +1120,28 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual(read("2: changed", "other.py"), "")
         budget.start_stage("stage2_reconstruction")
         self.assertEqual(read("2: changed"), "")
+
+    def test_script_search_keeps_new_evidence_and_distinguishes_it_from_review(self):
+        budget = StepBudget()
+        budget.start_stage("stage2_reconstruction")
+        path = "jobs/demo/_work/repository/analysis/draw.R"
+        line = "render(x)"
+        self.assertTrue(budget.observe_read(json.dumps({"file_path": "/app/" + path, "content": "2: " + line})))
+
+        def search(name, body=line):
+            return budget.observe_search(json.dumps({"ok": True, "hits": [
+                {"file": name, "line": 2, "text": body}]}))
+
+        self.assertFalse(search(path))
+        self.assertTrue(search(path, "render(other)"))
+        self.assertFalse(search(path, "render(other)"))
+        self.assertFalse(budget.repeated_review([{"tool": "search_workspace_text",
+                                                "arguments": {"rel_dir": path}, "new_lines": False}]))
+        self.assertIsNone(search(path.replace("draw.R", "matrix.tsv")))
+        self.assertIsNone(search(path.replace("_work/repository", "_work/../../package")))
+        self.assertTrue(search(path.replace("demo", "new")))
+        budget.start_stage("stage2_reconstruction")
+        self.assertTrue(search(path))
 
     def test_review_search_compares_hits_across_queries_without_counting_other_evidence(self):
         budget = StepBudget()

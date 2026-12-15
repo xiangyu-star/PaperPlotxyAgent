@@ -1,0 +1,537 @@
+# A two-sided membership chord plot in physical points.
+# The input matrix specifies the membership of each item. Counts and marks
+# are never inferred from the width of a sector or a reference image.
+read_membership <- function(root, keys) {
+  read_tab <- function(name) {
+    path <- file.path(root, "example_input", name)
+    z <- read.delim(path, check.names = FALSE, colClasses = "character", quote = "",
+                    na.strings = character(), comment.char = "", fileEncoding = "UTF-8")
+    if (!nrow(z) || anyDuplicated(names(z))) stop("Empty input or duplicate fields in ", name)
+    z
+  }
+  z <- read_tab("members.tsv")
+  if (!all(c("item", keys) %in% names(z)) || any(!nzchar(trimws(z$item))) ||
+      anyDuplicated(z$item) || anyNA(z$item)) stop("Expected one unique item per row and all source columns")
+  flags <- as.matrix(z[, keys, drop = FALSE])
+  if (!all(flags %in% c("-1", "0", "1"))) stop("Memberships must be explicitly coded -1, 0 or 1")
+  storage.mode(flags) <- "integer"
+  rownames(flags) <- z$item
+  if (any(rowSums(abs(flags)) == 0L)) stop("Every displayed item needs at least one link")
+  if (!"emphasis" %in% names(z)) z$emphasis <- "0"
+  if (!all(z$emphasis %in% c("0", "1"))) stop("emphasis must be 0 or 1")
+  if (!"mark" %in% names(z)) z$mark <- ""
+  if (anyNA(z$mark)) stop("Use an empty field for an unavailable annotation")
+  if (nrow(z) > 5000 || any(nchar(z$item) > 256L | nchar(z$mark) > 80L)) {
+    stop("This layout supports up to 5000 items, 256 characters per label and 80 per annotation")
+  }
+  signature <- apply(flags, 1, paste, collapse = ",")
+  distinct <- vapply(split(z$mark, signature), function(v) length(unique(v)), integer(1))
+  if (any(distinct > 1L)) stop("One direction pattern has inconsistent annotations")
+  counts <- c(colSums(flags == 1L), colSums(flags == -1L))
+  totals <- counts
+  file <- file.path(root, "example_input", "totals.tsv")
+  if (file.exists(file)) {
+    u <- read_tab("totals.tsv")
+    if (!all(c("source", "positive", "negative") %in% names(u)) ||
+        !setequal(u$source, keys) || anyDuplicated(u$source)) stop("Expected one total per source")
+    u <- u[match(keys, u$source), ]
+    totals <- as.numeric(c(u$positive, u$negative))
+    if (!all(is.finite(totals) & totals >= counts & totals == floor(totals))) {
+      stop("Each source total must be an integer at least as large as its visible membership")
+    }
+  }
+  list(x = flags, emphasis = z$emphasis == "1", mark = z$mark, signature = signature, totals = totals)
+}
+
+# For sorted anchors, find the closest feasible centers. Forward bounds
+# guarantee room for all earlier boxes. The backward pass reserves space
+# for later labels. Never draw a label at a known-conflicting fallback.
+pack_arc <- function(anchor, half, lower, upper) {
+  n <- length(anchor)
+  if (n == 0L) return(numeric())
+  lo <- rep_len(lower, n)
+  hi <- rep_len(upper, n)
+  if (n > 1L) {
+    distance <- half[-n] + half[-1L]
+    for (i in 2:n) lo[i] <- max(lo[i], lo[i - 1L] + distance[i - 1L])
+    for (i in (n - 1L):1L) hi[i] <- min(hi[i], hi[i + 1L] - distance[i])
+  }
+  if (any(lo > hi + 1e-7)) return(NULL)
+  at <- pmin(hi, pmax(lo, anchor))
+  if (n > 1L) {
+    for (i in 2:n) at[i] <- max(at[i], at[i - 1L] + distance[i - 1L])
+  }
+  at
+}
+
+angle_pad <- function(height, r) atan2(height / 2, r) * 180 / pi
+
+# Ray to the nearest edge of the device, allowing for off-centre drawings.
+page_limit <- function(angle, center, size, inset) {
+  x <- sin(angle * pi / 180)
+  y <- cos(angle * pi / 180)
+  distance <- function(v, i) {
+    free <- ifelse(v >= 0, size[i] - center[i], center[i]) - inset
+    free / pmax(abs(v), 1e-10)
+  }
+  pmin(distance(x, 1L), distance(y, 2L))
+}
+
+# Keep the bearing of every item. Only move type radially when the
+# angular envelopes intersect. Try both reading directions and pack
+# each connected section separately so one long label stays local.
+pack_item_rays <- function(a, half, width, base, limit, gap) {
+  n <- length(a)
+  result <- rep(base, n)
+  if (n < 2L) return(result)
+  a <- a %% 360
+  idx <- order(a)
+  space <- diff(c(a[idx], a[idx[1L]] + 360))
+  first <- which.max(space)
+  idx <- idx[(first + seq_len(n) - 1L) %% n + 1L]
+  axis <- cumsum(c(0, diff(a[idx]) %% 360))
+  left <- axis - half[idx]
+  right <- axis + half[idx]
+  groups <- if (max(right) - min(left) >= 360) list(idx) else {
+    split(idx, cumsum(c(TRUE, cummax(right)[-n] <= rev(cummin(rev(left)))[-1L])))
+  }
+  for (ix in groups[lengths(groups) > 1L]) {
+    neighbours <- lapply(seq_along(ix), function(i) {
+      delta <- abs(a[ix] - a[ix[i]])
+      which(pmin(delta, 360 - delta) < half[ix] + half[ix[i]])
+    })
+    fit <- function(sequence) {
+      r <- rep(NA_real_, length(ix))
+      for (i in sequence) {
+        near <- neighbours[[i]]
+        near <- near[!is.na(r[near])]
+        next_r <- base
+        for (j in near[order(r[near])]) {
+          if (next_r + width[ix[i]] + gap <= r[j]) break
+          next_r <- max(next_r, r[j] + width[ix[j]] + gap)
+        }
+        r[i] <- next_r
+      }
+      r
+    }
+    along <- seq_along(ix)
+    plans <- lapply(list(along, rev(along), order(limit[ix] - width[ix]),
+                         order(-width[ix]), order(width[ix]), order(-half[ix])), fit)
+    score <- vapply(plans, function(r) {
+      end <- r + width[ix]
+      c(max(0, end - limit[ix]), max(end), sum(r))
+    }, numeric(3))
+    best <- order(score[1L, ], score[2L, ], score[3L, ])[1L]
+    result[ix] <- plans[[best]]
+  }
+  result
+}
+
+# Use the actual PDF device. Non-integer PostScript point sizes can round
+# differently from the dimensions measured on a bitmap device.
+label_metrics <- function(value, pt, face) {
+  scale <- pt / par("ps")
+  width <- strwidth(value, units = "inches", cex = scale, font = face) * 72
+  height <- strheight(value, units = "inches", cex = scale, font = face) * 72
+  c(width = unname(width), height = max(height, round(pt) * .91))
+}
+
+# Superscripts are data, never R code. A title such as "Class {Y}^+" has
+# an upright prefix, an italic term in braces and a superscript after ^.
+parse_heading <- function(text, face) {
+  parts <- regmatches(text, regexec("^([^{}]*)\\{([^{}]+)\\}(?:\\^([^{}]*))?$", text, perl = TRUE))[[1]]
+  if (!length(parts)) return(text)
+  a <- parts[2]
+  b <- parts[3]
+  c <- parts[4]
+  if (face %in% c(2L, 4L)) {
+    if (!nzchar(c)) return(as.expression(bquote(bold(.(a)) * bolditalic(.(b)))))
+    return(as.expression(bquote(bold(.(a)) * bolditalic(.(b))^bold(.(c)))))
+  }
+  if (!nzchar(c)) return(as.expression(bquote(plain(.(a)) * italic(.(b)))))
+  as.expression(bquote(plain(.(a)) * italic(.(b))^plain(.(c))))
+}
+
+plot_signed_layout <- function(layout, data, p, palette, titles) {
+  s <- layout$sectors
+  k <- ncol(data$x)
+  old <- par(mar = rep(0, 4), xaxs = "i", yaxs = "i", xpd = NA, family = p$font_family)
+  on.exit(par(old), add = TRUE)
+  plot.new()
+  size <- par("pin") * 72
+  center <- size / 2 + c(p$center_x_pt, p$center_y_pt)
+  plot.window(c(-center[1], size[1] - center[1]), c(-center[2], size[2] - center[2]))
+  radius <- min(size) * p$body_radius
+  # All polar distances below are in physical points. Angles count clockwise
+  # from twelve o'clock and remain unwrapped at the boundary between banks.
+  start <- 90 - s$start
+  end <- start + s$width
+  point <- function(angle, r = 1) r * exp(1i * (90 - angle) * pi / 180)
+  ink <- function(col, opacity) grDevices::adjustcolor(col, alpha.f = opacity)
+  border <- function(width, color) if (width > 0) color else NA
+  band <- function(a, b, inner, outer, fill, stroke = NA, weight = 0) {
+    t <- seq(a, b, length.out = max(2L, ceiling((b - a) * 3) + 1L))
+    z <- c(point(t, inner), point(rev(t), outer))
+    polygon(Re(z), Im(z), col = fill, border = stroke, lwd = max(.01, weight * 4 / 3))
+  }
+  rule <- function(a, b, width, col) {
+    segments(Re(a), Im(a), Re(b), Im(b), col = col, lend = "butt", lwd = width * 4 / 3)
+  }
+  label <- function(a, r, value, pt, col, face, upright) {
+    z <- point(a, r)
+    flip <- upright && Re(z) < 0
+    rotation <- (90 - a + 180 * flip) %% 360
+    text(Re(z), Im(z), value, srt = rotation, adj = c(as.integer(flip), .5),
+         cex = pt / par("ps"), col = col, font = face)
+  }
+  # For each edge connect opposite boundaries of the source and target
+  # intervals. Quadratic curves share controls so adjacent ribbons meet.
+  edge <- layout$edge
+  if (p$show_links) {
+    t <- seq(0, 1, length.out = 81L)
+    curve <- function(a, b) {
+      mid <- (a + b) * (p$link_tension - .5)
+      (1 - t)^2 * a + 2 * (1 - t) * t * mid + t^2 * b
+    }
+    source_span <- s$width[edge$origin] / s$extent[edge$origin]
+    target_span <- s$width[edge$target] / s$extent[edge$target]
+    a <- start[edge$origin] + (edge$from + .5) * source_span
+    b <- start[edge$target] + (edge$to + .5 * edge$to_width) * target_span
+    da <- .5 * source_span * p$link_origin_fill
+    db <- .5 * target_span * edge$to_width * p$link_target_fill
+    paint <- switch(p$link_order, source = order(edge$source, edge$from),
+                    target = seq_len(nrow(edge)), reverse = rev(seq_len(nrow(edge))),
+                    narrow_last = order(-db))
+    fills <- ink(palette, p$link_opacity)
+    outline <- border(p$link_border_pt, p$link_border_color)
+    for (i in paint) {
+      z <- c(curve(point(a[i] - da[i]), point(b[i] + db[i])),
+             curve(point(b[i] - db[i]), point(a[i] + da[i]))) * radius
+      polygon(Re(z), Im(z), col = fills[edge$source[i]], border = outline,
+              lwd = max(.01, p$link_border_pt * 4 / 3))
+    }
+  }
+  base <- radius * (1 + p$grid_gap)
+  grid_top <- base + p$grid_width * radius
+  origin_base <- radius * (1 + p$origin_gap)
+  origin_top <- origin_base + p$origin_width * radius
+  outer <- grid_top + radius * (p$track_inset + k * p$track_width + (k - 1) * p$track_gap)
+  label_r <- outer + p$item_pad_pt
+  items <- layout$items
+  item_angle <- 90 - items$angle[match(seq_len(nrow(data$x)), items$item)]
+  item_high <- data$emphasis & p$emphasize
+  item_size <- ifelse(item_high, p$accent_pt, p$item_pt)
+  item_face <- ifelse(item_high, p$accent_face, p$item_face)
+  item_col <- rep(p$item_color, length(item_angle))
+  plus <- rowSums(data$x > 0) > 0
+  minus <- rowSums(data$x < 0) > 0
+  item_col[item_high & !minus] <- p$positive_accent
+  item_col[item_high & !plus] <- p$negative_accent
+  item_col[item_high & plus & minus] <- p$mixed_accent
+  measured <- vapply(seq_along(item_size), function(i) {
+    label_metrics(rownames(data$x)[i], item_size[i], item_face[i])
+  }, c(width = 0, height = 0))
+  # em height includes unused ascender and descender space. Use the device
+  # cap height for single-line labels, reserving more for descending glyphs.
+  body_height <- pmax(.79 * round(item_size),
+                      measured["height", ] * ifelse(grepl("[gjpqy]", rownames(data$x)), 1, .83))
+  item_half <- angle_pad(body_height + p$item_space_pt, label_r)
+  # Reserve emphasis globally, including across pattern boundaries.
+  drawn <- switch(p$label_mode, all = rep(TRUE, nrow(data$x)),
+                  none = rep(FALSE, nrow(data$x)), item_high)
+  if (p$label_mode == "fit") {
+    for (j in items$item[!item_high[items$item]]) {
+      sep <- abs(item_angle[j] - item_angle[drawn]) %% 360
+      if (!any(pmin(sep, 360 - sep) < item_half[j] + item_half[drawn])) drawn[j] <- TRUE
+    }
+  }
+  anchors <- rep(label_r, nrow(data$x))
+  bounds <- page_limit(item_angle, center, size, .5 * measured["height", ] + 1)
+  if (p$item_layout == "packed" && any(drawn)) {
+    anchors[drawn] <- pack_item_rays(item_angle[drawn], item_half[drawn], measured["width", drawn],
+                                   label_r, bounds[drawn], p$item_row_gap_pt)
+  }
+  item_end <- anchors + measured["width", ]
+  if (any(drawn & item_end > bounds)) {
+    warning(sprintf("%d item labels near the edge. Allow another %.1f pt radially.",
+                    sum(drawn & item_end > bounds), max(item_end[drawn] - bounds[drawn])))
+  }
+  direction_colors <- ink(palette, p$track_opacity)
+  for (g in seq_along(layout$groups)) {
+    rows <- layout$groups[[g]]
+    i <- which(!s$source)[g]
+    if (p$show_grid) {
+      span <- s$width[i] / length(rows)
+      a <- item_angle[rows] - .5 * span * (1 - p$cell_gap)
+      b <- item_angle[rows] + .5 * span * (1 - p$cell_gap)
+      for (j in seq_along(rows)) {
+        band(a[j], b[j], base, grid_top, p$grid_color,
+             border(p$grid_border_pt, p$grid_border_color), p$grid_border_pt)
+      }
+    }
+    pattern <- data$x[rows[1], ]
+    if (p$show_tracks) {
+      for (lane in seq_len(k)) {
+        pos <- if (p$tracks_outside_in) lane else k + 1L - lane
+        top <- outer - radius * (pos - 1) * (p$track_width + p$track_gap)
+        index <- lane + k * as.integer(pattern[lane] < 0)
+        fill <- if (pattern[lane] == 0) p$inactive_fill else direction_colors[index]
+        if (identical(fill, "transparent")) next
+        band(start[i], end[i], top - radius * p$track_width, top, fill,
+             border(p$track_border_pt, p$track_border_color), p$track_border_pt)
+      }
+    }
+    for (j in rows[drawn[rows]]) {
+      label(item_angle[j], anchors[j], rownames(data$x)[j], item_size[j],
+            item_col[j], item_face[j], p$item_upright)
+    }
+  }
+  if (p$show_marks) {
+    for (g in seq_along(layout$groups)) {
+      rows <- layout$groups[[g]]
+      mark <- data$mark[rows[1L]]
+      if (!nzchar(mark)) next
+      mid <- mean(range(item_angle[rows]))
+      extent <- angle_pad(round(p$mark_pt) + p$mark_clearance_pt, label_r)
+      candidates <- unique(c(mid, item_angle[rows])) + p$mark_shift_deg
+      mark_width <- label_metrics(mark, p$mark_pt, p$mark_face)["width"]
+      offsets <- vapply(candidates, function(angle) {
+        sep <- abs(item_angle - angle) %% 360
+        near <- drawn & pmin(sep, 360 - sep) < extent + item_half
+        max(label_r + p$mark_min_offset_pt, item_end[near]) + p$mark_pad_pt
+      }, numeric(1))
+      limits <- page_limit(candidates, center, size, .5 * p$mark_pt + 1)
+      overflow <- pmax(0, offsets + mark_width - limits)
+      best <- order(overflow, abs(candidates - candidates[1]), offsets)[1]
+      angle <- candidates[best]
+      mark_r <- offsets[best]
+      if (overflow[best] > 0) warning(sprintf("Annotation near edge. Allow another %.1f pt.", overflow[best]))
+      label(angle, mark_r, mark, p$mark_pt, p$mark_color, p$mark_face, p$mark_upright)
+    }
+  }
+  banks <- list(which(s$source > 0 & s$source <= k), which(s$source > k))
+  for (bank in banks) {
+    tick_data <- list()
+    for (i in bank) {
+      id <- s$source[i]
+      if (p$show_origins) {
+        band(start[i], end[i], origin_base, origin_top, ink(palette[id], p$origin_opacity),
+             border(p$origin_border_pt, p$origin_border_color), p$origin_border_pt)
+      }
+      if (!p$show_axis) next
+      v <- s$extent[i]
+      at <- if (p$major_step > 0) {
+        if (v / p$major_step > 1000 || v / p$major_step * p$minor_divisions > 10000) {
+          stop("Insufficient space for this many graduations. Increase major_step or use zero for automatic ticks.")
+        }
+        seq(0, v, by = p$major_step)
+      } else {
+        pretty(c(0, v), n = max(1L, floor(s$width[i] / 3)))
+      }
+      at <- at[at >= 0 & at <= v & at == floor(at)]
+      step <- if (p$major_step > 0) p$major_step else if (length(at) > 1) diff(at)[1] else v
+      axis_r <- origin_top + p$axis_gap_pt
+      z <- point(seq(start[i], end[i], length.out = 60), axis_r)
+      lines(Re(z), Im(z), lwd = p$axis_line_pt * 4 / 3, col = p$axis_color, lend = "butt")
+      if (p$minor_divisions > 1L) {
+        fractions <- seq_len(floor(v * p$minor_divisions / step)) / p$minor_divisions
+        minor <- fractions[fractions != floor(fractions)] * step
+        if (length(minor)) {
+          bearing <- start[i] + s$width[i] * minor / v
+          rule(point(bearing, axis_r), point(bearing, axis_r + p$minor_length_pt),
+               p$minor_line_pt, p$minor_color)
+        }
+      }
+      a <- start[i] + s$width[i] * at / v
+      rule(point(a, axis_r), point(a, axis_r + p$major_length_pt), p$major_line_pt, p$major_color)
+      keep <- at != 0 | p$show_zero
+      if (any(keep)) {
+        tick_data[[length(tick_data) + 1L]] <- data.frame(
+          sector = i, angle = a[keep], text = as.character(at[keep]), zero = at[keep] == 0)
+      }
+    }
+    low <- start[bank[1]]
+    high <- end[tail(bank, 1L)]
+    tick_r <- origin_top + p$axis_gap_pt + max(p$major_length_pt, p$minor_length_pt) + p$tick_pad_pt
+    heading_r <- if (p$show_axis) tick_r else origin_top
+    if (length(tick_data) && p$show_tick_labels) {
+      ticks <- do.call(rbind, tick_data)
+      half <- angle_pad(round(p$tick_pt) + p$tick_space_pt, tick_r)
+      # Labels remain at their true tick positions. If space runs out at a
+      # shared boundary, keep the graduation and prefer each origin's zero.
+      allocated <- numeric()
+      for (j in order(!ticks$zero, seq_len(nrow(ticks)))) {
+        a <- ticks$angle[j]
+        if (any(abs(allocated - a) < 2 * half)) next
+        allocated <- c(allocated, a)
+        label(a, tick_r, ticks$text[j], p$tick_pt, p$tick_color, p$tick_face, p$tick_upright)
+        width <- label_metrics(ticks$text[j], p$tick_pt, p$tick_face)["width"]
+        heading_r <- max(heading_r, tick_r + width)
+      }
+    }
+    if (!p$show_titles) next
+    heading_r <- heading_r + p$title_pad_pt
+    headings <- lapply(titles[s$source[bank]], parse_heading, face = p$title_face)
+    heights <- vapply(headings, function(x) {
+      unname(label_metrics(x, p$title_pt, p$title_face)["height"])
+    }, numeric(1))
+    half <- angle_pad(heights + p$title_space_pt, heading_r)
+    ideal <- (start[bank] + end[bank]) / 2 + p$title_shift_deg
+    centers <- pack_arc(ideal, half, low + half, high - half)
+    if (is.null(centers)) stop("Insufficient heading arc at this type size. Increase source span or canvas.")
+    for (j in seq_along(bank)) {
+      edge_r <- heading_r + label_metrics(headings[[j]], p$title_pt, p$title_face)["width"]
+      edge_xy <- point(centers[j], edge_r)
+      pos <- center + c(Re(edge_xy), Im(edge_xy))
+      if (any(pmin(pos, size - pos) < 1)) {
+        warning(sprintf("Title %s near the page edge. Allow %.1f pt more radial space.",
+                        titles[s$source[bank[j]]], max(0, 1 - min(pos, size - pos))))
+      }
+      label(centers[j], heading_r, headings[[j]], p$title_pt, p$title_color,
+            p$title_face, p$title_upright)
+    }
+  }
+  invisible(drawn)
+}
+
+# Contract defaults, editable main defaults and a CLI patch share the same
+# validation. No plotting or file creation occurs when this file is sourced.
+read_plot_controls <- function(spec, overrides = list()) {
+  rules <- spec$parameters
+  keys <- vapply(rules, function(x) x$name, character(1))
+  if (anyDuplicated(keys) || !is.list(overrides) || anyDuplicated(names(overrides)) ||
+      (length(overrides) > 0 && is.null(names(overrides))) || !all(names(overrides) %in% keys)) {
+    stop("Expected a named object of known controls without duplicates")
+  }
+  parameters <- setNames(lapply(rules, function(rule) rule$default), keys)
+  parameters[names(overrides)] <- overrides
+  for (rule in rules) {
+    key <- rule$name
+    value <- parameters[[key]]
+    ok <- length(value) == 1 && !anyNA(value)
+    if (rule$type %in% c("number", "integer")) {
+      ok <- ok && is.numeric(value) && is.finite(value) &&
+        value >= rule$range[[1]] && value <= rule$range[[2]]
+      if (rule$type == "integer") ok <- ok && value == floor(value)
+    } else if (rule$type == "boolean") {
+      ok <- ok && is.logical(value)
+    } else if (rule$type %in% c("colors", "titles")) {
+      valid <- is.character(value) || (is.list(value) && is.null(names(value)) &&
+        all(vapply(value, function(v) is.character(v) && length(v) == 1, logical(1))))
+      value <- unlist(value, use.names = FALSE)
+      ok <- valid && length(value) == length(spec$source_keys) &&
+        !anyNA(value) && all(nzchar(trimws(value)))
+      parameters[[key]] <- value
+    } else {
+      ok <- ok && is.character(value) && nzchar(trimws(value))
+    }
+    if (!is.null(rule$choices)) ok <- ok && value %in% unlist(rule$choices)
+    if (!ok) stop("Invalid control: ", key)
+    if (rule$type %in% c("color", "colors")) grDevices::col2rgb(value)
+  }
+  parameters
+}
+
+write_chord_tables <- function(path, layout, data, drawn) {
+  rows <- layout$items$item
+  item_info <- data.frame(item = rownames(data$x), pattern = data$signature,
+                          emphasis = data$emphasis, mark = data$mark,
+                          n_links = rowSums(abs(data$x)), label_drawn = drawn,
+                          data$x, check.names = FALSE, row.names = NULL)
+  summary <- data.frame(source = colnames(data$x), positive_total = head(data$totals, ncol(data$x)),
+                        negative_total = tail(data$totals, ncol(data$x)),
+                        positive_visible = colSums(data$x > 0), negative_visible = colSums(data$x < 0))
+  edges <- layout$edge
+  m <- ncol(data$x)
+  pins <- data.frame(source = colnames(data$x)[(edges$source - 1L) %% m + 1L],
+                     sign = ifelse(edges$source <= m, 1L, -1L),
+                     item = rownames(data$x)[edges$item],
+                     source_start = edges$from, target_start = edges$to,
+                     target_width = edges$to_width)
+  save_tab <- function(tbl, name) {
+    write.table(tbl, file.path(path, name), sep = "\t", quote = FALSE,
+                row.names = FALSE, fileEncoding = "UTF-8")
+  }
+  save_tab(item_info[rows, ], "preview.items.tsv")
+  save_tab(summary, "preview.sources.tsv")
+  save_tab(pins, "preview.links.tsv")
+}
+
+render_membership <- function(root, overrides = list()) {
+  spec <- jsonlite::read_json(file.path(root, "backend_contract.json"), simplifyVector = FALSE)
+  keys <- unlist(spec$source_keys, use.names = FALSE)
+  p <- read_plot_controls(spec, overrides)
+  if (ceiling(p$figure_width * p$dpi) * ceiling(p$figure_height * p$dpi) > 50000000) {
+    stop("PNG exceeds 50 megapixels. Reduce export resolution.")
+  }
+  data <- read_membership(root, keys)
+  palette <- c(p$positive_colors, p$negative_colors)
+  titles <- c(p$positive_titles, p$negative_titles)
+  layout <- signed_chord_layout(data$x, c(p$positive_span, p$negative_span),
+                                p$group_gap, p$source_gap, p$bearing, data$totals)
+  stopifnot(nrow(layout$edge) == sum(abs(data$x)),
+            all(abs(rowsum(layout$edge$to_width, layout$edge$item) - 1) < 1e-8))
+  output <- file.path(root, "example_output")
+  pending <- tempfile("chords-", tmpdir = root)
+  if (!dir.create(pending)) stop("Cannot create temporary output")
+  on.exit(unlink(pending, recursive = TRUE), add = TRUE)
+  pdf_file <- file.path(pending, "preview.pdf")
+  grDevices::pdf(pdf_file, width = p$figure_width, height = p$figure_height,
+                 family = p$font_family, bg = p$background_color, useDingbats = FALSE,
+                 paper = "special", version = "1.4", pointsize = 10)
+  drawn <- tryCatch(plot_signed_layout(layout, data, p, palette, titles),
+                    finally = grDevices::dev.off())
+  # Both files derive from the same drawing. Vector paths and text stay
+  # editable in the PDF. The bitmap uses the same glyph positions.
+  bitmap <- pdftools::pdf_convert(pdf_file, format = "png", pages = 1L, dpi = p$dpi,
+                                  filenames = file.path(gsub("%", "%%", pending, fixed = TRUE),
+                                                        "proof-%d.%s"), verbose = FALSE)
+  if (!file.rename(bitmap, file.path(pending, "preview.png"))) stop("PNG export failed")
+  write_chord_tables(pending, layout, data, drawn)
+  files <- basename(unlist(spec$required_outputs))
+  if (!setequal(list.files(pending), files) || !all(file.size(file.path(pending, files)) > 0)) {
+    stop("Incomplete output set")
+  }
+  if (!dir.exists(output) && !dir.create(output)) stop("Cannot create output directory")
+  # Stage and validate the entire set first. Keep unrelated user files intact.
+  backup <- file.path(pending, "previous")
+  if (!dir.create(backup)) stop("Cannot stage previous output")
+  done <- character()
+  committed <- FALSE
+  on.exit({
+    if (!committed) {
+      unlink(file.path(output, done))
+      for (name in list.files(backup)) file.rename(file.path(backup, name), file.path(output, name))
+    }
+  }, add = TRUE, after = FALSE)
+  for (name in files) {
+    dest <- file.path(output, name)
+    if (file.exists(dest) && (dir.exists(dest) || !file.rename(dest, file.path(backup, name)))) {
+      stop("Cannot replace ", name)
+    }
+    if (!file.rename(file.path(pending, name), dest)) stop("Cannot publish ", name)
+    done <- c(done, name)
+  }
+  committed <- TRUE
+  message(sprintf("%d items, %d labels, %d links and %d direction groups",
+                  nrow(data$x), sum(drawn), nrow(layout$edge), length(layout$groups)))
+  invisible(list(parameters = p, layout = layout, labels = drawn))
+}
+
+run_membership <- function(root, defaults = list(), args = commandArgs(trailingOnly = TRUE)) {
+  if (length(args)) {
+    if (length(args) != 2L || args[1] != "--config") stop("Usage: Rscript plot.R [--config file.json]")
+    if (!file.exists(args[2])) stop("Configuration file not found")
+    options <- jsonlite::read_json(args[2], simplifyVector = FALSE)
+    if (!is.list(options) || is.null(names(options)) || anyDuplicated(names(options))) {
+      stop("Supply a JSON object of control overrides")
+    }
+    defaults[names(options)] <- options
+  }
+  render_membership(root, defaults)
+}
+
+if (sys.nframe() == 0) {
+  entry <- sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value = TRUE)[1L])
+  run_membership(dirname(normalizePath(entry, mustWork = TRUE)))
+}

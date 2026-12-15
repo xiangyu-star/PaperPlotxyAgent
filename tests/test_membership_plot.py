@@ -1,0 +1,186 @@
+"""Profile tests use generated matrices, never a publication or a previous case."""
+import csv
+from hashlib import sha256
+import importlib.util
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+from agent.react_tool_agent import build_default_registry, parameter_issue
+from scripts.blind_trial import SKILL
+from tools import membership_plot as renderer
+from tools.pdf_text_audit import audit_pdf_text_collisions
+
+
+ROOT = Path(__file__).resolve().parents[1]
+LIBRARY = ROOT / SKILL
+SETTINGS = dict(source_keys=["A", "B", "C"],
+                positive_titles=["High {A}^+", "High B", "High C"],
+                negative_titles=["Low {A}^-", "Low B", "Low C"],
+                positive_colors=["#D77F22", "#B24322", "#8B3028"],
+                negative_colors=["#76BB83", "#448C8C", "#255C83"])
+
+
+class MembershipTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.folder = self.root / "jobs" / "case" / "package"
+        self.folder.mkdir(parents=True)
+        (self.folder / "example_input").mkdir()
+        for name in ("main.R", "plot.R", "package_list.txt"):
+            shutil.copyfile(LIBRARY/"assets/protected-template"/(name + ".template"), self.folder/name)
+        self.contract = self.folder/"backend_contract.json"
+        self.contract.write_text(json.dumps(dict(entrypoint="main.R", backend="plot.R",
+                                                  delivery_profile="compact", sources={"state": "test"})))
+        self.main = self.folder/"main.R"
+        self.plot = self.folder/"plot.R"
+
+    def create(self, **kw):
+        return renderer.prepare(self.folder, LIBRARY, settings={**SETTINGS, **kw})
+
+    def change(self, **values):
+        return renderer.prepare(self.folder, LIBRARY, changes=values)
+
+    def test_installs_matching_defaults_and_conditional_layers(self):
+        report = self.create()
+        self.assertTrue(report["ok"])
+        self.assertTrue(80 <= report["parameter_count"] <= 100)
+        original = self.plot.read_bytes()
+        self.assertNotIn(b"@plotxy", original)
+        self.assertNotIn(b"references/", original)
+        self.assertNotIn(b"circlize::", original)
+        for name in report["defaults"]:
+            self.assertIn(f"  {name} = ", self.main.read_text("utf8"))
+            self.assertIn("p$" + name, original.decode())
+        self.change(mark_pt=8.5, positive_titles=["A", "B", "C"])
+        self.assertIn("mark_pt = 8.5,", self.main.read_text("utf8"))
+        self.assertEqual(self.plot.read_bytes(), original)
+        self.assertEqual(json.loads(self.contract.read_bytes())["sources"], {"state": "test"})
+        with self.assertRaises(ValueError):
+            self.create()
+
+    def test_rejects_invalid_data_and_preserves_customized_files(self):
+        for args in (dict(source_keys=["A", "B", "B"]), dict(source_keys=["A", "item", "C"]),
+                     dict(source_keys=["A", "B"]), dict(positive_colors=["red"] * 3),
+                     dict(defaults={"item_pt": float("nan")}), dict(defaults={"item_pt": True}),
+                     dict(defaults={"dpi": 1.6}), dict(negative_titles=["a\nb"] * 3)):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                self.create(**args)
+        self.create()
+        for patch in [dict(extra=True), dict(show_grid="FALSE"), dict(dpi=9999),
+                      dict(figure_width=30, figure_height=30), dict(negative_colors=["#FF4433"])]:
+            with self.subTest(patch=patch), self.assertRaises(ValueError):
+                self.change(**patch)
+        self.main.write_text("custom drawing")
+        before = self.contract.read_bytes()
+        with self.assertRaises(ValueError):
+            self.change(major_step=20)
+        self.assertEqual(before, self.contract.read_bytes())
+        self.assertEqual(self.main.read_text(), "custom drawing")
+
+    def test_only_explicit_opt_in_and_current_case(self):
+        name = "configure_membership_chords"
+        lib = self.root/SKILL
+        (lib/"references").mkdir(parents=True)
+        (lib/"SKILL.md").touch()
+        for f in ("signed-chords.R", "signed-profile.R"):
+            shutil.copyfile(LIBRARY/"references"/f, lib/"references"/f)
+        registry = build_default_registry(self.root)
+        self.assertFalse(json.loads(registry.execute(name, {"settings": SETTINGS}))["ok"])
+        registry.active_work = self.folder.parent/"_work"
+        registry.active_work.mkdir()
+        self.assertTrue(json.loads(registry.execute(name, {"settings": SETTINGS}))["ok"])
+        self.assertTrue(json.loads(registry.execute(name, {"changes": {"positive_span": 19}}))["ok"])
+        self.assertFalse(json.loads(registry.execute(name, {"changes": {"show_grid": 22}}))["ok"])
+
+    @unittest.skipUnless(shutil.which("Rscript") and importlib.util.find_spec("pymupdf"), "R and PDF required")
+    def test_generated_backend_runs_outside_package_and_keeps_true_counts(self):
+        def run(args, ok=True):
+            res = subprocess.run(["Rscript", "--vanilla", *args], cwd=self.root,
+                                 capture_output=True, text=True, encoding="utf8", timeout=45)
+            self.assertEqual(res.returncode == 0, ok, res.stderr[:1000])
+            return res.stdout
+
+        missing = run(["-e", 'cat(all(vapply(c("jsonlite","pdftools"), requireNamespace, TRUE, quietly=TRUE)))'])
+        if "TRUE" not in missing:
+            self.skipTest("pdftools/jsonlite unavailable")
+        self.create(defaults={"dpi": 120, "major_step": 100})
+        pattern = [(1, 1, 1), (-1, -1, -1), (1, 1, 0), (-1, 0, -1), (1, -1, 1)]
+        members = self.folder/"example_input/members.tsv"
+        with members.open("w", encoding="utf8", newline="") as f:
+            writer = csv.writer(f, delimiter="\t")
+            writer.writerow(["item", "A", "B", "C", "emphasis", "mark"])
+            for i in range(105):
+                writer.writerow([f"E{i}", *pattern[i % len(pattern)], int(i % 8 == 0),
+                                 ("NS", "*", "***", "", "**")[i % len(pattern)]])
+        counts = self.folder/"example_input/totals.tsv"
+        counts.write_text("source\tpositive\tnegative\nA\t504\t720\nB\t832\t123\nC\t114\t376\n")
+        cfg = self.root/"test.json"
+        cfg.write_text("{}")
+        out = self.folder/"example_output"
+        run([str(self.main)])
+        self.assertEqual(parameter_issue(self.folder), "")
+        a = audit_pdf_text_collisions(out/"preview.pdf")
+        self.assertTrue(a["available"])
+        self.assertEqual((a["collision_count"], a["clipped_count"]), (0, 0))
+        expected = sum(sum(map(abs, pattern[i % len(pattern)])) for i in range(105))
+        self.assertEqual(len((out/"preview.links.tsv").read_text().splitlines()), expected+1)
+        self.assertEqual(len((out/"preview.items.tsv").read_text().splitlines()), 106)
+        self.assertIn("A\t504\t720", (out/"preview.sources.tsv").read_text())
+        digest = lambda: sha256((out/"preview.png").read_bytes()).hexdigest()
+        initial = digest()
+        shutil.rmtree(out)
+        run([str(self.plot), "--config", str(cfg)])
+        self.assertEqual(digest(), initial)
+        cfg.write_text('{"negative_colors":["#00AA88","#00CC99","#112299"]}')
+        run([str(self.plot), "--config", str(cfg)])
+        changed = digest()
+        self.assertNotEqual(changed, initial)
+        for invalid in ('{"unknown":1}', '{"dpi":0}', '{"tick_pt":null}', '["one"]', '{"major_step":"50"}',
+                        '{"major_step":2.5}', '{"major_step":1,"minor_divisions":20}'):
+            cfg.write_text(invalid)
+            run([str(self.plot), "--config", str(cfg)], ok=False)
+            self.assertEqual(digest(), changed)
+        counts.write_text("source\tpositive\tnegative\nA\t1\t720\nB\t832\t123\nC\t114\t376\n")
+        run([str(self.main)], ok=False)
+        self.assertEqual(digest(), changed)
+        counts.unlink()
+        run([str(self.main)])
+        self.assertNotIn("A\t504\t720", (out/"preview.sources.tsv").read_text())
+        members.write_text(members.read_text().replace("E100\t", "E10\t"))
+        run([str(self.main)], ok=False)
+
+    @unittest.skipUnless(shutil.which("Rscript") and importlib.util.find_spec("pymupdf"), "R and PDF required")
+    def test_packed_labels_preserve_items_at_high_density_and_true_bearings(self):
+        self.create(defaults={"dpi": 96, "major_step": 50})
+        members = self.folder/"example_input/members.tsv"
+        with members.open("w", encoding="utf8", newline="") as f:
+            writer = csv.writer(f, delimiter="\t")
+            writer.writerow(["item", "A", "B", "C", "emphasis", "mark"])
+            for n in range(360):
+                signs = [(1, 1, 0), (-1, -1, 0), (0, 1, 1), (0, -1, -1)][n % 4]
+                writer.writerow([f"Qt{n}", *signs, int(n % 27 == 0), "NS"])
+        script = """
+source("plot.R")
+if (!all(vapply(c("pdftools","jsonlite"), requireNamespace, TRUE, quietly=TRUE))) quit(status=77L)
+angles <- c(359.9, .1, .5, 62, 170)
+anchor <- pack_item_rays(angles, rep(.6,5), rep(8,5), 160, rep(210,5), 1)
+stopifnot(all(diff(sort(anchor[1:3])) >= 9), all(anchor[4:5] == 160))
+x <- render_membership(".")
+stopifnot(nrow(x$layout$edge) == 720L, length(x$labels) == 360L, all(x$labels))
+"""
+        result = subprocess.run(["Rscript", "--vanilla", "-"], cwd=self.folder, input=script,
+                                capture_output=True, text=True, encoding="utf8", timeout=45)
+        if result.returncode == 77:
+            self.skipTest("pdftools/jsonlite unavailable")
+        self.assertEqual(result.returncode, 0, result.stderr[:1000])
+        pdf = audit_pdf_text_collisions(self.folder/"example_output/preview.pdf")
+        self.assertTrue(pdf["available"])
+        self.assertGreaterEqual(pdf["total_labels"], 360)
+        self.assertEqual((pdf["collision_count"], pdf["clipped_count"]), (0, 0))
+        self.assertEqual(pdf["radial_capacity"]["ink"]["contact_count"], 0)

@@ -31,6 +31,7 @@ from tools.script_process import run_script
 from agent import layout_plan as drawing_plan
 from agent.revision_memory import RevisionMemory
 from tools.parameter_probe import probe_parameters
+from tools import membership_plot, pattern_null
 from tools.text_search import repeated_catalogue, text_hits
 from providers.openai_provider import OpenAIProvider, request_failure, wait_for_retry
 from skills_runtime.backend_skill_bridge import BackendSkillBridge
@@ -54,7 +55,7 @@ from tools.notebook_report_renderer import (
 )
 from tools.repo_checkout import checkout, checkout_info
 from tools.repo_scanner import figure_key, find_figure, scan_repository
-from tools.planner_view import (checkpoint_overviews, downloaded_overview, measurement_message, prepare_source_panel, preview_message,
+from tools.planner_view import (checkpoint_overviews, downloaded_overview, drawing_overview, measurement_message, prepare_source_panel, preview_message,
                                 reference_message, source_panel_message, unique_overview)
 from tools.source_document import prepare_source_pdf
 from tools.published_panel import LABEL_FIELDS, measure_panel, pdf_labels
@@ -735,6 +736,11 @@ def build_default_registry(
                         "next_action": "Use the source dimensions and caption. Check the saved crop in visual review."}
             if registry.measurement_preview:
                 return {"ok": False, "error": "One image is already queued for the next planner turn."}
+            if (registry.active_work.resolve().parent.parent == jobs_root and
+                    p in {_active_case() / "package" / name for name in (REFERENCE_PNG, PREVIEW_PNG)}):
+                registry.measurement_preview = drawing_overview(registry.active_work, p)
+                return {"ok": True, **registry.measurement_preview[1],
+                        "note": "Current case image queued for inspection only. The formal review is independent."}
             registered = registry.image_downloads if p in registry.image_downloads else registry.resume_images
             if p not in registered:
                 return {"ok": False, "error": "Choose a registered download or a recorded image from this case.",
@@ -1445,6 +1451,7 @@ def build_default_registry(
         delivery_profile: str = "compact",
         reference_package: str = "",
         layout_plan: dict | None = None,
+        signed_membership: dict | None = None,
     ) -> dict:
         dest = (jobs_root / _safe_slug(case_name) / "package").resolve()
         dest.relative_to(_active_case())
@@ -1468,6 +1475,8 @@ def build_default_registry(
             registry.scaffold_citations[dest] = (doi, paper)
             if layout_plan is not None and registry.active_work is not None:
                 notes = drawing_plan.save(registry.active_work, layout_plan)
+            if signed_membership is not None and registry.active_work is not None:
+                notes["membership_backend"] = _membership_backend(settings=signed_membership)
         return {
             **notes,
             "package_dir": str(dest),
@@ -1477,6 +1486,34 @@ def build_default_registry(
             "stdout": res["stdout"][:2000],
             "stderr": res["stderr"][:2000],
         }
+
+    def _membership_backend(settings: dict | None = None, changes: dict | None = None) -> dict:
+        if registry.active_work is None:
+            return {"ok": False, "error": "Requires an active reproduction case."}
+        try:
+            return membership_plot.prepare(_active_case() / "package", bridge.skill_dir, settings, changes)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError) as exc:
+            return {"ok": False, "error": str(exc)[:250]}
+
+    def _randomize_patterns(population: str, **method) -> dict:
+        if registry.active_work is None:
+            return {"ok": False, "error": "Requires an active reproduction case."}
+        try:
+            raw = Path(population.strip().replace("\\", "/"))
+            if ".." in raw.parts:
+                raise ValueError("Use a path inside this task's _work directory.")
+            case = _active_case()
+            if raw.parts[:1] == ("_work",):
+                path = case / raw
+            elif raw.is_absolute():
+                path = raw
+            elif raw.parts[:1] == ("jobs",):
+                path = root / raw
+            else:
+                path = jobs_root / raw
+            return pattern_null.analyze(registry.active_work, path, **method)
+        except (OSError, ValueError, TypeError, AttributeError, OverflowError) as exc:
+            return {"ok": False, "error": str(exc)[:250]}
 
     def _audit_delivery(pkg: Path) -> dict:
         static = bridge.run_audit_package(pkg)
@@ -2237,6 +2274,9 @@ def build_default_registry(
                 "panel": {"type": "string", "description": "Figure identifier and panel from the task."},
                 "plot_family": {"type": "string", "description": "Concise plot family slug in snake_case."},
                 "layout_plan": drawing_plan.schema(),
+                "signed_membership": {"description": "Optional compact R renderer for a two-bank signed membership chord diagram. "
+                                      "Builds editable main, plot functions and contract. Expects members.tsv. See radial_layout.",
+                                      **membership_plot.schema()},
                 "language": {"type": "string", "enum": ["R", "Python"], "description": "Backend implementation language."},
                 "delivery_profile": {"type": "string", "enum": ["compact", "evidence"], "description": "Delivery profile (default 'compact')."},
                 "reference_package": {"type": "string", "description": "Optional path to a reference PlotXY ZIP or package directory for manual/CSS alignment."},
@@ -2246,6 +2286,28 @@ def build_default_registry(
         handler=_scaffold_backend_case,
     )
 
+    registry.register(
+        name="configure_membership_chords",
+        description=("Initialize a compact R signed chord backend in a new scaffold, or synchronize named changes "
+                     "to its control defaults. Source columns are ordered. Input members.tsv has item, signed columns "
+                     "(-1,0,1), optional emphasis (0/1) and optional verified pattern mark. Optional totals.tsv supplies "
+                     "source,positive,negative counts. Never infers data, requires normal review and release checks."),
+        parameters={"type": "object", "properties": {
+            "settings": membership_plot.schema(),
+            "changes": {"type": "object", "description": "Existing defaults to update together in main.R and the contract."},
+        }, "additionalProperties": False},
+        handler=_membership_backend,
+    )
+
+    registry.register(
+        name="randomize_membership_patterns",
+        description=("Compute conditional randomization counts for signed intersections in independently measured "
+                     "source universes. Requires a full preselection TSV in this task's _work, not the displayed "
+                     "subset. Records seed, margins and exact input digest. Choose a compatible null and evaluate "
+                     "the tail and annotation rule from the source method. Never assigns significance automatically."),
+        parameters=pattern_null.schema(),
+        handler=_randomize_patterns,
+    )
 
     registry.register(
         name="render_bilingual_reports",
@@ -3041,7 +3103,8 @@ class ReActToolAgent:
             if measurement:
                 preview = measurement_message(*measurement, responses=responses)
                 self.registry.measurement_preview = None
-                event = "source_overview" if measurement[1].get("overview_only") else "published_panel_preview"
+                event = measurement[1].get("case_image") or (
+                    "source_overview" if measurement[1].get("overview_only") else "published_panel_preview")
             elif budget.stage == "stage1_discovery":
                 preview = source_panel_message(Path(self._case) / "_work", self._source_panel, responses=responses)
                 event = "source_panel_attempt"
@@ -3254,6 +3317,8 @@ class ReActToolAgent:
         if self._budget.stage != "stage2_reconstruction":
             deferred.add("compare_label_layouts")
             deferred.add("probe_plot_parameters")
+            deferred.add("configure_membership_chords")
+            deferred.add("randomize_membership_patterns")
         offered = []
         for tool in tools:
             fn = tool["function"]

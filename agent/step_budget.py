@@ -7,7 +7,7 @@ from hashlib import sha256
 import json
 import re
 
-from agent.revision_memory import RevisionMemory
+from agent.revision_memory import RevisionMemory, radial_ink_count
 
 
 PREVIEW_PNG = "example_output/preview.png"
@@ -21,6 +21,15 @@ def _review_path(path) -> str:
     # Reads return absolute paths, while search results are project relative.
     match = _REVIEW_PATH.search(str(path).replace("\\", "/"))
     return match[1] if match else ""
+
+
+def _readable_script(path) -> str:
+    """Match a script inside the current task's work directory, never package outputs."""
+    path = str(path).replace("\\", "/")
+    match = re.search(r"(?:^|/)(jobs/[^/]+/_work/(?:[^/]+/)*[^/]+\.(?:[rR]|py))$", path)
+    if match and not {".", ".."}.intersection(match[1].split("/")):
+        return match[1]
+    return ""
 
 
 # Per-stage extension size, stage ceiling for allocating repairs, later-stage reserve.
@@ -142,7 +151,7 @@ class StepBudget:
         prefix = str(result["file_path"]) + "\0"
         lines = result["content"].splitlines()
         keys = {sha256((prefix + line).encode()).hexdigest() for line in lines}
-        receipt = _review_path(result["file_path"])
+        receipt = _review_path(result["file_path"]) or _readable_script(result["file_path"])
         if receipt:
             for line in lines:
                 number, sep, body = line.partition(": ")
@@ -164,7 +173,7 @@ class StepBudget:
             self._review_lines.popitem(last=False)
 
     def observe_search(self, observation: str) -> bool | None:
-        """Changing the query is not progress when it only returns known review lines."""
+        """A new query only counts if the returned source or review lines changed."""
         try:
             result = json.loads(observation)
         except (TypeError, ValueError, RecursionError):
@@ -178,7 +187,7 @@ class StepBudget:
         for hit in hits:
             if not isinstance(hit, dict):
                 return None
-            path = _review_path(hit.get("file"))
+            path = _review_path(hit.get("file")) or _readable_script(hit.get("file"))
             number, text = hit.get("line"), hit.get("text")
             if not path or type(number) is not int or number < 1 or not isinstance(text, str):
                 return None  # Mixed-source and inconclusive searches retain normal progress tracking.
@@ -195,7 +204,8 @@ class StepBudget:
     def repeated_review(calls: list[dict]) -> bool:
         return bool(calls) and all(
             call.get("new_lines") is False and (
-                call["tool"] == "search_workspace_text" or
+                (call["tool"] == "search_workspace_text" and not _readable_script(
+                    call.get("arguments", {}).get("rel_dir"))) or
                 (call["tool"] == "read_local_file" and _review_path(call["arguments"].get("file_path"))))
             for call in calls)
 
@@ -350,15 +360,24 @@ class StepBudget:
             self._type_scores.clear()
             return ""
         current = (audit.get("collision_count", 0), audit.get("clipped_count", 0))
+        # A clean coarse box check can coexist with overlapping glyphs. Use
+        # only an independently flagged typography defect on a fresh render.
+        # This consumes the existing single spare window, never a pass.
+        ink_blocked = (unseen_render and all(candidate) and not sum(current)
+                       and radial_ink_count(audit)
+                       and any(isinstance(d, dict) and d.get("category") == "labels_and_typography"
+                               for d in defects))
+        if ink_blocked:
+            self._progress_reason = "reviewed_glyph_repair"
         previous = self._labels[-1] if self._labels else None
         self._labels.append(current)
-        if new_render and not sum(current) and len(self._layer_revisions) == 3:
+        if new_render and not sum(current) and not ink_blocked and len(self._layer_revisions) == 3:
             self.events.append({"stage": self.stage, "step": self.used, "event": "layer_pivot"})
             return "layer_pivot"
         score = (review.get("dimension_scores") or {}).get("labels_and_typography")
         repeated_type = any(isinstance(item, dict) and item.get("category") == "labels_and_typography"
                             for item in (review.get("blocking_defects") or []))
-        if sum(current) or not repeated_type or not isinstance(score, (float, int)):
+        if sum(current) or ink_blocked or not repeated_type or not isinstance(score, (float, int)):
             self._type_scores.clear()
         else:
             self._type_scores.append(score)
@@ -408,7 +427,7 @@ class StepBudget:
                 or not reviewed or files.get(PREVIEW_PNG) != reviewed[0]
                 or (reviewed[1] and files.get(PREVIEW_PDF) != reviewed[1])
                 or (REFERENCE_PNG in files and files[REFERENCE_PNG] != reviewed[2])
-                or (self._progress_reason == "fewer_blockers" and REFERENCE_PNG not in files)
+                or (self._progress_reason in {"fewer_blockers", "reviewed_glyph_repair"} and REFERENCE_PNG not in files)
                 or not self._labels or not (sum(self._labels[-1]) or self._progress_reason)):
             return 0
         grant = min(chunk, self.remaining - reserve - 1)

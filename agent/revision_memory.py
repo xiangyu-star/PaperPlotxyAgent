@@ -23,6 +23,12 @@ _LABELS = {
 
 
 _ADVICE = {
+    "verify_annotation_basis": ("连续复核均指出缺少标注。逐层追查计算所需的原始总体、作者结果和显示映射。"
+                                "若有可核验的完整公开上游，按同一分析定义独立重算并说明差异；"
+                                "只有筛选子集时不得代算，保留缺项说明。勿用改字体替代这一检查。"),
+    "verify_glyph_clearance": ("文字框计数不能排除字形相碰。查看 radial_capacity.ink 及相应放大图，"
+                               "用相同标签和画布比较实际笔画间距、裁切和测量覆盖率，"
+                               "多处挤压时先核对整圈容量与排布，保留名称和方位。"),
     "verify_ring_structure": ("先按同画布比较环内有色图体半径，勿用中心覆盖率代替相似度。核对上下或左右分区、"
                               "起止角、双端分配、留白与每组的轨道和连线用色。不要先挪动单个文字。"
                               "对双向成员矩阵，读 get_skill_guidance(stage='radial_layout')，"
@@ -65,6 +71,23 @@ _ADVICE = {
 def _text(defect: dict) -> str:
     return " ".join(value[:800] for key in ("reference_observation", "generated_observation", "fix_instruction")
                     if isinstance(value := defect.get(key), str)).casefold()
+
+
+def radial_ink_count(audit) -> int | None:
+    """Only comparable measurements can report a clean zero. A partial hit is still evidence."""
+    if not isinstance(audit, dict) or audit.get("available") is not True:
+        return None
+    ring = audit.get("radial_capacity")
+    ink = ring.get("ink") if isinstance(ring, dict) else None
+    if not isinstance(ink, dict) or ink.get("available") is not True:
+        return None
+    count, measured = ink.get("contact_count"), ink.get("label_count")
+    if type(count) is not int or count < 0 or type(measured) is not int or measured <= 0:
+        return None
+    expected = ring.get("radial_labels")
+    if count == 0 and (ink.get("partial_coverage") or type(expected) is not int or measured < expected):
+        return None
+    return count
 
 
 def _style_action(review: dict) -> str:
@@ -177,6 +200,10 @@ def _next_action(row: dict, previous: dict, review: dict, repeated: set, persist
                     and re.search(r"\b(?:chords?|ribbons?|connections?|links?|interior|blank|empty)\b|"
                                   r"连线|弦线|连接带|空白|空心|环内", _text(d), re.I) for d in defects)):
         return "verify_ring_interior"
+    if (row.get("missing_annotation") and previous.get("missing_annotation")
+            and previous.get("next_action") != "verify_annotation_basis"
+            and "randomization" not in row["actions"]):
+        return "verify_annotation_basis"
     fidelity = ring.get("fidelity") if isinstance(ring, dict) else None
     if (isinstance(fidelity, dict) and fidelity.get("warnings")
             and set(row["reported"]).intersection({"global_orientation_and_geometry",
@@ -192,6 +219,9 @@ def _next_action(row: dict, previous: dict, review: dict, repeated: set, persist
                 r"\b(?:order|reversed?|left|right|flipped?|swapped?|opposite|inverted?|top|bottom)\b|"
                 r"颠倒|反向|顺序|对调|左右|上下|相反", _text(d)) for d in defects)):
         return "verify_color_order"
+    if (row.get("ink_contacts") and "labels_and_typography" in row["reported"]
+            and not sum(row.get("overlap_clip", ()))):
+        return "verify_glyph_clearance"
     if sum(row.get("overlap_clip", ())):
         radial = review["text_collision_audit"].get("radial_capacity")
         if isinstance(radial, dict) and radial.get("systemic_crowding") is True:
@@ -260,6 +290,10 @@ class RevisionMemory:
                 self._actions.add("pdf_preflight")
         elif tool == "compare_label_layouts":
             self._actions.add("compare_layouts")
+        elif tool == "randomize_membership_patterns":
+            self._actions.add("randomization")
+        elif tool == "configure_membership_chords":
+            self._actions.add("write")
 
     def record(self, reference: str, review: dict, step: int):
         if not reference or reference != self._reference:
@@ -282,7 +316,19 @@ class RevisionMemory:
             category = item.get("category") if isinstance(item, dict) else None
             categories.add(category if isinstance(category, str) and category in _LABELS else "other")
         row = {"step": step, "reported": sorted(categories), "actions": sorted(self._actions)}
+        for defect in defects[:32]:
+            if not isinstance(defect, dict) or defect.get("category") != "annotations_and_significance":
+                continue
+            observation = defect.get("generated_observation")
+            if isinstance(observation, str) and re.search(
+                    r"\b(?:absent|omitted|missing|lacks?|not (?:shown|visible|displayed)|no (?:visible )?"
+                    r"(?:asterisks?|markers?|annotation|significance))\b|缺少|缺失|未(?:显示|绘制|标注)|漏标",
+                    observation[:800], re.I):
+                row["missing_annotation"] = True
+                break
         audit = review.get("text_collision_audit")
+        if (contacts := radial_ink_count(audit)) is not None:
+            row["ink_contacts"] = contacts
         if isinstance(audit, dict) and audit.get("available") is True:
             values = [audit.get(key) for key in ("collision_count", "clipped_count")]
             if all(type(n) is int and n >= 0 for n in values):
@@ -341,6 +387,8 @@ class RevisionMemory:
             return "、".join(_LABELS[k] for k in row.get(key, ())) or "无"
 
         advice = _ADVICE.get(row.get("next_action"), "")
+        if row.get("ink_contacts"):
+            advice = f"本轮检测到 {row['ink_contacts']} 对环周字形接触，需核对笔画。" + advice
         if len(self._rows) < 2:
             return f"同一参考图最近报告的阻断类别为{names('reported')}。" + advice
         previous = self._rows[-2]

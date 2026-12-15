@@ -2239,7 +2239,10 @@ class ReproductionTests(unittest.TestCase):
             self.assertIn("visual_critique_figures", names())
             self.assertEqual("compare_label_layouts" in names(), stage == "stage2_reconstruction")
             self.assertEqual("probe_plot_parameters" in names(), stage == "stage2_reconstruction")
-        plot_only = {"compare_label_layouts", "probe_plot_parameters"}
+            self.assertEqual("configure_membership_chords" in names(), stage == "stage2_reconstruction")
+            self.assertEqual("randomize_membership_patterns" in names(), stage == "stage2_reconstruction")
+        plot_only = {"compare_label_layouts", "probe_plot_parameters",
+                     "configure_membership_chords", "randomize_membership_patterns"}
         agent._budget.start_stage("stage3_manuals")
         self.assertEqual(names(), original - {"build_release_zip"} - plot_only)
         agent._budget.start_stage("stage4_audit_release")

@@ -29,6 +29,27 @@ class RevisionRoutingTests(unittest.TestCase):
         self.memory.record(reference, {"blocking_defects": list(defects), **fields}, self.step)
         return self.memory.snapshot()[-1].get("next_action")
 
+    def test_ink_contact_history_remains_distinct_from_coarse_overlap(self):
+        ink = {"available": True, "label_count": 70, "contact_count": 8}
+        a = {**audit(0), "radial_capacity": {"radial_labels": 70, "ink": ink}}
+        self.assertEqual(self.observe(finding(TYPE), text_collision_audit=a), "verify_glyph_clearance")
+        self.assertIn("8 对环周字形接触", self.memory.hint())
+        ink.update(contact_count=0, partial_coverage=True)
+        self.observe(finding(TYPE), text_collision_audit=a)
+        self.assertNotIn("ink_contacts", self.memory.snapshot()[-1])
+
+    def test_repeated_missing_statistics_return_to_evidence_once_per_pair(self):
+        item = finding("annotations_and_significance", text="The pattern annotations are absent.")
+        self.observe(item, finding(TYPE), text_collision_audit=audit(2))
+        self.assertEqual(self.observe(item, finding(TYPE), text_collision_audit=audit(1)),
+                         "verify_annotation_basis")
+        self.assertIn("只有筛选子集时不得代算", self.memory.hint())
+        self.assertEqual(self.observe(item, finding(TYPE), text_collision_audit=audit(1)),
+                         "compare_label_layouts")
+        self.memory.note("randomize_membership_patterns", {"ok": True})
+        self.assertNotEqual(self.observe(item), "verify_annotation_basis")
+        self.assertNotEqual(self.observe(item, reference="other"), "verify_annotation_basis")
+
     def test_crop_takes_priority_over_style_and_layout(self):
         self.assertEqual(self.observe(finding(STYLE), finding(TYPE), reference_extent="uncertain",
                                       text_collision_audit=audit(1)), "verify_reference_extent")

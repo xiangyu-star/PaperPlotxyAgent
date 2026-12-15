@@ -1,0 +1,335 @@
+"""Reusable compact R backend for two-sided membership chords.
+
+The caller supplies the source keys, directional labels and palettes. This
+module never selects observations, computes significance or reads a paper.
+"""
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+import re
+import tempfile
+
+
+_OUTPUTS = ["example_output/preview." + suffix for suffix in
+            ("pdf", "png", "items.tsv", "sources.tsv", "links.tsv")]
+_FIELDS = ("source_keys", "positive_titles", "negative_titles", "positive_colors", "negative_colors")
+_KEY = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,31}$")
+_COLOR = re.compile(r"^#[A-Fa-f0-9]{6}$")
+
+
+def schema():
+    fields = {
+        "source_keys": "Short unique column keys in track order, starting with a letter.",
+        "positive_titles": "First bank labels. Plain text or Prefix {italic term}^superscript.",
+        "negative_titles": "Opposite bank labels in the SAME source order.",
+        "positive_colors": "First bank hex colors (#RRGGBB) in source order.",
+        "negative_colors": "Opposite bank hex colors in source order.",
+    }
+    return {"type": "object", "properties": {
+        **{key: {"type": "array", "minItems": 2, "maxItems": 12, "description": label,
+                 "items": {"type": "string"}} for key, label in fields.items()},
+        "defaults": {"type": "object", "description": "Optional named overrides of the control defaults."},
+    }, "required": list(fields), "additionalProperties": False}
+
+
+def _vector(key, values, n):
+    if (not isinstance(values, list) or len(values) != n or not 2 <= n <= 12
+            or any(not isinstance(v, str) or not 1 <= len(v.strip()) <= 80
+                   or not v.isascii() or not v.isprintable() for v in values)):
+        raise ValueError(f"{key}: provide 2–12 short printable Latin strings of matching count.")
+    if key == "source_keys":
+        if (len(set(values)) != n or set(values) & {"item", "mark", "emphasis", "pattern", "n_links", "label_drawn"}
+                or not all(_KEY.fullmatch(v) for v in values)):
+            raise ValueError("Use distinct, non-reserved source column keys.")
+    elif key.endswith("_colors") and not all(_COLOR.fullmatch(v) for v in values):
+        raise ValueError(f"{key}: expected #RRGGBB colors.")
+    return values
+
+
+def _parameters(settings):
+    keys = settings["source_keys"]
+    n = len(keys) if isinstance(keys, list) else 0
+    for key in _FIELDS:
+        _vector(key, settings[key], n)
+    params = []
+
+    def add(key, value, meaning, cn, bounds=None, *, choices=None, kind=None):
+        if not kind:
+            kind = {bool: "boolean", int: "integer", float: "number", str: "string"}[type(value)]
+            if kind == "string" and (value == "transparent" or _COLOR.fullmatch(value)):
+                kind = "color"
+        row = dict(name=key, group=group, type=kind, default=value, meaning=meaning,
+                   meaning_cn=cn, effect="rerender_only")
+        if bounds is not None:
+            row["range"] = list(bounds)
+        if choices:
+            row["choices"] = list(choices)
+        params.append(row)
+
+    pt = (0, 25)
+    point = (4, 26)
+    weight = (0, 3)
+    stroke = (.05, 3)
+    unit = (0, 1)
+    face = (1, 4)
+    group = "canvas"
+    add("figure_width", 7.2, "Page width in inches", "画布宽度，单位为英寸", (2, 30))
+    add("figure_height", 7.45, "Page height in inches", "画布高度，单位为英寸", (2, 30))
+    add("dpi", 450, "Resolution of the PNG preview", "PNG 导出分辨率", (72, 1200))
+    add("background_color", "#FFFFFF", "Page background", "画布背景色")
+    add("font_family", "Helvetica", "PDF typeface", "PDF 字体", choices=("Helvetica", "Times", "Courier"))
+    add("body_radius", .353, "Link radius as a fraction of the shorter page side", "弦线半径占画布短边的比例", (.1, .46))
+    add("center_x_pt", 0., "Horizontal offset in pt, positive to the right", "圆心横移量，向右为正，单位为 pt", (-120, 120))
+    add("center_y_pt", 0., "Vertical offset in pt, positive upwards", "圆心纵移量，向上为正，单位为 pt", (-120, 120))
+    group = "sources"
+    add("positive_span", 25., "Angular span of the positive bank in degrees", "正方向来源区的总角宽，单位为度", (3, 140))
+    add("negative_span", 25., "Angular span of the negative bank in degrees", "负方向来源区的总角宽，单位为度", (3, 140))
+    add("bearing", 0., "Center of the first bank clockwise from twelve in degrees", "第一组来源区中心相对正上方的顺时针角度", (-360, 360))
+    add("group_gap", 1.2, "Gap between patterns in degrees", "方向组合之间的间隔角度", (0, 12))
+    add("source_gap", .15, "Gap between adjacent sources in degrees", "相邻来源之间的间隔角度", (0, 6))
+    for sign, desc in [("positive", "正方向"), ("negative", "负方向")]:
+        add(sign + "_titles", settings[sign + "_titles"], f"Source titles for the {sign} bank, in column order",
+            f"{desc}来源标题，与输入列顺序一致", kind="titles")
+        add(sign + "_colors", settings[sign + "_colors"], f"Colors of {sign} links, tracks and sources",
+            f"{desc}弦线、方向色带与来源弧段的配色", kind="colors")
+    add("show_origins", True, "Show source arcs", "显示来源弧段")
+    add("origin_width", .028, "Source arc thickness relative to link radius", "来源弧段厚度与弦线半径的比值", (.001, .15))
+    add("origin_gap", .019, "Source arc clearance relative to link radius", "来源弧段与弦线端点的相对间距", (0, .15))
+    add("origin_opacity", 1., "Opacity of source arcs", "来源弧段不透明度", unit)
+    add("origin_border_pt", 0., "Source outline width in pt, zero hides the outline", "来源弧段描边宽度，0 表示隐藏，单位为 pt", weight)
+    add("origin_border_color", "#FFFFFF", "Source outline color when the width is positive", "来源弧段描边宽度大于 0 时的边框色")
+    group = "links"
+    add("show_links", True, "Render membership ribbons", "绘制成员连带")
+    add("link_opacity", .95, "Ribbon opacity", "连带不透明度", unit)
+    add("link_order", "target", "Stacking order of ribbons", "连带的绘制顺序", choices=("target", "source", "reverse", "narrow_last"))
+    add("link_tension", .5, "Bend of each quadratic curve toward the center", "弦线向圆心弯曲的程度", (0, 1))
+    add("link_origin_fill", 1., "Fraction of each source slot occupied by its ribbon", "弦线在来源端占对应格宽的比例", (.05, 1))
+    add("link_target_fill", 1., "Fraction of each item slot occupied by its ribbon", "弦线在成员端占对应格宽的比例", (.05, 1))
+    add("link_border_pt", 0., "Ribbon border width in pt, zero for none", "连带边框宽度，0 表示隐藏，单位为 pt", weight)
+    add("link_border_color", "#FFFFFF", "Ribbon border color when enabled", "启用连带边框时的描边颜色")
+    group = "item_grid"
+    add("show_grid", True, "Show one grid cell per item", "显示各成员对应的格子")
+    add("grid_color", "#BEBEBE", "Item cell fill", "成员格填充色")
+    add("cell_gap", .055, "Fraction of a cell left as white space", "成员格之间的留白比例", (0, .95))
+    add("grid_width", .032, "Cell thickness relative to link radius", "成员格厚度与弦线半径的比值", (.001, .12))
+    add("grid_gap", .022, "Gap between links and cells relative to radius", "弦线与成员格的相对间距", (0, .15))
+    add("grid_border_pt", 0., "Cell outline width in pt, zero hides the outline", "成员格边框宽度，0 表示隐藏，单位为 pt", weight)
+    add("grid_border_color", "#FFFFFF", "Cell outline color when enabled", "显示成员格边框时的描边色")
+    group = "tracks"
+    add("show_tracks", True, "Display the direction tracks", "显示方向色带")
+    add("tracks_outside_in", True, "Place the first source on the outermost track", "将第一列来源放在最外圈")
+    add("track_width", .018, "Track width relative to link radius", "各方向色带宽度与弦线半径的比值", (.001, .08))
+    add("track_gap", .005, "Relative separation of direction tracks", "相邻方向色带之间的相对间距", (0, .08))
+    add("track_inset", .008, "Relative clearance between grid and tracks", "成员格与方向色带的相对间距", (0, .15))
+    add("track_opacity", 1., "Active track opacity", "有效方向色带的不透明度", unit)
+    add("inactive_fill", "transparent", "Fill for absent memberships", "未入选对应来源时的色带填充色")
+    add("track_border_pt", 0., "Track outline width in pt, zero hides the outline", "方向色带描边宽度，0 表示隐藏，单位为 pt", weight)
+    add("track_border_color", "#FFFFFF", "Track outline color when enabled", "启用方向色带描边时的颜色")
+    group = "item_labels"
+    add("label_mode", "all", "Item text selection. All memberships remain in the tables", "成员名称显示方式，所有成员均保留在结果表中",
+        choices=("all", "fit", "emphasis", "none"))
+    add("item_pt", 4., "Ordinary item text size in pt", "普通成员名称字号，单位为 pt", point)
+    add("item_color", "#7F7F7F", "Ordinary item text color", "普通成员名称颜色")
+    add("item_face", 3, "Font face, from 1 plain to 4 bold italic", "字体样式，1 至 4 依次为常规、粗体、斜体、粗斜体", face)
+    add("item_space_pt", .12, "Additional tangential spacing for item labels in pt", "成员名称切向附加间距，单位为 pt", pt)
+    add("item_layout", "packed", "Radial placement of item text at fixed bearings", "在固定角度上选择标签错排或同一基线",
+        choices=("packed", "aligned"))
+    add("item_row_gap_pt", .85, "Minimum gap between staggered rows in pt", "错行排布时两行之间的最小径向间隔，单位为 pt", pt)
+    add("item_pad_pt", 2.1, "Clearance outside the last track in pt", "成员名称与最外侧色带的间距，单位为 pt", pt)
+    add("item_upright", True, "Turn left-side item text toward the reader", "自动翻转左侧成员名称的阅读方向")
+    add("emphasize", True, "Use emphasis styles for flagged items", "为指定成员应用强调样式")
+    add("accent_pt", 4., "Emphasized item text size in pt", "强调名称字号，单位为 pt", point)
+    add("accent_face", 4, "Font face of emphasized items", "强调名称的字形样式", face)
+    add("positive_accent", "#D2232A", "Emphasized positive item color", "正方向一致的强调名称颜色")
+    add("negative_accent", "#275291", "Emphasized negative item color", "负方向一致的强调名称颜色")
+    add("mixed_accent", "#595959", "Emphasized mixed item color", "方向混合的强调名称颜色")
+    group = "pattern_marks"
+    add("show_marks", True, "Draw supplied pattern annotations only", "仅显示输入表已有的方向组合标注")
+    add("mark_color", "#111111", "Pattern annotation color", "方向组合标注颜色")
+    add("mark_pt", 6., "Pattern annotation size in pt", "方向组合标注字号，单位为 pt", point)
+    add("mark_face", 2, "Pattern annotation font face", "方向组合标注字形样式", face)
+    add("mark_upright", True, "Keep pattern annotations upright", "自动调整组合标注的阅读方向")
+    add("mark_pad_pt", 3., "Clearance beyond nearby item names in pt", "与相邻成员名称的最小径向间距，单位为 pt", pt)
+    add("mark_min_offset_pt", 0., "Minimum offset from the item label anchor in pt", "相对成员名称起点的最小径向偏移，单位为 pt", (0, 50))
+    add("mark_clearance_pt", .6, "Additional tangential clearance around a mark in pt", "标注切向避让的附加间距，单位为 pt", pt)
+    add("mark_shift_deg", 0., "Clockwise rotation of pattern labels in degrees", "组合标注顺时针偏移角度", (-12, 12))
+    group = "source_titles"
+    add("show_titles", True, "Show source names", "显示来源标题")
+    add("title_color", "#151515", "Source title color", "来源标题颜色")
+    add("title_pt", 6., "Source title size in pt", "来源标题字号，单位为 pt", point)
+    add("title_face", 1, "Source title font face", "来源标题字形样式", face)
+    add("title_upright", False, "Turn left-side titles toward the reader", "自动翻转左侧标题的阅读方向")
+    add("title_pad_pt", 2., "Clearance after the longest tick label in pt", "标题与刻度文字的最小间距，单位为 pt", pt)
+    add("title_space_pt", 1., "Extra clearance between neighboring titles in pt", "相邻标题的最小附加间距，单位为 pt", pt)
+    add("title_shift_deg", 0., "Common title offset clockwise in degrees", "标题顺时针偏移角度", (-15, 15))
+    group = "axis"
+    add("show_axis", True, "Show source count axes", "显示来源计数坐标轴")
+    add("axis_color", "#151515", "Axis arc color", "坐标轴弧线颜色")
+    add("axis_line_pt", .55, "Axis arc weight in pt", "坐标轴弧线线宽，单位为 pt", stroke)
+    add("axis_gap_pt", 1.4, "Distance from the source arc in pt", "来源弧段到坐标轴的间距，单位为 pt", pt)
+    add("major_step", 0, "Major interval in items. Zero selects a readable count scale", "主刻度计数间隔，0 表示自动选择", (0, 1e8))
+    add("major_line_pt", .5, "Major tick width in pt", "主刻度线宽，单位为 pt", stroke)
+    add("major_length_pt", 2., "Major tick length in pt", "主刻度长度，单位为 pt", pt)
+    add("major_color", "#151515", "Major tick color", "主刻度线颜色")
+    add("minor_divisions", 5, "Subdivisions per major step. One hides minor ticks", "每个主刻度区间的分段数，1 表示无次刻度", (1, 20))
+    add("minor_line_pt", .35, "Minor tick width in pt", "次刻度线宽，单位为 pt", stroke)
+    add("minor_length_pt", 1.1, "Minor tick length in pt", "次刻度长度，单位为 pt", pt)
+    add("minor_color", "#151515", "Minor tick color", "次刻度线颜色")
+    group = "tick_labels"
+    add("show_tick_labels", True, "Label axis graduations when space permits", "在可用空间内标注刻度数值")
+    add("tick_pt", 4., "Tick label size in pt", "刻度数字字号，单位为 pt", point)
+    add("tick_face", 1, "Tick label font face", "刻度数字字形样式", face)
+    add("tick_color", "#151515", "Tick label color", "刻度数字颜色")
+    add("tick_pad_pt", 1.1, "Space after the longest tick in pt", "刻度线与数字之间的距离，单位为 pt", pt)
+    add("tick_space_pt", .15, "Minimum extra clearance between tick numbers in pt", "相邻刻度数字的附加间距，单位为 pt", pt)
+    add("tick_upright", False, "Turn left-side numbers toward the reader", "自动翻转左侧数字的阅读方向")
+    add("show_zero", True, "Include zero labels on the axes", "标注各轴的零点")
+    return params
+
+
+def _overrides(params, values, n):
+    by_name = {row["name"]: row for row in params}
+    if not isinstance(values, dict) or values.keys() - by_name.keys():
+        raise ValueError("Expected a dictionary of existing control names.")
+    for key, value in values.items():
+        row = by_name[key]
+        kind = row["type"]
+        if kind in {"colors", "titles"}:
+            _vector(key, value, n)
+        elif kind == "boolean":
+            if type(value) is not bool:
+                raise ValueError(f"{key}: expected boolean")
+        elif kind in ("number", "integer"):
+            low, high = row["range"]
+            if (type(value) not in (int, float) or not low <= value <= high or not math.isfinite(value)
+                    or (kind == "integer" and int(value) != value)):
+                raise ValueError(f"{key}: expected {kind} between {low} and {high}")
+        elif kind == "color":
+            if not isinstance(value, str) or (value != "transparent" and not _COLOR.fullmatch(value)):
+                raise ValueError(f"{key}: expected #RRGGBB or transparent")
+        elif value not in row["choices"]:
+            raise ValueError(f"{key}: expected one of {row['choices']}")
+        row["default"] = value
+    defaults = {key: row["default"] for key, row in by_name.items()}
+    if defaults["figure_width"] * defaults["figure_height"] * defaults["dpi"]**2 > 49_000_000:
+        raise ValueError("PNG would exceed 49 megapixels. Reduce the export resolution.")
+
+
+def _literal(value):
+    if isinstance(value, list):
+        return "c(" + ", ".join(_literal(v) for v in value) + ")"
+    if type(value) is bool:
+        return "TRUE" if value else "FALSE"
+    return json.dumps(value, ensure_ascii=True, allow_nan=False)
+
+
+def _main(params):
+    lines = ["# Edit the grouped values below. A JSON patch overrides only its named entries.",
+             "settings <- list("]
+    group = None
+    for row in params:
+        if row["group"] != group:
+            group = row["group"]
+            lines.extend(["", "  # " + group.replace("_", " ").title()])
+        lines.append("  # " + row["meaning_cn"])
+        lines.append("  " + row["name"] + " = " + _literal(row["default"]) + ",")
+    lines[-1] = lines[-1][:-1]
+    lines.extend([")", "", "# Resolve paths from this script, including when run from another directory.",
+                  'entry <- sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value = TRUE)[1L])',
+                  "root <- dirname(normalizePath(entry, mustWork = TRUE))",
+                  'source(file.path(root, "plot.R"), local = TRUE, encoding = "UTF-8")',
+                  "run_membership(root, settings)", ""])
+    return "\n".join(lines)
+
+
+def _read(path, limit=1024**2):
+    if (not path.is_file() or path.resolve() != path or path.stat().st_nlink != 1
+            or not 0 < path.stat().st_size <= limit):
+        raise ValueError(f"Missing, redirected or oversized {path.name}.")
+    return path.read_text(encoding="utf8")
+
+
+def _install(folder, contents):
+    with tempfile.TemporaryDirectory(dir=folder.parent) as tmp:
+        staged = Path(tmp)
+        for name, value in contents.items():
+            (staged/name).write_text(value, encoding="utf8")
+        moved = []
+        try:
+            for name in contents:
+                dest = folder/name
+                dest.replace(staged/(name + ".old"))
+                moved.append(name)
+                (staged/name).replace(dest)
+        except OSError:
+            for name in reversed(moved):
+                (staged/(name + ".old")).replace(folder/name)
+            raise
+
+
+def prepare(package: Path, skill: Path, settings=None, changes=None):
+    """Initialise only the empty scaffold, or synchronize this profile's unedited main defaults."""
+    if package.resolve() != package or package.name != "package":
+        raise ValueError("Expected the active package.")
+    contract = json.loads(_read(package/"backend_contract.json"))
+    main = _read(package/"main.R")
+    plot = _read(package/"plot.R")
+    if (contract.get("delivery_profile") != "compact" or contract.get("entrypoint") != "main.R"
+            or contract.get("backend") != "plot.R"):
+        raise ValueError("Requires a compact R scaffold.")
+    output = {}
+    if settings is not None:
+        if (changes is not None or not isinstance(settings, dict) or not set(_FIELDS) <= settings.keys()
+                or settings.keys() - {*_FIELDS, "defaults"}):
+            raise ValueError("Specify source keys, both title vectors and both palettes once, or pass changes.")
+        if ("# Routine entry point for " not in main or "Implement the case-specific scientific rendering function"
+                not in plot or "source_keys" in contract):
+            raise ValueError("Existing R implementation found. Use changes on an initialized profile or edit it directly.")
+        params = _parameters(settings)
+        keys = settings["source_keys"]
+        _overrides(params, settings.get("defaults", {}), len(keys))
+        ref = skill/"references"
+        layout = _read(ref/"signed-chords.R", 65536).split("# Run with links = FALSE first", 1)[0]
+        if "signed_chord_layout <- function(" not in layout:
+            raise ValueError("Missing signed layout implementation.")
+        output["plot.R"] = layout.rstrip() + "\n\n" + _read(ref/"signed-profile.R", 65536)
+        contract.pop("plotxy_soft_palette", None)
+        contract.update(
+            source_keys=keys, parameters=params,
+            routine_input=[
+                {"path": "example_input/members.tsv", "role": "signed_membership", "required": True,
+                 "columns": ["item", *keys], "optional_columns": ["emphasis", "mark"]},
+                {"path": "example_input/totals.tsv", "role": "source_counts", "required": False,
+                 "columns": ["source", "positive", "negative"]}],
+            required_outputs=_OUTPUTS, success_condition="The routine exits successfully after exporting all declared files.",
+            scientific_rules={"membership": "-1 and 1 encode opposite directions. 0 means no displayed link.",
+                              "counts": "Use supplied whole-source counts or count visible links if totals.tsv is absent.",
+                              "marks": "One optional supplied label per identical direction pattern. Blank means unavailable.",
+                              "order": "Order by sign, magnitude, pattern, then original row. Reverse second source bank.",
+                              "links": "One endpoint per signed membership. Split each item slot equally among its edges."},
+        )
+        _read(package/"package_list.txt")
+        output["package_list.txt"] = "jsonlite\npdftools\nrmarkdown\nknitr\nhtmltools\n"
+    else:
+        params = contract.get("parameters")
+        keys = contract.get("source_keys")
+        if not changes or not keys or not params or "plot_signed_layout <- function(" not in plot:
+            raise ValueError("Supply an initial profile, or named changes to the installed profile.")
+        # Do not interpret editable contract strings as code or replace custom main files.
+        expected = _parameters({"source_keys": keys, **{r["name"]: r["default"] for r in params
+                                                         if r.get("name") in _FIELDS[1:]}})
+        _overrides(expected, {r["name"]: r["default"] for r in params}, len(keys))
+        if expected != params or _main(expected) != main:
+            raise ValueError("Manually edited controls detected. Update main and contract together without regenerating.")
+        _overrides(params, changes, len(keys))
+    output["main.R"] = _main(params)
+    output["backend_contract.json"] = json.dumps(contract, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
+    _install(package, output)
+    return {"ok": True, "parameter_count": len(params),
+            "inputs": contract["routine_input"], "outputs": _OUTPUTS,
+            "defaults": {p["name"]: p["default"] for p in params},
+            "next": "Provide verified TSV input, source records and scientific rules in the contract. "
+                    "Check author order, counts, labels and any optional marks. Run main.R and review current outputs. "
+                    "Use changes for named controls. Reports and release gates still apply."}
