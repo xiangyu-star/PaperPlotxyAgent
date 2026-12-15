@@ -256,6 +256,37 @@ def _contacts(rows, deadline):
     return count, examples
 
 
+def _individual_spans(m, text):
+    """Replay each PDF text span with its own font and exact glyph placements.
+
+    Cairo can combine an entire arc of differently rotated labels in one
+    fill_text. Never detach nodes or mutate a borrowed MuPDF display list.
+    Keep the new text alive while the caller uses its low-level handle.
+    """
+    raw = text.head
+    if not raw or not raw.next:
+        yield text
+        return
+    remaining = 1600
+    while raw:
+        if remaining <= 0 or not 0 < raw.len <= 200:
+            raise ValueError("Text span exceeds the bounded glyph inspection budget.")
+        remaining -= 1
+        source = m.FzTextSpan(raw)
+        trm = source.trm()
+        font = source.font()
+        part = m.fz_new_text()
+        for index in range(raw.len):
+            item = source.items(index)
+            if item.gid <= 0 or not 0 < item.ucs < 0x110000:
+                raise ValueError("Unmapped PDF glyph.")
+            origin = m.fz_make_matrix(trm.a, trm.b, trm.c, trm.d, item.x, item.y)
+            m.fz_show_glyph(part, font, origin, item.gid, item.ucs, raw.wmode,
+                            raw.bidi_level, raw.markup_dir, raw.language)
+        yield part.m_internal
+        raw = raw.next
+
+
 def inspect_radial_ink(page, fitz, center_pt_xy) -> dict:
     """Count intersections of independently rendered radial label strokes.
 
@@ -276,7 +307,7 @@ def inspect_radial_ink(page, fitz, center_pt_xy) -> dict:
     seen = set()
     pixels_left = _MAX_INK_PIXELS
 
-    def collect(m, text, ctm, params, clip, page_box):
+    def collect_one(m, text, ctm, params, clip):
         nonlocal pixels_left
         if time.monotonic() > deadline or len(seen) >= 1600:
             return False
@@ -305,6 +336,11 @@ def inspect_radial_ink(page, fitz, center_pt_xy) -> dict:
         packed = _packed_ink(m, text, ctm, params, box, clip)
         if packed is not None:
             rows.append((*packed, label))
+
+    def collect(m, text, ctm, params, clip, page_box):
+        for part in _individual_spans(m, text):
+            if collect_one(m, part, ctm, params, clip) is False:
+                return False
 
     if not _visit_text(page, fitz, collect) or len(rows) < 2:
         return absent

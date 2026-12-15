@@ -127,13 +127,12 @@ pack_item_rays <- function(a, half, width, base, limit, gap) {
   result
 }
 
-# Use the actual PDF device. Non-integer PostScript point sizes can round
-# differently from the dimensions measured on a bitmap device.
+# Measure on the active PDF device, including substituted and embedded fonts.
 label_metrics <- function(value, pt, face) {
   scale <- pt / par("ps")
   width <- strwidth(value, units = "inches", cex = scale, font = face) * 72
   height <- strheight(value, units = "inches", cex = scale, font = face) * 72
-  c(width = unname(width), height = max(height, round(pt) * .91))
+  c(width = unname(width), height = max(height, pt * .91))
 }
 
 # Superscripts are data, never R code. A title such as "Class {Y}^+" has
@@ -233,7 +232,7 @@ plot_signed_layout <- function(layout, data, p, palette, titles) {
   }, c(width = 0, height = 0))
   # em height includes unused ascender and descender space. Use the device
   # cap height for single-line labels, reserving more for descending glyphs.
-  body_height <- pmax(.79 * round(item_size),
+  body_height <- pmax(.79 * item_size,
                       measured["height", ] * ifelse(grepl("[gjpqy]", rownames(data$x)), 1, .83))
   item_half <- angle_pad(body_height + p$item_space_pt, label_r)
   # Reserve emphasis globally, including across pattern boundaries.
@@ -281,10 +280,14 @@ plot_signed_layout <- function(layout, data, p, palette, titles) {
              border(p$track_border_pt, p$track_border_color), p$track_border_pt)
       }
     }
-    for (j in rows[drawn[rows]]) {
-      label(item_angle[j], anchors[j], rownames(data$x)[j], item_size[j],
-            item_col[j], item_face[j], p$item_upright)
-    }
+  }
+  # Paint from inner to outer so adjacent radial rows remain distinct
+  # editable objects when a PDF viewer reconstructs lines for selection.
+  ordered <- items$item[drawn[items$item]]
+  ordered <- ordered[order(anchors[ordered], seq_along(ordered))]
+  for (j in ordered) {
+    label(item_angle[j], anchors[j], rownames(data$x)[j], item_size[j],
+          item_col[j], item_face[j], p$item_upright)
   }
   if (p$show_marks) {
     for (g in seq_along(layout$groups)) {
@@ -292,7 +295,7 @@ plot_signed_layout <- function(layout, data, p, palette, titles) {
       mark <- data$mark[rows[1L]]
       if (!nzchar(mark)) next
       mid <- mean(range(item_angle[rows]))
-      extent <- angle_pad(round(p$mark_pt) + p$mark_clearance_pt, label_r)
+      extent <- angle_pad(p$mark_pt + p$mark_clearance_pt, label_r)
       candidates <- unique(c(mid, item_angle[rows])) + p$mark_shift_deg
       mark_width <- label_metrics(mark, p$mark_pt, p$mark_face)["width"]
       offsets <- vapply(candidates, function(angle) {
@@ -356,7 +359,7 @@ plot_signed_layout <- function(layout, data, p, palette, titles) {
     heading_r <- if (p$show_axis) tick_r else origin_top
     if (length(tick_data) && p$show_tick_labels) {
       ticks <- do.call(rbind, tick_data)
-      half <- angle_pad(round(p$tick_pt) + p$tick_space_pt, tick_r)
+      half <- angle_pad(p$tick_pt + p$tick_space_pt, tick_r)
       # Labels remain at their true tick positions. If space runs out at a
       # shared boundary, keep the graduation and prefer each origin's zero.
       allocated <- numeric()
@@ -476,9 +479,9 @@ render_membership <- function(root, overrides = list()) {
   if (!dir.create(pending)) stop("Cannot create temporary output")
   on.exit(unlink(pending, recursive = TRUE), add = TRUE)
   pdf_file <- file.path(pending, "preview.pdf")
-  grDevices::pdf(pdf_file, width = p$figure_width, height = p$figure_height,
-                 family = p$font_family, bg = p$background_color, useDingbats = FALSE,
-                 paper = "special", version = "1.4", pointsize = 10)
+  if (!capabilities("cairo")) stop("The signed membership renderer requires R with Cairo PDF support")
+  grDevices::cairo_pdf(pdf_file, width = p$figure_width, height = p$figure_height,
+                       family = p$font_family, bg = p$background_color, pointsize = 10)
   drawn <- tryCatch(plot_signed_layout(layout, data, p, palette, titles),
                     finally = grDevices::dev.off())
   # Both files derive from the same drawing. Vector paths and text stay

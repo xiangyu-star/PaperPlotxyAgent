@@ -29,6 +29,28 @@ class RadialInkTests(unittest.TestCase):
         self.page.insert_text(origin, label, fontsize=12,
                               morph=(origin, pymupdf.Matrix(angle)), **options)
 
+    def test_multiple_rotated_spans_in_one_text_paint_are_measured_separately(self):
+        self.write("WW", 240, 150)
+        ref = self.page.get_contents()[-1]
+        # A Cairo-style object with two text matrices and a shared font.
+        for y, contacts in [(144, 1), (136, 0)]:
+            stream = (f"q BT /helv 12 Tf 1 0 0 1 240 150 Tm (WW) Tj "
+                      f".999048 .043619 -.043619 .999048 240 {y} Tm (MM) Tj ET Q").encode()
+            self.doc.update_stream(ref, stream)
+            before = self.page.read_contents()
+            result = self.measure()
+            self.assertTrue(result["available"])
+            self.assertEqual(result["label_count"], 2)
+            self.assertEqual(result["contact_count"], contacts)
+            self.assertEqual(before, self.page.read_contents())
+
+    def test_unsplittable_batch_does_not_certify_a_partial_inspection(self):
+        self.write("WW", 240, 150)
+        ref = self.page.get_contents()[-1]
+        self.doc.update_stream(ref, b"BT /helv 12 Tf 1 0 0 1 240 150 Tm (WW) Tj "
+                               b".999 .044 -.044 .999 240 144 Tm (" + b"M" * 205 + b") Tj ET")
+        self.assertFalse(self.measure()["available"])
+
     def test_distinct_rotated_ink_has_measurable_area(self):
         self.write("WW", 240.11, 150)
         self.write("MM", 240.37, 156, -2.5)

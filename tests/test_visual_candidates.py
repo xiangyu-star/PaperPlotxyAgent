@@ -40,6 +40,22 @@ class CandidateTests(unittest.TestCase):
     def save(self, n, **kw):
         return archive_candidate(self.package, *self.review(n, **kw))["visual_candidate"]
 
+    def test_glyph_regression_uses_equal_coverage_and_never_turns_missing_ink_into_zero(self):
+        def put(n, contacts, measured=97, **flags):
+            (self.package / self.png).write_text(str(n))
+            folder, receipt = self.review(n, collisions=0)
+            receipt["text_collision_audit"]["radial_capacity"] = {
+                "radial_labels": 96,
+                "ink": {"available": True, "label_count": measured, "contact_count": contacts, **flags}}
+            return archive_candidate(self.package, folder, receipt)["visual_candidate"]
+
+        put(1, 0)
+        self.assertIn("字形接触", put(2, 4)["regressions"][0])
+        self.assertFalse(put(3, 5, measured=98)["regressions"])
+        self.assertFalse(put(4, 6, measured=98, partial_coverage=True)["regressions"])
+        self.assertFalse(put(5, 8, measured=98)["regressions"])
+        self.assertFalse(put(6, 9, measured=30)["regressions"])
+
     def test_recoverable_copy_and_regression_advice_do_not_change_current_render(self):
         folder, receipt = self.review(1)
         before = json.dumps(receipt)

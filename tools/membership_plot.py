@@ -130,17 +130,17 @@ def _parameters(settings):
     group = "item_labels"
     add("label_mode", "all", "Item text selection. All memberships remain in the tables", "成员名称显示方式，所有成员均保留在结果表中",
         choices=("all", "fit", "emphasis", "none"))
-    add("item_pt", 4., "Ordinary item text size in pt", "普通成员名称字号，单位为 pt", point)
+    add("item_pt", 4.2, "Ordinary item text size in pt", "普通成员名称字号，单位为 pt", point)
     add("item_color", "#7F7F7F", "Ordinary item text color", "普通成员名称颜色")
     add("item_face", 3, "Font face, from 1 plain to 4 bold italic", "字体样式，1 至 4 依次为常规、粗体、斜体、粗斜体", face)
     add("item_space_pt", .12, "Additional tangential spacing for item labels in pt", "成员名称切向附加间距，单位为 pt", pt)
     add("item_layout", "packed", "Radial placement of item text at fixed bearings", "在固定角度上选择标签错排或同一基线",
         choices=("packed", "aligned"))
-    add("item_row_gap_pt", .85, "Minimum gap between staggered rows in pt", "错行排布时两行之间的最小径向间隔，单位为 pt", pt)
+    add("item_row_gap_pt", 2.4, "Minimum gap between staggered rows in pt", "错行排布时两行之间的最小径向间隔，单位为 pt", pt)
     add("item_pad_pt", 2.1, "Clearance outside the last track in pt", "成员名称与最外侧色带的间距，单位为 pt", pt)
     add("item_upright", True, "Turn left-side item text toward the reader", "自动翻转左侧成员名称的阅读方向")
     add("emphasize", True, "Use emphasis styles for flagged items", "为指定成员应用强调样式")
-    add("accent_pt", 4., "Emphasized item text size in pt", "强调名称字号，单位为 pt", point)
+    add("accent_pt", 4.4, "Emphasized item text size in pt", "强调名称字号，单位为 pt", point)
     add("accent_face", 4, "Font face of emphasized items", "强调名称的字形样式", face)
     add("positive_accent", "#D2232A", "Emphasized positive item color", "正方向一致的强调名称颜色")
     add("negative_accent", "#275291", "Emphasized negative item color", "负方向一致的强调名称颜色")
@@ -179,7 +179,7 @@ def _parameters(settings):
     add("minor_color", "#151515", "Minor tick color", "次刻度线颜色")
     group = "tick_labels"
     add("show_tick_labels", True, "Label axis graduations when space permits", "在可用空间内标注刻度数值")
-    add("tick_pt", 4., "Tick label size in pt", "刻度数字字号，单位为 pt", point)
+    add("tick_pt", 4.2, "Tick label size in pt", "刻度数字字号，单位为 pt", point)
     add("tick_face", 1, "Tick label font face", "刻度数字字形样式", face)
     add("tick_color", "#151515", "Tick label color", "刻度数字颜色")
     add("tick_pad_pt", 1.1, "Space after the longest tick in pt", "刻度线与数字之间的距离，单位为 pt", pt)

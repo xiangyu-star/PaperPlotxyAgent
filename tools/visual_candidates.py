@@ -72,6 +72,14 @@ def _summary(review: dict) -> dict:
             value = audit.get(key)
             if type(value) is int and 0 <= value <= 10**9:
                 stats[key] = value
+        ring = audit.get("radial_capacity")
+        ink = ring.get("ink") if isinstance(ring, dict) else None
+        if isinstance(ink, dict) and ink.get("available") is True and not ink.get("partial_coverage"):
+            wanted, measured, contacts = ring.get("radial_labels"), ink.get("label_count"), ink.get("contact_count")
+            if (type(wanted) is int and type(measured) is int and 0 < wanted <= measured <= 10000
+                    and type(contacts) is int and 0 <= contacts <= 10**9):
+                stats["ink_contacts"] = contacts
+                stats["ink_measured"] = measured
     scores = review.get("dimension_scores")
     if isinstance(scores, dict):
         for key in _DIMENSIONS:
@@ -93,6 +101,8 @@ def _regressions(old: dict, new: dict) -> list[str]:
             flags.append(f"文字框相交从 {prior} 对增至 {current} 对")
         elif key == "clipped_count" and current > prior:
             flags.append(f"文字裁切从 {prior} 项增至 {current} 项")
+        elif key == "ink_contacts" and current > prior and old.get("ink_measured") == new.get("ink_measured"):
+            flags.append(f"相同检测数量下，环周字形接触从 {prior} 对增至 {current} 对")
         elif key in _DIMENSIONS and 100 >= prior >= current + 15:
             flags.append(f"{_DIMENSIONS[key]}评分从 {prior} 降至 {current}，需目视复核")
     return flags
