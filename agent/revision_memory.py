@@ -31,7 +31,7 @@ _ADVICE = {
                                "多处挤压时先核对整圈容量与排布，保留名称和方位。"),
     "compare_radial_packing": ("笔画相碰分布在多个方位，放大图只显示了部分位置。先按 contacts_by_clock 定位，"
                                "在同一组数据上比较整圈文字排布，分别检查标题、刻度和成员名称。"
-                               "可从 radial_layout 取按实测字宽和固定角度试排的函数。"
+                               "已有基础 R 圆图可用 # @plotxy-include radial-labels 嵌入实测文字函数。"
                                "保持图体占比与标签覆盖率，用 compare_label_layouts 核对全页后再选方案。"),
     "verify_ring_structure": ("先按同画布比较环内有色图体半径，勿用中心覆盖率代替相似度。核对上下或左右分区、"
                               "起止角、双端分配、留白与每组的轨道和连线用色。不要先挪动单个文字。"
@@ -43,7 +43,8 @@ _ADVICE = {
     "verify_radial_capacity": ("环周多处相邻字距小于字高。先比对 ring_geometry 与 radial_capacity，"
                                "复查目标面板的筛选、扇区顺序、两端权重、空白占位及刻度。"
                                "确认名单后保持方位与字号，用 get_skill_guidance(stage='radial_layout') "
-                               "中的函数按实测字宽试排文字层，核对内外边界。不要逐字平移或删名。"),
+                               "中的函数按实测字宽试排文字层，核对内外边界。已有 circlize 实现可仅替换文字层，"
+                               "单行标记 # @plotxy-include radial-labels 提供 radial_labels。不要逐字平移或删名。"),
     "verify_reference_extent": "先对照完整原图核实四边及面板范围，确定裁图正确后再改绘图代码。",
     "verify_review": "先核对评审缺项和低分维度，不凭缺失信息修改图形。",
     "verify_orientation": ("方向指标和评审均提示顺序问题。核对两端标签、坐标原点和图层顺序，"

@@ -957,15 +957,25 @@ def build_default_registry(
             return {"ok": False, "error": "Expected text content and a Boolean append flag."}
         # Only expand a literal opt-in marker in R code. The caller cannot
         # supply a template path. A standalone plot.R must not depend on the Skill.
-        marker = r"(?m)^# @plotxy-include signed-chords[ \t]*\r?$"
-        helper_added = False
-        if registry.active_work and target.suffix.lower() == ".r" and re.search(marker, content):
-            helper = bridge.skill_dir / "references/signed-chords.R"
-            if (not helper.is_file() or helper.resolve() != helper or helper.stat().st_size > 65536
-                    or len(re.findall(marker, content)) != 1):
-                return {"ok": False, "error": "Need the bundled signed-chords.R and one standalone include marker."}
-            content = re.sub(marker, lambda m: helper.read_text(encoding="utf-8").rstrip(), content)
-            helper_added = True
+        marker = r"(?m)^# @plotxy-include (signed-chords|radial-labels)[ \t]*\r?$"
+        helpers = {}
+        if registry.active_work and target.suffix.lower() == ".r":
+            for stem in re.findall(marker, content):
+                if stem in helpers:
+                    return {"ok": False, "error": f"Use one standalone {stem} marker."}
+                try:
+                    if stem == "radial-labels":
+                        helpers[stem] = membership_plot.radial_label_source(bridge.skill_dir)
+                    else:
+                        helper = bridge.skill_dir / "references/signed-chords.R"
+                        if (not helper.is_file() or helper.resolve() != helper or helper.stat().st_nlink != 1
+                                or not 0 < helper.stat().st_size <= 65536):
+                            raise ValueError("Missing signed chord functions")
+                        helpers[stem] = helper.read_text(encoding="utf-8").rstrip()
+                except (OSError, ValueError, RuntimeError):
+                    return {"ok": False, "error": f"Need the bundled {stem}.R and its supporting functions."}
+            if helpers:
+                content = re.sub(marker, lambda match: helpers[match[1]], content)
         if append and not target.is_file():
             return {"ok": False, "error": "Write the first chunk without append."}
         if replace_once is not None:
@@ -994,7 +1004,7 @@ def build_default_registry(
             with target.open("a" if append else "w", encoding="utf-8", newline="") as stream:
                 stream.write(content)
         result = {"ok": True, "file_path": str(target), "bytes_written": len(content.encode("utf-8")),
-                  **({"included": "signed-chords.R"} if helper_added else {}),
+                  **({"included": ", ".join(stem + ".R" for stem in helpers)} if helpers else {}),
                   **({"replaced_once": True} if replace_once is not None else {}),
                   "total_bytes": target.stat().st_size}
         if registry.active_work and render_sources.changed(_active_case() / "package", edited=target):

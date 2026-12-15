@@ -306,6 +306,20 @@ def _read(path, limit=1024**2):
     return path.read_text(encoding="utf8")
 
 
+def radial_label_source(skill: Path) -> str:
+    """Share the tested packing code with independently written base-R backends."""
+    ref = skill / "references"
+    profile = _read(ref / "signed-profile.R", 65536)
+    first = profile.index("angle_pad <- function(")
+    stop = profile.index("plot_signed_layout <- function(", first)
+    core = profile[first:stop]
+    adapter = _read(ref / "radial-labels.R", 32768)
+    if any(k not in core for k in ("pack_item_rays <-", "page_limit <-", "label_metrics <-")) or (
+            "radial_labels <- function(" not in adapter):
+        raise ValueError("The installed radial text functions are incomplete.")
+    return core.rstrip() + "\n\n" + adapter.rstrip()
+
+
 def _install(folder, contents):
     with tempfile.TemporaryDirectory(dir=folder.parent) as tmp:
         staged = Path(tmp)

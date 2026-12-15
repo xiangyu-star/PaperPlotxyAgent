@@ -1,5 +1,6 @@
 """Test the supplied primitive with synthetic signed matrices and no paper data."""
 from pathlib import Path
+import importlib.util
 import json
 import shutil
 import subprocess
@@ -7,6 +8,7 @@ import tempfile
 import unittest
 
 from agent.react_tool_agent import build_default_registry
+from tools.membership_plot import radial_label_source
 
 
 SKILL = Path(".agents/skills/paper-figure-reproduction-backend")
@@ -38,6 +40,76 @@ class SignedChordsTests(unittest.TestCase):
             self.assertNotIn("included", write("x <- '" + marker + "'"))
             self.assertEqual(write(marker + "\r\n# backend")["included"], SOURCE.name)
             self.assertEqual(dest.read_text("utf8"), SOURCE.read_text("utf8").rstrip() + "\n# backend")
+            radial = "# @plotxy-include radial-labels"
+            self.assertFalse(write(radial)["ok"])
+            for name in ("radial-labels.R", "signed-profile.R"):
+                shutil.copyfile(SOURCE.with_name(name), library / name)
+            self.assertEqual(write(radial)["included"], "radial-labels.R")
+            code = dest.read_text("utf8")
+            self.assertIn("pack_item_rays <- function", code)
+            self.assertIn("radial_labels <- function", code)
+            self.assertNotIn("plot_signed_layout <-", code)
+            self.assertNotIn("read_membership <-", code)
+            self.assertNotIn("render_membership <-", code)
+            self.assertFalse(write(radial + "\n" + radial)["ok"])
+            self.assertNotIn("included", write(radial, "main.py"))
+            self.assertEqual(write(marker + "\n" + radial)["included"], "signed-chords.R, radial-labels.R")
+            (library / "signed-profile.R").write_text("unrelated")
+            self.assertFalse(write(radial)["ok"])
+
+    @unittest.skipUnless(shutil.which("Rscript"), "Rscript unavailable")
+    def test_native_radial_text_preserves_angles_groups_counts_and_page_limits(self):
+        text = radial_label_source(SOURCE.parents[1]) + """
+pdf("radial.pdf", width=7.2, height=7.5, family="Helvetica")
+par(mar=rep(0,4), xaxs="i", yaxs="i")
+plot.new()
+plot.window(c(-1,1), c(-1,1), asp=1)
+# Two independently measured label styles, with the first group crossing north.
+theta <- (94 - (0:299) * 1.2) %% 360
+keys <- sprintf("Marker%03d", 1:300)
+group <- rep(LETTERS[1:20],each=15)
+stars <- rep(c("NS","***"),each=15,length.out=300)
+emphasis <- (1:300) %% 8 == 0
+before <- par(c("cex", "family", "xpd"))
+fit <- radial_labels(theta, keys, .73, ifelse(emphasis,6.3,5.2), face=ifelse(emphasis,4,3),
+                     col=ifelse(emphasis,"red","grey30"), group=group, mark=stars, mark_pt=5.2)
+stopifnot(identical(fit$theta,theta), all(fit$radius >= .73 - 1e-7), diff(range(fit$radius)) > .01,
+          !any(fit$overflow_pt > 0), length(fit$mark_theta) == 20, fit$outer < 1,
+          identical(before,par(c("cex", "family", "xpd"))))
+for (key in names(fit$mark_theta)) {
+  d <- abs((theta[group == key] - fit$mark_theta[[key]] + 180) %% 360 - 180)
+  stopifnot(min(d) < 1e-7)
+}
+ticks <- radial_labels(c(90,89.9,89,88.9), c("0","500","0","500"), .4, 4.5,
+                       upright=FALSE, draw=FALSE)
+stopifnot(all(ticks$radius[c(1,3)] != ticks$radius[c(2,4)]))
+heading <- radial_labels(c(85,90), expression(italic(A)^"+", plain(B)), .6, 6, draw=FALSE)
+stopifnot(heading$outer < .75)
+heads <- list(parse_heading("High {Symbol}^+", 1L), "Direction", expression(italic(Marker)^"-"))
+rendered <- radial_labels(c(80,90,100), heads, .4, 7, upright=FALSE)
+stopifnot(all(rendered$end > .45))
+bad <- function(...) inherits(try(radial_labels(..., draw=FALSE),silent=TRUE),"try-error")
+stopifnot(bad(theta,keys,.7,5,group=group,mark=c("*", stars[-1])),
+          bad(theta,keys,.7,5,group=rep(c("A","B"),150),mark=rep("*",300)),
+          bad(c(1,2),keys,.7,5), bad(theta,keys,.7,NA_real_))
+dev.off()
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            result = subprocess.run(["Rscript", "--vanilla", "-"], input=text, cwd=tmp,
+                                    capture_output=True, encoding="utf8", timeout=35)
+            self.assertEqual(result.returncode, 0, result.stderr[:1000])
+            if importlib.util.find_spec("pymupdf"):
+                import pymupdf
+                from tools.pdf_text_audit import audit_pdf_text_collisions
+                pdf = Path(tmp) / "radial.pdf"
+                with pymupdf.open(pdf) as doc:
+                    text = doc[0].get_text()
+                    for title in ("Symbol", "Direction", "Marker"):
+                        self.assertIn(title, text)
+                check = audit_pdf_text_collisions(pdf)
+                self.assertGreaterEqual(check["total_labels"], 323)
+                self.assertEqual((check["collision_count"], check["clipped_count"]), (0, 0))
+                self.assertEqual(check["radial_capacity"]["ink"]["contact_count"], 0)
 
     @unittest.skipUnless(shutil.which("Rscript"), "Rscript unavailable")
     def test_signed_matrix_keeps_items_endpoints_widths_and_opposite_banks(self):

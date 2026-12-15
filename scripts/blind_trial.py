@@ -91,7 +91,7 @@ def permitted(name):
         return False
     rel = p.relative_to(SKILL)
     return (str(rel) == "SKILL.md"
-            or str(rel) in {"references/signed-chords.R", "references/signed-profile.R"}
+            or str(rel) in {"references/signed-chords.R", "references/signed-profile.R", "references/radial-labels.R"}
             or (rel.parent.as_posix() == "scripts" and p.suffix in {".py", ".css", ".js"})
             or (rel.parent.as_posix() in {"references", "templates", "examples"} and p.suffix == ".md")
             or (rel.parent.as_posix() == "assets/protected-template"

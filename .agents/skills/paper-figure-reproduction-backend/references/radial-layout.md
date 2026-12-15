@@ -6,6 +6,29 @@
 
 先核对每条边的来源、成员、方向和端点宽度。作者完整脚本与输入能直接运行时，先保留其方法和实现。只有部分输入、需要适配作者脚本时，将统计计算与绘图分开选择。保持作者的筛选、排序和权重规则。若每个成员归入若干来源且有正负方向，两组来源之间按方向组合分段，成员端等宽，优先用 configure_membership_chords 试排，再决定需要手写哪些差异。该后端支持按数据分配角度、固定对侧两种布局。定量流量不可以转换成简单成员关系。
 
+### 保留原绘图函数，单独排环形文字
+
+已有 circlize 或等比例的基础 R 圆图时，可在 write_job_file 写入的 plot.R 顶层以单行标记嵌入文字函数。适用于保留原来的弦线、排序、扇区和坐标轴，只更换文字层的情形。不要同时画原来的同一批文字。先试排再正式出图。此处 theta 与 circlize 一致，正右方为 0°，逆时针为正。若传入从上方顺时针量得的方位，用 90 减去方位角。半径沿用当前设备上的图形坐标，字号和间隔用 pt。
+
+```r
+# @plotxy-include radial-labels
+# Draw the original tracks first. Pass one measured angle per visible item.
+positions <- radial_labels(theta, labels, radius, pt, face = faces, col = colors,
+                           group = group_id, mark = verified_marks, mark_pt = mark_size,
+                           family = item_font, gap_pt = row_gap, mark_gap_pt = mark_gap)
+# Keep the original tick lines. Place all their numbers in one call, then the titles.
+ticks <- radial_labels(tick_angles, as.character(values), tick_radius, tick_size,
+                       upright = FALSE, paired = FALSE)
+heads <- radial_labels(heading_angles, headings, ticks$outer + pad_pt / ticks$pt_per_unit,
+                       heading_size, upright = FALSE)
+```
+
+同一圈名称一次传入，起始半径为标量。字体、颜色、字号可按名称分别指定。分组和标注各与名称等长，组内同值，未检验时填空字符串。没有组标注时省略 group、mark。不同组可有相同标记。函数在组内选锚点，按周围已经排好的名称放置标记。标记不能按原图星号倒填。标题可用普通字符串与 plotmath 表达式组成的列表。自动翻转只用于需要从外侧阅读的文字。统一朝外时设置 upright = FALSE。
+
+在最终设备上按每个字串实测字号、字形和宽度。比较单行、双排和窄体双排时保持方位与原有数量。Cairo 可以使用已安装的窄体字族，普通 PDF 设备的字体范围较小。可先用 draw = FALSE 查看拟排坐标，检查 overflow_pt 是否为零。仍需检查所有标题是否可见、上标是否完整、每个刻度是否落在本段对应数值上，以及 PDF 实际笔画是否接触。
+
+### 核对两端权重与分组
+
 先确认来源弧宽的定义。若角度与来源总量、成员权重共用一个比例，设置正数 item_weight，每个成员的权重为其所有边在成员端的权重之和，以一个来源计数为单位。组内相邻来源和相邻成员的角间隙为 source_gap，分组之间用 group_gap。保留原始格间隔时可设 cell_gap 为 0，避免重复增加格内留白。只有来源区固定相对时使用 item_weight 为 0 的默认值，再设 positive_span 和 negative_span。不要从发表图反推权重。若各成员总权重不等，改用自定义布局。
 
 改写加权脚本时，先从实际调用追到每条边两端的表达式。按不同连接数各取一个成员，把所有乘数、分母和单位代入后传入 settings.endpoint_examples。每项填写 degree（该成员的连接数）、source_width（单条边在来源端的宽度）、item_width（这条边在成员端的宽度）。工具按 degree × item_width / source_width 计算 item_weight。成员总宽度应相同，单条边的宽度可随连接数变化。若不同来源有不同计量单位、边不等分同一格或成员总宽度不同，需要按原方法单独实现。渲染后核对每种连接数对应的单边宽度，不能直接照填脚本中的基础宽度常数。

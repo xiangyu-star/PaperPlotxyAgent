@@ -354,6 +354,7 @@ class BlindTrialTests(unittest.TestCase):
                     "agent/react_tool_agent.py", "tools/visual_critic.py", "tools/column_profile.py",
                     "tools/membership_evidence.py", "tools/membership_plot.py", "tools/visual_candidates.py",
                     blind.SKILL+"/references/signed-chords.R",
+                    blind.SKILL+"/references/radial-labels.R",
                     blind.SKILL+"/references/signed-profile.R"]
         denied = ["jobs/b01/main.py", "workflow_training_v0/agent/demo.py", ".env", "tools/cache/data.tsv",
                   "examples/plot.R", "tools/../answer.py", "data/output.zip", "tests/test.py",
