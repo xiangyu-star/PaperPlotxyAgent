@@ -2321,8 +2321,10 @@ def build_default_registry(
 
     registry.register(
         name="configure_membership_chords",
-        description=("Prepare a compact R signed chord backend in a new scaffold or as an isolated layout trial "
-                     "alongside existing code. Can synchronize named defaults. Input members.tsv has item, signed columns "
+        description=("Build standalone R code for two signed source banks and equal-weight item endpoints. "
+                     "Includes dense label packing, group marks and count axes. Set defaults.item_weight > 0 for "
+                     "joint source/item angular weighting, 0 for fixed opposite banks. Can trial beside existing code "
+                     "and synchronize defaults. Input members.tsv has item, signed columns "
                      "(-1,0,1), optional emphasis (0/1) and optional verified pattern mark. Optional totals.tsv supplies "
                      "source,positive,negative counts. Never infers data, requires normal review and release checks."),
         parameters={"type": "object", "properties": {
@@ -3839,7 +3841,7 @@ class ReActToolAgent:
                     "有完整公开重建背景时，按作者方法独立计算并标明适用范围，与已发表结果分列。"
                     "只有筛选子集时不得代算，缺失统计量不得看图猜测。核实的作者标注可注明出处单独展示"
                     + "；统一内部文件名：`figure_ref/original_figure.png`、`example_output/preview.png`、`example_output/preview.pdf`；\n"
-                    "2) 优先沿用可运行的作者实现。若输入不兼容或排版持续失败，可使用同语言的等价绘图函数，核对数值映射、图层、轨道、分面和顺序，记录差异。设计并真实接入 **80–100 个有意义的 PlotXY 参数**，将实际参数逐项写到 backend_contract.json 的 parameters 数组（name、group、default、type、meaning、meaning_cn），移除模板占位参数（分 >=5 组），默认不画论文子图角标（`panel_tag=''`），普通轴线和边框默认 0.5–0.75 pt，按原图独立校准强调分隔线的可见粗细，核对相邻图层是否遮住边界的一半；\n"
+                    "2) 优先沿用可运行的作者实现。只有部分上游输入时，分别选择计算和绘图方法。保留作者的数值定义，先检查已有绘图工具能否表达原图的端点权重、图层和顺序。能表达时先运行一次完整的通用后端，再按实测差距适配。若不兼容则自行实现，记录差异。设计并真实接入 **80–100 个有意义的 PlotXY 参数**，将实际参数逐项写到 backend_contract.json 的 parameters 数组（name、group、default、type、meaning、meaning_cn），移除模板占位参数（分 >=5 组），默认不画论文子图角标（`panel_tag=''`），普通轴线和边框默认 0.5–0.75 pt，按原图独立校准强调分隔线的可见粗细，核对相邻图层是否遮住边界的一半；\n"
                     "3) 确保 plot 的 --config 支持外部空 JSON 对象 {} 使用默认值，两个入口均能在空 example_output 中独立复现。"
                     "准备数据与裁片后单独运行一次 main，复杂图设 timeout_seconds=300。先复核这张默认图，不在同一脚本循环清空输出和重绘。"
                     "默认图通过视觉复核后，用 probe_plot_parameters 在隔离目录执行 --config 回放，一次抽查 2–4 项有代表性的视觉参数，"

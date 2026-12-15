@@ -65,10 +65,35 @@ for (n in c(2, 3, 5)) {
   actual <- matrix(0, nrow(x), n)
   actual[cbind(e$item, (e$source-1) %% n + 1)] <- ifelse(e$source > n, -1, 1)
   stopifnot(all(actual == x))
+  # A single unit of angle covers the same count at every source. Weighted
+  # marks with unequal memberships split only the occupied part of each slot.
+  totals <- c(colSums(x == 1), colSums(x == -1)) + seq_len(2*n)
+  w <- signed_chord_layout(x, c(30, 30), 1.1, .12, 27, totals, item_weight=8)
+  src <- w$sectors$source > 0
+  blocks <- length(w$groups)
+  unit <- (360 - 1.1 * (blocks + 2) - .12 * (24 + 2*n - blocks - 2)) / (sum(totals) + 24 * 8)
+  stopifnot(all(abs(w$sectors$width[src] / w$sectors$extent[src] - unit) < 1e-7),
+            all(abs(w$items$width - 8 * unit) < 1e-7),
+            abs(w$sectors$start[1] - w$source_degrees[1]/2 - 63) < 1e-7,
+            all(abs(rowsum(w$edge$target_width_deg, w$edge$item) - 8 * unit) < 1e-7),
+            all(w$edge$item == l$edge$item), all(w$edge$source == l$edge$source))
+  for (i in seq_len(nrow(w$items))) {
+    cells <- w$items[i, ]
+    idx <- w$edge$item == cells$item
+    a <- w$edge$target_start_deg[idx]
+    b <- a + w$edge$target_width_deg[idx]
+    stopifnot(abs(min(a) - (90 - cells$angle - 4 * unit)) < 1e-7,
+              abs(max(b) - (90 - cells$angle + 4 * unit)) < 1e-7)
+  }
+  for (v in list(-1, Inf, NA, c(3, 5))) {
+    stopifnot(inherits(try(signed_chord_layout(x, item_weight=v), silent=TRUE), "try-error"))
+  }
+  stopifnot(inherits(try(signed_chord_layout(x, group_gap=180, item_weight=4),silent=TRUE),"try-error"))
   stopifnot(inherits(try(signed_chord_layout(x, source_totals=rep(0,2*n)),silent=TRUE),"try-error"))
   if (requireNamespace("circlize", quietly=TRUE)) {
     pdf("example.pdf", 10, 10)
     draw_signed_chords(l, rainbow(2*n), paste("set",1:(2*n)), label_rows=2L)
+    draw_signed_chords(w, rainbow(2*n), paste("set",1:(2*n)), label_rows=2L)
     dev.off()
     stopifnot(file.size("example.pdf") > 1000)
   }

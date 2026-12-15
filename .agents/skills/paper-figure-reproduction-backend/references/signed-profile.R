@@ -193,11 +193,10 @@ plot_signed_layout <- function(layout, data, p, palette, titles) {
       (1 - t)^2 * a + 2 * (1 - t) * t * mid + t^2 * b
     }
     source_span <- s$width[edge$origin] / s$extent[edge$origin]
-    target_span <- s$width[edge$target] / s$extent[edge$target]
     a <- start[edge$origin] + (edge$from + .5) * source_span
-    b <- start[edge$target] + (edge$to + .5 * edge$to_width) * target_span
+    b <- edge$target_start_deg + .5 * edge$target_width_deg
     da <- .5 * source_span * p$link_origin_fill
-    db <- .5 * target_span * edge$to_width * p$link_target_fill
+    db <- .5 * edge$target_width_deg * p$link_target_fill
     paint <- switch(p$link_order, source = order(edge$source, edge$from),
                     target = seq_len(nrow(edge)), reverse = rev(seq_len(nrow(edge))),
                     narrow_last = order(-db))
@@ -272,7 +271,7 @@ plot_signed_layout <- function(layout, data, p, palette, titles) {
     rows <- layout$groups[[g]]
     i <- which(!s$source)[g]
     if (p$show_grid) {
-      span <- s$width[i] / length(rows)
+      span <- items$width[items$sector == i]
       a <- item_angle[rows] - .5 * span * (1 - p$cell_gap)
       b <- item_angle[rows] + .5 * span * (1 - p$cell_gap)
       for (j in seq_along(rows)) {
@@ -393,7 +392,8 @@ plot_signed_layout <- function(layout, data, p, palette, titles) {
     half <- angle_pad(heights + p$title_space_pt, heading_r)
     ideal <- (start[bank] + end[bank]) / 2 + p$title_shift_deg
     centers <- pack_arc(ideal, half, low + half, high - half)
-    if (is.null(centers)) stop("Insufficient heading arc at this type size. Increase source span or canvas.")
+    if (is.null(centers)) stop("Insufficient heading arc. Increase page size, or adjust the heading spacing. ",
+                               "Fixed spans apply only with item_weight = 0.")
     for (j in seq_along(bank)) {
       edge_r <- heading_r + label_metrics(headings[[j]], p$title_pt, p$title_face)["width"]
       edge_xy <- point(centers[j], edge_r)
@@ -453,6 +453,8 @@ write_chord_tables <- function(path, layout, data, drawn) {
                           emphasis = data$emphasis, mark = data$mark,
                           n_links = rowSums(abs(data$x)), label_drawn = drawn,
                           data$x, check.names = FALSE, row.names = NULL)
+  item_info$center_deg[rows] <- (90 - layout$items$angle) %% 360
+  item_info$width_deg[rows] <- layout$items$width
   summary <- data.frame(source = colnames(data$x), positive_total = head(data$totals, ncol(data$x)),
                         negative_total = tail(data$totals, ncol(data$x)),
                         positive_visible = colSums(data$x > 0), negative_visible = colSums(data$x < 0))
@@ -462,7 +464,8 @@ write_chord_tables <- function(path, layout, data, drawn) {
                      sign = ifelse(edges$source <= m, 1L, -1L),
                      item = rownames(data$x)[edges$item],
                      source_start = edges$from, target_start = edges$to,
-                     target_width = edges$to_width)
+                     target_width = edges$to_width,
+                     target_start_deg = edges$target_start_deg %% 360, target_width_deg = edges$target_width_deg)
   save_tab <- function(tbl, name) {
     write.table(tbl, file.path(path, name), sep = "\t", quote = FALSE,
                 row.names = FALSE, fileEncoding = "UTF-8")
@@ -483,7 +486,7 @@ render_membership <- function(root, overrides = list()) {
   palette <- c(p$positive_colors, p$negative_colors)
   titles <- c(p$positive_titles, p$negative_titles)
   layout <- signed_chord_layout(data$x, c(p$positive_span, p$negative_span),
-                                p$group_gap, p$source_gap, p$bearing, data$totals)
+                                p$group_gap, p$source_gap, p$bearing, data$totals, p$item_weight)
   stopifnot(nrow(layout$edge) == sum(abs(data$x)),
             all(abs(rowsum(layout$edge$to_width, layout$edge$item) - 1) < 1e-8))
   output <- file.path(root, "example_output")
@@ -530,6 +533,11 @@ render_membership <- function(root, overrides = list()) {
   committed <- TRUE
   message(sprintf("%d items, %d labels, %d links and %d direction groups",
                   nrow(data$x), sum(drawn), nrow(layout$edge), length(layout$groups)))
+  first <- match(c(1L, 2L), ifelse(layout$sectors$source == 0, 0L,
+                                  1L + as.integer(layout$sectors$source > length(keys))))
+  bearings <- (90 - layout$sectors$start[first] + layout$source_degrees / 2) %% 360
+  message(sprintf("Bank centres clockwise from north: %.3f and %.3f degrees (%s)",
+                  bearings[1], bearings[2], if (p$item_weight > 0) "weighted" else "opposite"))
   invisible(list(parameters = p, layout = layout, labels = drawn))
 }
 

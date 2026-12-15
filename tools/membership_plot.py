@@ -40,7 +40,8 @@ def _vector(key, values, n):
                    or not v.isascii() or not v.isprintable() for v in values)):
         raise ValueError(f"{key}: provide 2–12 short printable Latin strings of matching count.")
     if key == "source_keys":
-        if (len(set(values)) != n or set(values) & {"item", "mark", "emphasis", "pattern", "n_links", "label_drawn"}
+        reserved = {"item", "mark", "emphasis", "pattern", "n_links", "label_drawn", "center_deg", "width_deg"}
+        if (len(set(values)) != n or set(values) & reserved
                 or not all(_KEY.fullmatch(v) for v in values)):
             raise ValueError("Use distinct, non-reserved source column keys.")
     elif key.endswith("_colors") and not all(_COLOR.fullmatch(v) for v in values):
@@ -84,11 +85,14 @@ def _parameters(settings):
     add("center_x_pt", 0., "Horizontal offset in pt, positive to the right", "圆心横移量，向右为正，单位为 pt", (-120, 120))
     add("center_y_pt", 0., "Vertical offset in pt, positive upwards", "圆心纵移量，向上为正，单位为 pt", (-120, 120))
     group = "sources"
-    add("positive_span", 25., "Angular span of the positive bank in degrees", "正方向来源区的总角宽，单位为度", (3, 140))
-    add("negative_span", 25., "Angular span of the negative bank in degrees", "负方向来源区的总角宽，单位为度", (3, 140))
+    add("item_weight", 0., "Weight per item in source count units. Zero fixes opposite banks",
+        "成员相对单个来源计数的权重，0 表示固定两侧来源区相对", (0, 1e7))
+    add("positive_span", 25., "Positive bank span in degrees when item_weight is zero", "成员权重为 0 时正方向来源区的角宽，单位为度", (3, 140))
+    add("negative_span", 25., "Negative bank span in degrees when item_weight is zero", "成员权重为 0 时负方向来源区的角宽，单位为度", (3, 140))
     add("bearing", 0., "Center of the first bank clockwise from twelve in degrees", "第一组来源区中心相对正上方的顺时针角度", (-360, 360))
     add("group_gap", 1.2, "Gap between patterns in degrees", "方向组合之间的间隔角度", (0, 12))
-    add("source_gap", .15, "Gap between adjacent sources in degrees", "相邻来源之间的间隔角度", (0, 6))
+    add("source_gap", .15, "Gap in degrees between sources and, in weighted mode, within item groups",
+        "来源之间的间隔角度，按权重分配时也用于同组成员之间", (0, 6))
     for sign, desc in [("positive", "正方向"), ("negative", "负方向")]:
         add(sign + "_titles", settings[sign + "_titles"], f"Source titles for the {sign} bank, in column order",
             f"{desc}来源标题，与输入列顺序一致", kind="titles")
@@ -346,6 +350,7 @@ def prepare(package: Path, skill: Path, settings=None, changes=None):
             required_outputs=_OUTPUTS, success_condition="The routine exits successfully after exporting all declared files.",
             scientific_rules={"membership": "-1 and 1 encode opposite directions. 0 means no displayed link.",
                               "counts": "Use supplied whole-source counts or count visible links if totals.tsv is absent.",
+                              "angles": "Positive item_weight shares an angular scale with source totals. Zero fixes opposite bank centers. Angles run clockwise from north.",
                               "marks": "One optional supplied label per identical direction pattern. Blank means unavailable.",
                               "order": "Order by sign, magnitude, pattern, then original row. Reverse second source bank.",
                               "links": "One endpoint per signed membership. Split each item slot equally among its edges."},

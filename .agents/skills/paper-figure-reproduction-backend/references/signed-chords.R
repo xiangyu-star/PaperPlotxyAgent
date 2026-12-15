@@ -1,7 +1,8 @@
 # Signed membership matrix. Rows are displayed items, columns are comparisons.
 # A zero means no displayed link. Validate missing values upstream.
 signed_chord_layout <- function(x, source_degrees = c(24, 24), group_gap = 1,
-                                source_gap = 0.2, bearing = 0, source_totals = NULL) {
+                                source_gap = 0.2, bearing = 0, source_totals = NULL,
+                                item_weight = 0) {
   stopifnot(is.matrix(x), is.numeric(x), all(x %in% -1:1), ncol(x) >= 2,
             nrow(x) > 0, !is.null(rownames(x)), !is.null(colnames(x)),
             !anyNA(dimnames(x)[[1]]), !anyNA(dimnames(x)[[2]]),
@@ -10,17 +11,35 @@ signed_chord_layout <- function(x, source_degrees = c(24, 24), group_gap = 1,
             all(rowSums(abs(x)) > 0), length(source_degrees) == 2L,
             all(is.finite(source_degrees)), all(source_degrees > 0),
             length(group_gap) == 1, group_gap >= 0, length(source_gap) == 1,
-            source_gap >= 0, length(bearing) == 1, is.finite(bearing))
+            is.finite(group_gap), is.finite(source_gap), source_gap >= 0,
+            length(bearing) == 1, is.finite(bearing), is.numeric(item_weight),
+            length(item_weight) == 1, is.finite(item_weight), item_weight >= 0)
   k <- ncol(x)
   counts <- c(colSums(x == 1), colSums(x == -1))
   if (is.null(source_totals)) source_totals <- counts
   stopifnot(is.numeric(source_totals), length(source_totals) == 2 * k,
             all(is.finite(source_totals)), all(source_totals >= counts))
-  # The display widths are independent of edge weights. No inferred observations.
   # Membership takes precedence over an empty slot, including in the
   # negative bank. A missing source sorts after either observed direction.
   signature <- apply(x, 1L, function(z) paste0(match(z, c(1L, -1L, 0L)), collapse = ""))
   score <- rowSums(x)
+  # In fixed-bank mode, opposite openings have prescribed angular widths.
+  # With a positive item weight all sources and items use one angular
+  # scale. Count every internal separator once, including those between
+  # adjacent items of the same pattern. The second opening can drift.
+  item_gap <- 0
+  if (item_weight > 0) {
+    active <- source_totals > 0
+    patterns <- length(unique(signature))
+    breaks <- patterns + 2L
+    gaps <- group_gap * breaks + source_gap * (sum(active) + nrow(x) - breaks)
+    if (gaps >= 360) stop("Separators occupy the full circumference.")
+    unit <- (360 - gaps) / (sum(source_totals) + nrow(x) * item_weight)
+    source_degrees <- vapply(list(seq_len(k), k + seq_len(k)), function(ids) {
+      sum(source_totals[ids]) * unit + (sum(active[ids]) - 1L) * source_gap
+    }, numeric(1))
+    item_gap <- source_gap
+  }
   groups <- list()
   sec <- data.frame()
   for (side in 1:2) {
@@ -31,13 +50,17 @@ signed_chord_layout <- function(x, source_degrees = c(24, 24), group_gap = 1,
     rows <- rows[order(sign(score[rows]), -abs(score[rows]), signature[rows], method = "radix")]
     sets <- split(rows, factor(signature[rows], levels = unique(signature[rows])))
     arc <- source_degrees[side] - (length(ids) - 1L) * source_gap
-    space <- 180 - sum(source_degrees) / 2 - (length(sets) + 1L) * group_gap
-    if (min(arc, space) <= 0) stop("Too little arc remaining for these gaps.")
+    item_width <- if (item_weight > 0) item_weight * unit else {
+      (180 - sum(source_degrees) / 2 - (length(sets) + 1L) * group_gap) / length(rows)
+    }
+    if (min(arc, item_width) <= 0) stop("Too little arc remaining for these gaps.")
     widths <- source_totals[ids] / sum(source_totals[ids]) * arc
     sec <- rbind(sec, data.frame(key = paste0("s", ids), source = ids, extent = source_totals[ids],
                                  width = widths, gap = c(rep(source_gap, length(ids) - 1L), group_gap)),
                  data.frame(key = paste0("g", seq_along(sets) + length(groups)), source = 0L,
-                            extent = lengths(sets), width = space * lengths(sets) / length(rows), gap = group_gap))
+                            extent = lengths(sets),
+                            width = item_width * lengths(sets) + item_gap * (lengths(sets) - 1L),
+                            gap = group_gap))
     groups <- c(groups, unname(sets))
   }
   rownames(sec) <- NULL
@@ -48,6 +71,9 @@ signed_chord_layout <- function(x, source_degrees = c(24, 24), group_gap = 1,
   item <- unlist(groups, use.names = FALSE)
   dst <- rep(g, lengths(groups))
   slot <- sequence(lengths(groups)) - 1L
+  pitch <- (sec$width[dst] + item_gap) / sec$extent[dst]
+  cell_width <- pitch - item_gap
+  angle <- sec$start[dst] - slot * pitch - cell_width / 2
   idx <- which(t(x[item, , drop = FALSE]) != 0, arr.ind = TRUE)
   id <- idx[, 1] + ifelse(x[cbind(item[idx[, 2]], idx[, 1])] > 0, 0L, k)
   origin <- match(id, sec$source)
@@ -66,9 +92,14 @@ signed_chord_layout <- function(x, source_degrees = c(24, 24), group_gap = 1,
   edge <- data.frame(source = sec$source[origin], item = item[rid], origin = origin, target = dst[rid],
                      from = from, to = slot[rid] + (sequence(degrees) - 1) / degrees[rid],
                      to_width = 1 / degrees[rid])
+  # Keep the normalized slot coordinates for tabular output. The angular
+  # endpoints exclude separators in both the standalone and compact renderer.
+  edge$target_width_deg <- edge$to_width * cell_width[rid]
+  edge$target_start_deg <- 90 - angle[rid] + (edge$to - slot[rid] - .5) * cell_width[rid]
   list(x = x, sectors = sec, groups = groups, edge = edge, counts = counts,
+       source_degrees = source_degrees,
        items = data.frame(item = item, sector = dst, slot = slot,
-                          angle = sec$start[dst] - (slot + .5) * sec$width[dst] / sec$extent[dst]))
+                          angle = angle, width = cell_width))
 }
 
 # Run with links = FALSE first for a fast, full-size layout proof.
@@ -104,7 +135,9 @@ draw_signed_chords <- function(layout, palette, titles, highlights = character()
       a <- edge$origin[i]
       b <- edge$target[i]
       src <- (edge$from[i] + 0:1) * origin_fraction
-      dst <- edge$to[i] + c(0, edge$to_width[i])
+      dst <- (edge$target_start_deg[i] - (90 - s$start[b]) + c(0, edge$target_width_deg[i])) *
+             s$extent[b] / s$width[b]
+      dst <- pmax(0, pmin(s$extent[b], dst))
       circlize::circos.link(s$key[a], src, s$key[b], dst, rou = 1,
                             col = colours[edge$source[i]], border = NA)
     }
@@ -174,9 +207,10 @@ draw_signed_chords <- function(layout, palette, titles, highlights = character()
       id <- lane + k * as.integer(direction[lane] < 0)
       band(a, a - s$width[i], upper - track_width, upper, palette[id])
     }
-    interval <- s$width[i] / length(rows)
+    positions <- layout$items[layout$items$sector == i, ]
     for (j in seq_along(rows)) {
-      start <- a - (j - 1L) * interval
+      interval <- positions$width[j]
+      start <- positions$angle[j] + interval / 2
       band(start - cell_gap * interval / 2, start - (1 - cell_gap / 2) * interval, lo, hi, grid_col)
       name <- rownames(x)[rows[j]]
       bold <- name %in% highlights && length(unique(direction[direction != 0])) == 1L

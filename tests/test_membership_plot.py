@@ -175,6 +175,19 @@ class MembershipTest(unittest.TestCase):
         shutil.rmtree(out)
         run([str(self.plot), "--config", str(cfg)])
         self.assertEqual(digest(), initial)
+        cfg.write_text('{"item_weight":25}')
+        run([str(self.plot), "--config", str(cfg)])
+        self.assertNotEqual(digest(), initial)
+        with (out/"preview.items.tsv").open(encoding="utf8") as f:
+            rows = list(csv.DictReader(f, delimiter="\t"))
+        with (out/"preview.links.tsv").open(encoding="utf8") as f:
+            edges = list(csv.DictReader(f, delimiter="\t"))
+        self.assertEqual(len(rows), 105)
+        self.assertEqual(len(edges), expected)
+        self.assertEqual(len({round(float(r["width_deg"]), 5) for r in rows}), 1)
+        for row in rows:
+            occupied = sum(float(r["target_width_deg"]) for r in edges if r["item"] == row["item"])
+            self.assertAlmostEqual(occupied, float(row["width_deg"]), places=6)
         cfg.write_text('{"negative_colors":["#00AA88","#00CC99","#112299"]}')
         run([str(self.plot), "--config", str(cfg)])
         changed = digest()
