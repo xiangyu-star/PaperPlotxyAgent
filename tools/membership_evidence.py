@@ -15,6 +15,8 @@ from tools.layer_evidence import _tables
 _ITEMS = {"item", "member", "feature", "gene", "gene_symbol", "symbol", "item_id"}
 _SOURCES = {"source", "set", "dataset", "contrast", "comparison"}
 _DIRECTIONS = {"direction", "sign"}
+_PATTERNS = {"pattern", "pattern_id", "signature_id", "combination_id"}
+_SYMBOLS = {"mark", "label", "significance", "significance_label", "symbol_label"}
 _SIGNS = {"1": 1, "+1": 1, "up": 1, "positive": 1, "-1": -1, "down": -1, "negative": -1}
 _MARK = re.compile(r"(?:\*{1,8}|NS|N\.S\.)", re.I)
 
@@ -67,7 +69,58 @@ def _label_key(text):
     return text.strip().replace("\u2212", "-")
 
 
-def _summarize(edges, marks, actual, labels):
+def _symbol_counts(values):
+    # NS, ns and N.S. differ in typography, not in the number of tests.
+    # Stars must remain distinct. Do not extend this to free-form labels.
+    return Counter("NS" if v[0] != "*" else v for v in values if _MARK.fullmatch(v))
+
+
+def _export_marks(edge_table, edges, exports):
+    """Join an explicit pattern label export only via unambiguous signed groups.
+
+    Many renderers preserve the input long form and write the annotations in
+    a separate summary. Do not infer cutoffs from p-values or count repeated
+    per-member strings as independent tests.
+    """
+    _, fields, rows = edge_table
+    item = _single(fields, _ITEMS)
+    pattern = _single(fields, _PATTERNS)
+    if item is None or pattern is None:
+        return {}
+    by_item = {}
+    for row in rows:
+        key, group = row[item].strip(), row[pattern].strip()
+        if not group or group != by_item.setdefault(key, group):
+            return {}
+    signatures = defaultdict(set)
+    for (key, source), sign in edges.items():
+        signatures[key].add((source, sign))
+    by_group = {}
+    for key, current in signatures.items():
+        if by_group.setdefault(by_item[key], current) != current:
+            return {}
+    if len({frozenset(v) for v in by_group.values()}) != len(by_group):
+        return {}
+    sizes = Counter(by_item.values())
+    options = []
+    for name, keys, records in exports:
+        if name == edge_table[0] or len(records) != len(sizes) or fields[pattern] not in keys:
+            continue
+        label = _single(keys, _SYMBOLS)
+        if label is None or _single(keys, _PATTERNS) is None:
+            continue
+        ident = keys.index(fields[pattern])
+        marks = {r[ident].strip(): r[label].strip() for r in records}
+        if marks.keys() != sizes.keys() or not all(not m or _MARK.fullmatch(m) for m in marks.values()):
+            continue
+        counts = [keys.index(k) for k in ("n_items", "n_members", "n_overlap") if k in keys]
+        if any(r[i].strip() != str(sizes[r[ident].strip()]) for r in records for i in counts):
+            continue
+        options.append(marks)
+    return options[0] if len(options) == 1 else {}
+
+
+def _summarize(edges, marks, actual, labels, export_marks=None):
     items = defaultdict(set)
     for (item, source), sign in edges.items():
         items[item].add((source, sign))
@@ -82,11 +135,13 @@ def _summarize(edges, marks, actual, labels):
               "names_matched_in_pdf": len(distinct & printed.keys()),
               "exported_signed_links": len(actual),
               "signed_links_matched_in_export": sum(actual.get(k) == v for k, v in edges.items())}
-    if marks and all(not v or _MARK.fullmatch(v) for v in marks.values()):
-        supplied = Counter(v for v in marks.values() if v)
-        measured = Counter({v: n for v, n in printed.items() if _MARK.fullmatch(v)})
-        counts.update(input_marked_patterns=sum(supplied.values()), pdf_mark_strings=sum(measured.values()),
-                      mark_counts_agree=(supplied == measured))
+    symbols = marks or export_marks
+    if (symbols and not any(_MARK.fullmatch(v) for v in distinct)
+            and all(not v or _MARK.fullmatch(v) for v in symbols.values())):
+        supplied = _symbol_counts(symbols.values())
+        measured = _symbol_counts(printed.elements())
+        counts["input_marked_patterns" if marks else "export_marked_patterns"] = sum(supplied.values())
+        counts.update(pdf_mark_strings=sum(measured.values()), mark_counts_agree=(supplied == measured))
     return counts
 
 
@@ -98,10 +153,12 @@ def membership_evidence(pdf: Path, labels: list[str]) -> dict:
         if (pdf != package / "example_output/preview.pdf" or package.name != "package"
                 or pdf.resolve(strict=True) != pdf or not pdf.is_file() or not 1 <= len(labels) <= 10000):
             return {}
-        exports = [a for _, fields, rows in _tables(pdf.parent) if (a := _long(fields, rows))]
-        if len(exports) != 1:
+        exports = [t for t in _tables(pdf.parent) if _single(t[1], _ITEMS) is not None
+                   or _single(t[1], _PATTERNS) is not None]
+        links = [(table, a) for table in exports if (a := _long(*table[1:]))]
+        if len(links) != 1:
             return {}
-        actual = exports[0]
+        edge_table, actual = links[0]
         candidates = []
         for name, fields, rows in _tables(package / "example_input"):
             if name == "members.tsv":
@@ -123,6 +180,7 @@ def membership_evidence(pdf: Path, labels: list[str]) -> dict:
             common = len(edges.keys() & actual.keys())
             if common < .8 * max(len(edges), len(actual)):
                 return {}
-        return _summarize(edges, marks, actual, labels)
+        export_marks = _export_marks(edge_table, actual, exports) if exact and not marks else {}
+        return _summarize(edges, marks, actual, labels, export_marks)
     except (OSError, RuntimeError, TypeError, ValueError, IndexError):
         return {}

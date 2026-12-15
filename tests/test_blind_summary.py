@@ -136,6 +136,10 @@ class SummaryTests(unittest.TestCase):
         coverage.update(input_marked_patterns=0, pdf_mark_strings=0, mark_counts_agree=True)
         path.write_text(json.dumps(review))
         self.assertIn("带标注组合 0 组，PDF 标注 0 处", render(self.root))
+        coverage["export_marked_patterns"] = coverage.pop("input_marked_patterns")
+        path.write_text(json.dumps(review))
+        self.assertIn("导出带标注组合 0 组", render(self.root))
+        self.assertNotIn("输入带标注组合", render(self.root))
         review["text_collision_audit"]["membership_coverage"] = ["invalid"]
         path.write_text(json.dumps(review))
         self.assertNotIn("带标注组合", render(self.root))

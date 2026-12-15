@@ -73,3 +73,69 @@ class MembershipEvidenceTests(unittest.TestCase):
         self.items.write_text(old)
         self.edges.write_text(self.edges.read_text() + self.lines[0])
         self.assertFalse(membership_evidence(self.pdf, self.names))
+
+    def _long_pattern_output(self):
+        self.items.unlink()
+        self.items.with_name("observations.tsv").write_text(
+            "dataset\tdirection\tgene_symbol\n" + "".join(self.lines))
+        grouped = [line + "\t" + ("one" if i % 2 else "two")
+                   for i, block in enumerate(self.lines) for line in block.splitlines()]
+        self.edges.write_text("source\tsign\titem\tpattern\n" + "\n".join(grouped) + "\n")
+        path = self.outputs / "preview.groups.tsv"
+        path.write_text("pattern\tn_items\tlabel\ntwo\t15\tns\none\t15\t**\n")
+        return path
+
+    def test_summary_marks_are_joined_by_exact_group_not_input_statistics(self):
+        path = self._long_pattern_output()
+        result = membership_evidence(self.pdf, self.names + ["**", "ns"])
+        self.assertEqual(result["export_marked_patterns"], 2)
+        self.assertNotIn("input_marked_patterns", result)
+        self.assertEqual(result["pdf_mark_strings"], 2)
+        self.assertTrue(result["mark_counts_agree"])
+        self.assertNotIn("one", repr(result))
+        for spelling in ("NS", "n.s.", "Ns"):
+            result = membership_evidence(self.pdf, self.names + ["**", spelling])
+            self.assertTrue(result["mark_counts_agree"])
+        result = membership_evidence(self.pdf, self.names + ["**", "NS", "ns"])
+        self.assertEqual(result["pdf_mark_strings"], 3)
+        self.assertFalse(result["mark_counts_agree"])
+        result = membership_evidence(self.pdf, self.names + ["*", "ns"])
+        self.assertFalse(result["mark_counts_agree"])
+        path.write_text(path.read_text().replace("**", ""))
+        result = membership_evidence(self.pdf, self.names)
+        self.assertEqual(result["export_marked_patterns"], 1)
+        self.assertEqual(result["pdf_mark_strings"], 0)
+        self.assertFalse(result["mark_counts_agree"])
+
+    def test_non_significant_label_also_used_as_item_is_ambiguous(self):
+        for file in (self.items, self.edges):
+            file.write_text(file.read_text().replace("Private-4", "NS"))
+        result = membership_evidence(self.pdf, self.names + ["NS", "ns", "**"])
+        self.assertEqual(result["names_matched_in_pdf"], 30)
+        self.assertNotIn("mark_counts_agree", result)
+
+    def test_summary_with_conflicting_keys_or_counts_is_not_interpreted(self):
+        path = self._long_pattern_output()
+        original = path.read_text()
+        for invalid in (original.replace("one", "two"), original.replace("one", "new"),
+                        original.replace("**", "0.001"), original.replace("15", "16", 1),
+                        original.replace("label", "pvalue"), original.replace("pattern", "pattern_id")):
+            path.write_text(invalid)
+            result = membership_evidence(self.pdf, self.names)
+            self.assertNotIn("export_marked_patterns", result)
+            self.assertEqual(result["signed_links_matched_in_export"], 60)
+        path.write_text(original)
+        duplicate = self.outputs / "preview.secondary.tsv"
+        duplicate.write_text(original)
+        self.assertNotIn("export_marked_patterns", membership_evidence(self.pdf, self.names))
+        duplicate.unlink()
+        edges = self.edges.read_text()
+        # A single item spanning two groups, a group spanning opposite
+        # directions, and a changed export must all disable the mark join.
+        for bad in (edges.replace("\ttwo", "\tone", 1),
+                    edges.replace("\ttwo", "\tone", 2),
+                    edges.replace("A\t1", "A\t-1", 1)):
+            self.edges.write_text(bad)
+            result = membership_evidence(self.pdf, self.names)
+            self.assertNotIn("export_marked_patterns", result)
+            self.assertIn("input_items", result)

@@ -296,9 +296,11 @@ def _review_counts(data, audit):
     inputs, outputs = coverage.get("input_signed_links"), coverage.get("exported_signed_links")
     if valid(matched, inputs, outputs) and matched <= min(inputs, outputs):
         notes.append(f"有向关系匹配 {matched} 条（输入 {inputs}，导出 {outputs}）")
-    marked, printed = coverage.get("input_marked_patterns"), coverage.get("pdf_mark_strings")
+    origin = "输入" if "input_marked_patterns" in coverage else "导出"
+    marked = coverage.get("input_marked_patterns", coverage.get("export_marked_patterns"))
+    printed = coverage.get("pdf_mark_strings")
     if valid(marked, printed):
-        notes.append(f"带标注组合 {marked} 组，PDF 标注 {printed} 处")
+        notes.append(f"{origin}带标注组合 {marked} 组，PDF 标注 {printed} 处")
         if coverage.get("mark_counts_agree") is False:
             notes.append("标注种类或次数不符")
     return notes

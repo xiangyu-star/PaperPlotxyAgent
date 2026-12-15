@@ -710,7 +710,10 @@ def critique_figure_pair(
             user_prompt += (
                 "\nThe local membership_coverage diagnostic compares current input relationships with "
                 "exported rows, and names with whole PDF text runs. Symbols are compared as a multiset, "
-                "not by position. Counts cannot verify the upstream data, visibility, individual ribbon "
+                "not by position. input_marked_patterns refers to supplied labels. export_marked_patterns "
+                "refers only to labels in the renderer's group summary, not independent test results. "
+                "The counts merge NS spellings and case. Check the visible typography separately. "
+                "Counts cannot verify the upstream data, visibility, individual ribbon "
                 "paths, label placement or test validity. Check any unmatched names for intended selection, "
                 "outlines or substitutions. If all supported items appear, more or fewer items than the "
                 "reference is not by itself missing text. If supported items were hidden for space or "
