@@ -50,6 +50,8 @@ Never turn `found` into `executed`, `downloaded` into `author exact`, or an old 
 
 Read candidate keys as strings. Inspect the beginning, middle and end of each column together with counts of unique, blank, numeric-looking and text values. A sorted prefix may contain only one representation. Compare exact matches, duplicates, mapped matches and unresolved rows separately for each source. Check the identifier system against metadata before applying a crosswalk. Apparent date serials or truncated keys require evidence for any conversion. Preserve the unmodified field. A group with no mapped keys requires investigation before interpreting its overlap as zero.
 
+An empty first header cell can sit above real identifiers. Compare the first physical column to the parsed field before using R row names or a pandas index. Check for automatically generated counters, including gaps introduced by filtering. When a script returns key_column_warnings, trace the key back to the original table and quantify the direct or mapped overlap with each source before running expensive statistics. Sequential numeric identifiers can be legitimate. The warning alone never justifies changing values, dropping records or rejecting a source. Rebuild dependent tables and annotations after any correction.
+
 An index entry is a lead. If a cited upstream publication is identified by PMID, verify that exact record. For listed attachments, compare article identifiers, the repository file inventory and the actual sheet names before using a table.
 
 ### Conflicting versions

@@ -13,6 +13,11 @@ import zlib
 _MAX_BYTES = 24 << 20
 _MAX_ROWS = 100_000
 _NUMERIC = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?", re.ASCII)
+_KEY_NAME = re.compile(r"(?:(?:gene|protein|item|feature|entity|sample|subject|member|target)[._ -]?)?"
+                       r"(?:id|identifier|symbol|name|key|label)|gene|feature|member|item", re.I)
+_WORK_TABLES = re.compile(r"(?:(?:stage|step|phase)[0-9]+[-_])?"
+                          r"(?:analysis|data|derived|prepared|processed|reconstructed|results|statistics|layers|"
+                          r"tables|intermediate|inputs|normalized)(?:[-_](?:data|tables|inputs|layers))?", re.I)
 
 
 def first_column_profile(path: Path) -> dict:
@@ -40,6 +45,9 @@ def first_column_profile(path: Path) -> dict:
             return {}
         classes, initial, unique = Counter(), [], set()
         n = 0
+        last = None
+        adjacent = 0
+        counter = bool(_KEY_NAME.fullmatch(header[0].strip()))
         for row in reader:
             if not row:
                 continue
@@ -49,6 +57,14 @@ def first_column_profile(path: Path) -> dict:
             value = row[0].strip()
             if len(value) > 300:
                 return {}
+            if counter:
+                if not re.fullmatch(r"0|[1-9][0-9]{0,8}", value):
+                    counter = False
+                else:
+                    index = int(value)
+                    counter = index in (0, 1) if last is None else index > last
+                    adjacent += int(last is not None and index == last + 1)
+                    last = index
             if not value:
                 classes["blank"] += 1
                 continue
@@ -57,17 +73,90 @@ def first_column_profile(path: Path) -> dict:
             if len(initial) < 10:
                 initial.append(kind)
             unique.add(value)
-        # Warn only on mixed representations. A purely numeric first column
-        # may be a measurement rather than a key. No automatic conversion.
-        if n < 12 or not classes["numeric"] or not classes["text"]:
+        if n < 12:
             return {}
-        return {"first_column_profile": {
+        profile = {
             "rows_after_header": n, "numeric_like": classes["numeric"], "text_like": classes["text"],
             "blank": classes["blank"], "distinct_nonblank": len(unique),
             "numeric_like_in_first_ten_nonblank": initial.count("numeric"),
-            "note": ("Mixed formats in column 1. A head sample may give the wrong ID type. Read keys as strings, "
-                     "check the middle and end, and compare direct matches before applying any ID map. "
-                     "Verify duplicates, spreadsheet conversions and failed joins separately. "
-                     "Formats alone cannot identify a namespace. No values were changed.")}}
+        }
+        notes = []
+        if classes["numeric"] and classes["text"]:
+            notes.append("Mixed formats in column 1. A head sample may give the wrong ID type. Read keys as "
+                         "strings, check the middle and end, and compare direct matches before applying any ID map. "
+                         "Verify duplicates, spreadsheet conversions and failed joins separately.")
+        if not header[0].strip() and classes["text"] and len(unique) >= .8*n:
+            profile["blank_first_header"] = True
+            notes.append("The header has an empty first cell, but data rows contain a populated field there. "
+                         "Check the first physical column against the intended keys. R rownames and a pandas "
+                         "RangeIndex may just be automatic row numbers. Compare before and after reading.")
+        # A numeric column alone is uninformative. Require a key-like header,
+        # a near-complete ascending counter and enough consecutive increments.
+        if counter and n >= 64 and last <= 1.35*n and adjacent >= .85*(n-1):
+            profile.update(resembles_row_index=True, unit_increments=adjacent)
+            notes.append("A named key column resembles an automatic row index. Verify that the imported keys "
+                         "come from the source field, including any unnamed first field. Check the actual "
+                         "mapping and join coverage per input before deriving statistics or drawing.")
+        if not notes:
+            return {}
+        profile["note"] = " ".join(notes) + " Formats alone cannot identify a namespace. No values were changed."
+        return {"first_column_profile": profile}
     except (csv.Error, OSError, UnicodeError, EOFError, zlib.error, ValueError, OverflowError):
         return {}
+
+
+def table_stamps(work: Path) -> dict:
+    """Track only direct work tables and shallow prepared data in this job."""
+    stamps = {}
+    try:
+        if work.name != "_work" or work.resolve() != work or not work.is_dir():
+            return stamps
+        folders = [work, work.parent / "package" / "example_input"]
+        checked = 0
+        for folder in folders:
+            if not folder.is_dir() or folder.resolve() != folder:
+                continue
+            for p in folder.iterdir():
+                checked += 1
+                if checked > 512:
+                    return stamps
+                if folder == work and len(folders) < 22 and _WORK_TABLES.fullmatch(p.name):
+                    folders.append(p)
+                    continue
+                if (p.suffix.lower() not in {".csv", ".tsv", ".tab", ".txt"} or p.resolve() != p
+                        or not p.is_file() or len(p.name) > 160):
+                    continue
+                stat = p.stat()
+                if stat.st_nlink == 1 and 0 < stat.st_size <= _MAX_BYTES:
+                    stamps[p] = stat.st_size, stat.st_mtime_ns
+    except (OSError, RuntimeError, ValueError):
+        pass
+    return stamps
+
+
+def changed_key_profiles(work: Path, before: dict) -> list:
+    """Report potential row-index substitution, never table values or a pass/fail."""
+    remaining = _MAX_BYTES
+    findings = []
+    after = table_stamps(work)
+    changed = [p for p in after if before.get(p) != after[p]]
+    for path in sorted(changed, key=lambda p: after[p][1], reverse=True)[:16]:
+        if after[path][0] > remaining or len(findings) >= 4:
+            continue
+        remaining -= after[path][0]
+        try:
+            # Most updates are ordinary numeric, text or multi-column exports.
+            # Sample the header and first record before parsing the whole file.
+            with path.open(encoding="utf-8-sig", newline="") as stream:
+                head = stream.read(8192)
+            reader = csv.reader(io.StringIO(head), delimiter="\t" if "\t" in head.split("\n", 1)[0] else ",")
+            header, first = next(reader, []), next(reader, [])
+            if (not header or not _KEY_NAME.fullmatch(header[0].strip())
+                    or not first or first[0].strip() not in {"0", "1"}):
+                continue
+            data = first_column_profile(path).get("first_column_profile", {})
+            if data.get("resembles_row_index"):
+                findings.append({"table": path.relative_to(work.parent).as_posix(), **data})
+        except (csv.Error, UnicodeError, OSError, ValueError):
+            continue
+    return findings

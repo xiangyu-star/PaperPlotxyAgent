@@ -67,7 +67,7 @@ from tools.reference_resolution import resolution_choices
 from tools.reference_outline import outline_issues, parameter_table_issues, reference_outline
 from tools.visual_critic import critique_figure_pair, orientation_check
 from tools.visual_candidates import matches_review_inputs
-from tools.column_profile import first_column_profile
+from tools.column_profile import changed_key_profiles, first_column_profile, table_stamps
 from tools.pdf_text_audit import audit_pdf_text_collisions, compare_label_layouts
 from tools.table_witness import build_witness, current_witness
 from agent.step_budget import PREVIEW_PDF, PREVIEW_PNG, REFERENCE_PNG, StepBudget
@@ -1338,6 +1338,8 @@ def build_default_registry(
 
         try:
             previous_preview = _preview_stamp()
+            work = registry.active_work
+            snapshot = table_stamps(work) if work and sp.is_relative_to(work) else None
             duration = min(max(int(timeout_seconds), 5), 300)
             started = time.monotonic()
             proc = run_script(
@@ -1352,6 +1354,10 @@ def build_default_registry(
             elapsed = time.monotonic() - started
             diagnostics = {}
             current_preview = _preview_stamp()
+            if not proc.returncode and snapshot is not None:
+                keys = changed_key_profiles(work, snapshot)
+                if keys:
+                    diagnostics["key_column_warnings"] = keys
             if not proc.returncode and current_preview and current_preview != previous_preview:
                 pdf = current_preview[0]
                 diagnostics["render_command_seconds"] = round(elapsed, 2)
