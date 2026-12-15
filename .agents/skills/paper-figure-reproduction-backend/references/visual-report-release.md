@@ -13,6 +13,10 @@ Classify each mismatch:
 
 Scientific mismatch returns to source/contract/input. Rendering/export mismatch is repaired with the scientific layer frozen. After two unsuccessful eye-tuned iterations, calculate anchor positions, bounding boxes, angles, overlap or pixel distances.
 
+For independently reconstructed data, compare the current input with its own outputs first. Verify each selected identity, group, direction and count as applicable. Check actual PDF text and the rendered view separately. Counts alone cannot establish correct placement or visibility. Include a clear note in the manual when the population or statistic differs from the authors' result.
+
+Do not penalize warranted differences in membership, relative sector widths, mark density or independent test values as drawing defects. Check the encoding of individual marks and the rules that allocate positions. A dropped layer, hidden required label, reversed direction, clipping or unreadable type is still a rendering defect. A group lost in a join is an input error. A missing public result must never be recreated by copying the visible significance symbol.
+
 Circular plots require dedicated checks: outer labels remain upright and tangent-consistent; category labels are centered at arc midpoints and follow the band; per-sector correction is a named parameter; center overlap labels use explicit geometry. Never alter gene/category order to create room.
 
 ## Report grammar

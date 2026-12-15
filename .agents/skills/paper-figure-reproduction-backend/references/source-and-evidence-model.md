@@ -46,6 +46,14 @@ Never turn `found` into `executed`, `downloaded` into `author exact`, or an old 
 
 ## Conflict handling
 
+### Before treating a failed join as missing data
+
+Read candidate keys as strings. Inspect the beginning, middle and end of each column together with counts of unique, blank, numeric-looking and text values. A sorted prefix may contain only one representation. Compare exact matches, duplicates, mapped matches and unresolved rows separately for each source. Check the identifier system against metadata before applying a crosswalk. Apparent date serials or truncated keys require evidence for any conversion. Preserve the unmodified field. A group with no mapped keys requires investigation before interpreting its overlap as zero.
+
+An index entry is a lead. If a cited upstream publication is identified by PMID, verify that exact record. For listed attachments, compare article identifiers, the repository file inventory and the actual sheet names before using a table.
+
+### Conflicting versions
+
 List the conflicting claims and their dates/versions. Prefer a newer official correction only when it addresses the conflict. Prefer executable author code over a prose paraphrase for implementation details, while retaining caption/method constraints. If the conflict remains unresolved, preserve both, state the operational choice, and lower status. Never manufacture a hybrid source.
 
 ## Status vocabulary
