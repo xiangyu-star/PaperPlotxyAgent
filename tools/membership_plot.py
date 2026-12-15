@@ -188,8 +188,9 @@ def _parameters(settings):
     add("item_color", "#7F7F7F", "Ordinary item text color", "普通成员名称颜色")
     add("item_face", 3, "Font face, from 1 plain to 4 bold italic", "字体样式，1 至 4 依次为常规、粗体、斜体、粗斜体", face)
     add("item_space_pt", .12, "Additional tangential spacing for item labels in pt", "成员名称切向附加间距，单位为 pt", pt)
-    add("item_layout", "packed", "Radial placement of item text at fixed bearings", "在固定角度上选择标签错排或同一基线",
-        choices=("packed", "aligned"))
+    add("item_layout", "packed", "Fixed bearings with adaptive, aligned, paired or narrow paired rows",
+        "保持成员角度，选择自适应错排、同一基线、双排或窄体双排",
+        choices=("packed", "aligned", "paired", "paired_narrow"))
     add("item_row_gap_pt", 2.4, "Minimum gap between staggered rows in pt", "错行排布时两行之间的最小径向间隔，单位为 pt", pt)
     add("item_pad_pt", 2.1, "Clearance outside the last track in pt", "成员名称与最外侧色带的间距，单位为 pt", pt)
     add("item_upright", True, "Turn left-side item text toward the reader", "自动翻转左侧成员名称的阅读方向")
@@ -309,17 +310,27 @@ def _install(folder, contents):
     with tempfile.TemporaryDirectory(dir=folder.parent) as tmp:
         staged = Path(tmp)
         for name, value in contents.items():
-            (staged/name).write_text(value, encoding="utf8")
+            path = staged/name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if isinstance(value, bytes):
+                path.write_bytes(value)
+            else:
+                path.write_text(value, encoding="utf8")
         moved = []
         try:
             for name in contents:
                 dest = folder/name
-                dest.replace(staged/(name + ".old"))
-                moved.append(name)
+                backup = staged/(name + ".old") if dest.exists() else None
+                if backup:
+                    dest.replace(backup)
+                moved.append((dest, backup))
                 (staged/name).replace(dest)
         except OSError:
-            for name in reversed(moved):
-                (staged/(name + ".old")).replace(folder/name)
+            for dest, backup in reversed(moved):
+                if backup:
+                    backup.replace(dest)
+                else:
+                    dest.unlink(missing_ok=True)
             raise
 
 
@@ -358,9 +369,73 @@ def try_layout(work: Path, skill: Path, settings=None, changes=None) -> dict:
     result.update(trial_only=True, directory="_work/membership_trial/package",
                   next="Build the trial TSVs from the same verified observations. Run the trial main.R and compare "
                        "its PDF, label coverage, endpoints and totals with the current drawing. No active files "
-                       "changed. If adopted, transfer the verified mapping, code, input and contract to the "
+                       "changed. For an empty scaffold, call with adopt_trial=true after checking the trial. "
+                       "For existing custom code, transfer the verified mapping, code, input and contract to the "
                        "active package, remove obsolete exports, redraw and obtain a new formal review.")
     return result
+
+
+def adopt_trial(work: Path, skill: Path) -> dict:
+    """Regenerate a matching template on a blank scaffold. Never copy work scripts or previews."""
+    if work.name != "_work" or work.resolve(strict=True) != work or not work.is_dir():
+        raise ValueError("Use the active case work directory.")
+    trial = work / "membership_trial/package"
+    active = work.parent / "package"
+    inputs = active / "example_input"
+    if inputs.resolve(strict=True) != inputs or not inputs.is_dir():
+        raise ValueError("Expected an unmodified active input directory.")
+    template = skill / "assets/protected-template"
+    initial = {}
+    for name in ("main.R", "plot.R", "package_list.txt"):
+        initial[name] = _read(active / name)
+        pattern = re.escape(_read(template / (name + ".template")))
+        if name == "main.R":
+            pattern = (pattern.replace("__PAPER_IDENTITY__", r"[^\r\n]+")
+                       .replace("__FIGURE_PANEL__", r"[^\r\n]+")
+                       .replace("__FIGURE_READY_FILE__", r'[^/\\\r\n"]+'))
+        if not re.fullmatch(pattern, initial[name]):
+            raise ValueError("Trial adoption requires an empty, unedited R scaffold.")
+    initial["backend_contract.json"] = _read(active / "backend_contract.json")
+    spec = json.loads(initial["backend_contract.json"])
+    if "source_keys" in spec or spec.get("scientific_rules"):
+        raise ValueError("Retain the existing scientific rules and integrate the trial manually.")
+    candidate = json.loads(_read(trial / "backend_contract.json"))
+    values = {row["name"]: row["default"] for row in candidate["parameters"]}
+    settings = dict(source_keys=candidate["source_keys"], bearing_anchor=candidate["bearing_anchor"],
+                    defaults=values, **{k: values[k] for k in _FIELDS[1:]})
+    if "endpoint_examples" in candidate["scientific_rules"]:
+        settings["endpoint_examples"] = candidate["scientific_rules"]["endpoint_examples"]
+    with tempfile.TemporaryDirectory(dir=work) as tmp:
+        staged = Path(tmp) / "package"
+        staged.mkdir()
+        for name, text in initial.items():
+            (staged / name).write_text(text, encoding="utf8")
+        report = prepare(staged, skill, settings)
+        fresh = {name: _read(staged / name) for name in initial}
+        regenerated = json.loads(fresh["backend_contract.json"])
+        if (any(_read(trial / name) != fresh[name] for name in ("main.R", "plot.R", "package_list.txt"))
+                or any(regenerated.get(k) != candidate.get(k) for k in
+                       ("source_keys", "bearing_anchor", "parameters", "routine_input", "scientific_rules",
+                        "required_outputs", "delivery_profile", "entrypoint", "backend", "success_condition"))):
+            raise ValueError("The trial has custom code or rules. Inspect and integrate those changes manually.")
+    for entry in report["inputs"]:
+        name = entry["path"]
+        src, dst = trial/name, active/name
+        if not src.exists() and not src.is_symlink() and not entry["required"] and not dst.exists() and not dst.is_symlink():
+            continue
+        _read(src, 8*1024**2)
+        raw = src.read_bytes()
+        if dst.exists() or dst.is_symlink():
+            _read(dst, 8*1024**2)
+            if dst.read_bytes() != raw:
+                raise ValueError(f"Different active input at {name}. Reconcile observations explicitly.")
+        else:
+            fresh[name] = raw
+    _install(active, fresh)
+    report.update(adopted_trial=True, next="Run the active main.R. Verify all observations, endpoint order and "
+                  "statistics. Retain provenance, reconcile unused inputs and obtain a new formal review. "
+                  "No trial outputs or assessments were transferred.")
+    return report
 
 
 def prepare(package: Path, skill: Path, settings=None, changes=None):

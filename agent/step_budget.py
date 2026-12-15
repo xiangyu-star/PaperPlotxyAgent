@@ -54,6 +54,8 @@ class StepBudget:
     _recent: set[str] = field(default_factory=set)
     _review_lines: OrderedDict = field(default_factory=OrderedDict, repr=False)
     _idle: int = 0
+    _paused_read: str = ""
+    _resume_after: int = 0
     _labels: list[tuple[int, int]] = field(default_factory=list)
     _type_scores: list[float] = field(default_factory=list)
     _layer_revisions: set[str] = field(default_factory=set)
@@ -80,6 +82,8 @@ class StepBudget:
         self._recent.clear()
         self._review_lines.clear()
         self._idle = 0
+        self._paused_read = ""
+        self._resume_after = 0
         self._labels.clear()
         self._type_scores.clear()
         self._layer_revisions.clear()
@@ -209,6 +213,12 @@ class StepBudget:
                 (call["tool"] == "read_local_file" and _review_path(call["arguments"].get("file_path"))))
             for call in calls)
 
+    def paused_read(self) -> str:
+        """Keep the complementary reader available and restore the tool after two turns."""
+        if self.stage == "stage2_reconstruction" and self.used <= self._resume_after:
+            return self._paused_read
+        return ""
+
     def observe(self, calls: list[dict]) -> str:
         """Count repeated planner rounds, not the number of calls in a batch."""
         keys = set()
@@ -223,8 +233,18 @@ class StepBudget:
             return "reread"
         if self._idle in (3, 6):
             event = "pivot" if self._idle == 3 else "stalled"
-            self.events.append({"stage": self.stage, "step": self.used, "event": event,
-                                "tools": sorted({call["tool"] for call in calls})})
+            notice = {"stage": self.stage, "step": self.used, "event": event,
+                      "tools": sorted({call["tool"] for call in calls})}
+            # Do not interrupt discovery, mixed/new evidence, review reads, or ordinary execution.
+            # The planner still has the returned lines, a second reader, and all execution tools.
+            if (event == "pivot" and self.stage == "stage2_reconstruction" and repeated_reads
+                    and len(notice["tools"]) == 1 and not self.paused_read()):
+                reader = calls[0]["tool"]
+                arg = {"search_workspace_text": "rel_dir", "read_local_file": "file_path"}.get(reader)
+                if arg and all(_readable_script(c.get("arguments", {}).get(arg)) for c in calls):
+                    self._paused_read, self._resume_after = reader, self.used + 2
+                    notice.update(paused_reader=reader, resume_at=self._resume_after + 1)
+            self.events.append(notice)
             return event
         return ""
 

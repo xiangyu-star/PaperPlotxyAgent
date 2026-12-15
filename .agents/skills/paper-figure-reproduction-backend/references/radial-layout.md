@@ -30,7 +30,11 @@ bearing 为从正上方顺时针量得的角度。settings.bearing_anchor 默认
 
 ### 已有实现的对照试排
 
-已有绘图代码时，先核对源数据能否表达为有方向的成员关系。若当前排布反复挤压文字、隐藏大量名称或需要验证另一种布局，可调用 configure_membership_chords 并设置 trial_only=true 和 settings。工具在本次任务的 _work/membership_trial/package 下生成一份独立的空绘图后端。后续调参同时传 trial_only=true 和 changes。原有代码、数据、图和验收记录都保持不变。
+空骨架直接用 configure_membership_chords(settings=...) 建立正式入口，在同一处重绘和核对。已有绘图代码时，先核对源数据能否表达为有方向的成员关系。若当前排布反复挤压文字、隐藏大量名称或需要验证另一种布局，可设置 trial_only=true 和 settings。工具在本次任务的 _work/membership_trial/package 下生成一份独立的空绘图后端。后续调参同时传 trial_only=true 和 changes。原有代码、数据、图和验收记录都保持不变。
+
+完成试排后先看与原图的对照和 trial_pdf_preflight。正式入口仍是空骨架时，可单独传 adopt_trial=true，按本次试排参数重新生成绘图函数，并接收没有冲突的两张输入表。保留正式包来源和标识，核对其他表的用途。不迁移试排图、手改代码或验收记录。重新执行正式 main.R 并独立复核。
+
+若外圈排成多条参差的短行，先固定输入、方位与字号，对照 item_layout 的 packed 和 paired。后者在相邻文字冲突时比较两种双排起点，遇到跨行重叠或越界会自动改用自适应排布。空间紧张时可试 paired_narrow，仅成员名使用 Liberation Sans Narrow。用导出的 PDF 核实实际嵌入字体，缺少该字族时 Cairo 可能替换。可再调 item_row_gap_pt 和字号。不要靠删名、减小主体或强行对齐不同样本的角度腾出空间。
 
 用同一份已核验的观测值生成试排输入，再运行该目录的 main.R。先核对名称、方向、分组、计数、每条边及其两端宽度，再对照 PDF 检查文字覆盖率、方位、字形、标注与裁切。compare_label_layouts 只比较可测的文字排版。保留哪个布局由全图和科学含义共同决定。采用试排结果时，在正式目录同步相应输入、代码、依赖和契约，保留完整的来源依据及必要的计算说明，清理不再使用的表，重新绘图和正式复核。试排图不能直接用于交付。
 

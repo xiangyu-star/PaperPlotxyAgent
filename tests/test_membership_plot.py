@@ -153,6 +153,56 @@ class MembershipTest(unittest.TestCase):
             renderer.try_layout(self.folder, LIBRARY, settings=SETTINGS)
         self.assertEqual({p: p.read_bytes() for p in self.folder.rglob("*") if p.is_file()}, before)
 
+    def test_checked_trial_regenerates_only_approved_profile_and_two_tables(self):
+        work = self.folder.parent / "_work"
+        work.mkdir()
+        result = renderer.try_layout(work, LIBRARY, settings={**SETTINGS, "bearing_anchor": "start",
+            "endpoint_examples": [{"degree": 2, "source_width": 1, "item_width": 18}]})
+        scratch = self.folder.parent / result["directory"]
+        renderer.try_layout(work, LIBRARY, changes={"item_pt": 5.1})
+        self.main.write_text(self.main.read_text("utf8").replace("__PAPER_IDENTITY__", "Example")
+                             .replace("__FIGURE_PANEL__", "A").replace("__FIGURE_READY_FILE__", "data.tsv"))
+        for file in ("members.tsv", "totals.tsv", "other.R"):
+            (scratch / "example_input" / file).write_bytes(b"a\tb\r\n")
+        (scratch / "example_output").mkdir()
+        (scratch / "example_output/preview.pdf").write_bytes(b"old")
+        (scratch / "review.json").write_text("old")
+        (self.folder / "example_input/other.tsv").write_text("keep")
+        report = renderer.adopt_trial(work, LIBRARY)
+        self.assertTrue(report["adopted_trial"])
+        self.assertEqual(report["defaults"]["item_pt"], 5.1)
+        self.assertEqual(report["defaults"]["item_weight"], 36)
+        self.assertEqual(report["angular_scale"]["bearing_anchor"], "start")
+        self.assertEqual(json.loads(self.contract.read_bytes())["sources"], {"state": "test"})
+        self.assertEqual((self.folder / "example_input/members.tsv").read_bytes(), b"a\tb\r\n")
+        self.assertEqual({p.name for p in (self.folder / "example_input").iterdir()},
+                         {"members.tsv", "totals.tsv", "other.tsv"})
+        self.assertFalse((self.folder / "example_output").exists())
+        self.assertFalse((self.folder / "review.json").exists())
+        with self.assertRaises(ValueError):
+            renderer.adopt_trial(work, LIBRARY)
+
+    def test_adoption_cannot_clobber_edits_or_import_modified_code_or_changed_data(self):
+        work = self.folder.parent / "_work"
+        work.mkdir()
+        result = renderer.try_layout(work, LIBRARY, settings=SETTINGS)
+        trial = self.folder.parent / result["directory"]
+        with self.assertRaises(ValueError):
+            renderer.adopt_trial(work, LIBRARY)
+        (trial / "example_input/members.tsv").write_text("new")
+        for path in (self.plot, self.main, trial / "main.R", trial / "plot.R",
+                     self.folder / "example_input/members.tsv", self.folder / "example_input/totals.tsv"):
+            raw = path.read_bytes() if path.exists() else None
+            path.write_bytes((raw or b"") + b"\n# change")
+            before = {p: p.read_bytes() for p in self.folder.rglob("*") if p.is_file()}
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                renderer.adopt_trial(work, LIBRARY)
+            self.assertEqual({p: p.read_bytes() for p in self.folder.rglob("*") if p.is_file()}, before)
+            if raw is None:
+                path.unlink()
+            else:
+                path.write_bytes(raw)
+
     def test_alternative_refuses_redirects_and_mixed_install_modes(self):
         work = self.folder.parent / "_work"
         work.mkdir()
@@ -301,6 +351,15 @@ if (!all(vapply(c("pdftools","jsonlite"), requireNamespace, TRUE, quietly=TRUE))
 angles <- c(359.9, .1, .5, 62, 170)
 anchor <- pack_item_rays(angles, rep(.6,5), rep(8,5), 160, rep(210,5), 1)
 stopifnot(all(diff(sort(anchor[1:3])) >= 9), all(anchor[4:5] == 160))
+triangle <- pack_item_rays(angles, rep(.6,5), rep(8,5), 160, rep(210,5), 1, paired=TRUE)
+stopifnot(identical(anchor, triangle))
+chain <- c(358, 359, 0, 1, 2)
+two <- pack_item_rays(chain, rep(.6,5), rep(8,5), 160, rep(210,5), 1, paired=TRUE)
+stopifnot(identical(two, c(160,169,160,169,160)))
+# If neither parity fits, the adaptive solution must be retained.
+limit <- c(169,169,190,190,190)
+stopifnot(identical(pack_item_rays(chain, rep(.6,5), rep(8,5), 160, limit, 2, paired=TRUE),
+                    pack_item_rays(chain, rep(.6,5), rep(8,5), 160, limit, 2)))
 advice <- character()
 y <- withCallingHandlers(render_membership(".", list(item_layout="aligned")),
                          warning=function(w) {
@@ -308,6 +367,8 @@ y <- withCallingHandlers(render_membership(".", list(item_layout="aligned")),
                            invokeRestart("muffleWarning")
                          })
 x <- render_membership(".")
+z <- render_membership(".", list(item_layout="paired_narrow", item_pt=4.95, item_row_gap_pt=1.2))
+stopifnot(identical(x$labels,z$labels), identical(x$layout,z$layout))
 stopifnot(nrow(x$layout$edge) == 720L, length(x$labels) == 360L, all(x$labels))
 stopifnot(any(grepl("Single-row layout",advice,fixed=TRUE)), identical(x$labels, y$labels))
 """

@@ -1261,6 +1261,48 @@ class BudgetTests(unittest.TestCase):
         budget.start_stage("stage2_reconstruction")
         self.assertTrue(search(path))
 
+    def test_only_repeated_script_reader_pauses_for_two_planner_turns(self):
+        agent = self.agent
+        agent._case = self.work.parent
+        agent.registry.active_work = self.work
+        agent.max_steps = 10
+        agent._budget = StepBudget(stage="stage2_reconstruction")
+        script = self.work / "draw.R"
+        script.write_text("draw_fine_ticks(x)\n")
+        path = script.relative_to(self.root).as_posix()
+        agent.provider.chat_with_tools.side_effect = [
+            tool_turn(0, file_path=path),
+            *[tool_turn(n, "search_workspace_text", rel_dir=path, query=query)
+              for n, query in enumerate(("draw", "fine", "ticks"), 1)],
+            tool_turn(4, "write_job_file", file_path="jobs/demo/_work/test.R", content="print(1)"),
+            tool_turn(5, file_path="jobs/demo/_work/test.R"),
+            {"role": "assistant", "content": "done"}]
+        agent.chat_turn("test", verbose=False)
+        tools = [{fn["function"]["name"] for fn in call.kwargs["tools"]}
+                 for call in agent.provider.chat_with_tools.call_args_list]
+        self.assertEqual([n for n, names in enumerate(tools) if "search_workspace_text" not in names], [4, 5])
+        self.assertTrue(all({"read_local_file", "run_job_script"} <= names for names in tools))
+        self.assertEqual(agent._budget.events[-1]["resume_at"], 7)
+
+    def test_script_read_pause_preserves_stall_limit_and_resets_on_stage_change(self):
+        call = {"tool": "read_local_file", "arguments": {"file_path": "jobs/demo/_work/src/x.py"},
+                "new_lines": False}
+        b = StepBudget(stage="stage2_reconstruction")
+        for _ in range(3):
+            b.take()
+            b.observe([call])
+        self.assertEqual(b.paused_read(), "read_local_file")
+        for _ in range(3):
+            b.take()
+            signal = b.observe([call])
+        self.assertEqual(signal, "stalled")
+        self.assertFalse(b.paused_read())
+        b.start_stage("stage1_discovery")
+        for _ in range(3):
+            b.take()
+            b.observe([call])
+        self.assertFalse(b.paused_read())
+
     def test_review_search_compares_hits_across_queries_without_counting_other_evidence(self):
         budget = StepBudget()
         budget.start_stage("stage2_reconstruction")

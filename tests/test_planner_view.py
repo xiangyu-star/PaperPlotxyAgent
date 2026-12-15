@@ -48,6 +48,26 @@ class PlannerViewTests(unittest.TestCase):
         return self.agent._request_plan(messages=self.messages, tool_choice=choice,
                                         tools=[{"type": "function", "function": {"name": "draw"}}])
 
+    def test_trial_preview_is_one_shot_and_never_uses_active_pair_quota(self):
+        preview = self.case / "_work/membership_trial/package/example_output/preview.png"
+        preview.parent.mkdir(parents=True)
+        self.gen.replace(preview)
+        self.agent._trial_pending = True
+        with patch.object(self.agent.provider, "chat_with_tools") as plan:
+            self.plan()
+            self.assertIn("临时试排", str(plan.call_args.kwargs["planner_preview"]))
+            self.assertEqual(len(self.agent._shown_trials), 1)
+            self.assertFalse(self.agent._shown_pairs)
+            self.assertFalse(self.agent._trial_pending)
+            self.assertEqual(self.agent._budget.events[-1]["event"], "trial_preview_attempt")
+            self.plan()
+            self.assertNotIn("临时试排", str(plan.call_args.kwargs.get("planner_preview")))
+            self.gen.write_bytes(preview.read_bytes())
+            self.plan()
+            self.assertIn("刚生成", str(plan.call_args.kwargs["planner_preview"]))
+            self.assertEqual(len(self.agent._shown_pairs), 1)
+        self.assertFalse((self.case / "_work/visual_audit").exists())
+
     def test_downloaded_overview_requires_matching_job_path_and_bytes(self):
         folder = (self.case / "_work").resolve()
         sample = folder / "source.png"

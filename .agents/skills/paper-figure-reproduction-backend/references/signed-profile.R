@@ -101,7 +101,7 @@ page_limit <- function(angle, center, size, inset) {
 # Keep the bearing of every item. Only move type radially when the
 # angular envelopes intersect. Try both reading directions and pack
 # each connected section separately so one long label stays local.
-pack_item_rays <- function(a, half, width, base, limit, gap) {
+pack_item_rays <- function(a, half, width, base, limit, gap, paired = FALSE) {
   n <- length(a)
   result <- rep(base, n)
   if (n < 2L) return(result)
@@ -136,6 +136,32 @@ pack_item_rays <- function(a, half, width, base, limit, gap) {
       r
     }
     along <- seq_along(ix)
+    # A run of adjacent conflicts admits two alternating rows. Check the
+    # actual circular graph, including the seam, before choosing a parity.
+    if (paired && all(vapply(along, function(i) {
+      all(abs(neighbours[[i]] - i) <= 1L)
+    }, logical(1)))) {
+      paired_plan <- function(outer) {
+        r <- rep(base, length(ix))
+        lo <- pmax(c(0, head(width[ix], -1)), c(tail(width[ix], -1), 0)) + gap
+        hi <- limit[ix] - width[ix] - base
+        # Keep a common baseline where possible, lifting only long neighbours.
+        target <- unname(quantile(lo[outer], .7))
+        r[outer] <- base + pmax(lo[outer], pmin(hi[outer], target))
+        r
+      }
+      odd <- along %% 2L == 1L
+      options <- list(paired_plan(odd), paired_plan(!odd))
+      score <- vapply(options, function(r) {
+        end <- r + width[ix]
+        c(max(0, end - limit[ix]), max(end), sum(r))
+      }, numeric(3))
+      best <- order(score[1L, ], score[2L, ], score[3L, ])[1L]
+      if (score[1L, best] == 0) {
+        result[ix] <- options[[best]]
+        next
+      }
+    }
     plans <- lapply(list(along, rev(along), order(limit[ix] - width[ix]),
                          order(-width[ix]), order(width[ix]), order(-half[ix])), fit)
     score <- vapply(plans, function(r) {
@@ -250,6 +276,9 @@ plot_signed_layout <- function(layout, data, p, palette, titles) {
   item_col[item_high & !minus] <- p$positive_accent
   item_col[item_high & !plus] <- p$negative_accent
   item_col[item_high & plus & minus] <- p$mixed_accent
+  # Measure and draw in the same device font. Cairo may substitute a local
+  # face. Restore the document family for marks, axes and source titles.
+  if (p$item_layout == "paired_narrow") par(family = "Liberation Sans Narrow")
   measured <- vapply(seq_along(item_size), function(i) {
     label_metrics(rownames(data$x)[i], item_size[i], item_face[i])
   }, c(width = 0, height = 0))
@@ -269,9 +298,10 @@ plot_signed_layout <- function(layout, data, p, palette, titles) {
   }
   anchors <- rep(label_r, nrow(data$x))
   bounds <- page_limit(item_angle, center, size, .5 * measured["height", ] + 1)
-  if (p$item_layout == "packed" && any(drawn)) {
+  if (p$item_layout != "aligned" && any(drawn)) {
     anchors[drawn] <- pack_item_rays(item_angle[drawn], item_half[drawn], measured["width", drawn],
-                                   label_r, bounds[drawn], p$item_row_gap_pt)
+                                   label_r, bounds[drawn], p$item_row_gap_pt,
+                                   paired = p$item_layout %in% c("paired", "paired_narrow"))
   } else if (sum(drawn) > 1L) {
     # Check the last-to-first interval too. Report predicted crowding without
     # changing the set of labels or the explicit single-row layout.
@@ -324,6 +354,7 @@ plot_signed_layout <- function(layout, data, p, palette, titles) {
     label(item_angle[j], anchors[j], rownames(data$x)[j], item_size[j],
           item_col[j], item_face[j], p$item_upright)
   }
+  if (p$item_layout == "paired_narrow") par(family = p$font_family)
   if (p$show_marks) {
     for (g in seq_along(layout$groups)) {
       rows <- layout$groups[[g]]

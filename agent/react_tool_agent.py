@@ -1234,16 +1234,19 @@ def build_default_registry(
                                          "For the manual template use get_skill_guidance(stage='manuals')."}
         return workbook_preview(path, member, sheet, start_row, start_column)
 
-    def _preview_stamp():
+    def _preview_stamp(*, trial=False):
         if registry.active_work is None:
             return None
-        path = _active_case() / "package/example_output/preview.pdf"
+        folder = _active_case() / ("_work/membership_trial/package" if trial else "package")
+        path = folder / "example_output/preview.pdf"
         try:
-            if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(_active_case()):
+            if path.is_symlink() or not path.is_file() or path.resolve() != path:
                 return None
             stat = path.stat()
+            if not stat.st_size or stat.st_nlink != 1:
+                return None
             return path, stat.st_size, stat.st_mtime_ns
-        except OSError:
+        except (OSError, RuntimeError):
             return None
 
     def _orientation_feedback(generated: Path, reference: Path) -> dict:
@@ -1338,6 +1341,7 @@ def build_default_registry(
 
         try:
             previous_preview = _preview_stamp()
+            previous_trial = _preview_stamp(trial=True)
             work = registry.active_work
             snapshot = table_stamps(work) if work and sp.is_relative_to(work) else None
             duration = min(max(int(timeout_seconds), 5), 300)
@@ -1354,6 +1358,16 @@ def build_default_registry(
             elapsed = time.monotonic() - started
             diagnostics = {}
             current_preview = _preview_stamp()
+            current_trial = _preview_stamp(trial=True)
+            if (not proc.returncode and current_trial and current_trial != previous_trial
+                    and current_preview == previous_preview):
+                # Keep a temporary drawing out of the active revision memory and approval path.
+                diagnostics["trial_pdf_preflight"] = _label_feedback(current_trial[0])
+                diagnostics["trial_next"] = (
+                    "Trial only. Compare with the active reference using the actual input. "
+                    "For an empty R scaffold, configure_membership_chords(adopt_trial=true) can "
+                    "regenerate the unchanged profile and install non-conflicting input tables. "
+                    "Render the active main.R and obtain a new formal review.")
             if not proc.returncode and snapshot is not None:
                 keys = changed_key_profiles(work, snapshot)
                 if keys:
@@ -1518,12 +1532,16 @@ def build_default_registry(
         }
 
     def _membership_backend(settings: dict | None = None, changes: dict | None = None,
-                            trial_only: bool = False) -> dict:
+                            trial_only: bool = False, adopt_trial: bool = False) -> dict:
         if registry.active_work is None:
             return {"ok": False, "error": "Requires an active reproduction case."}
         try:
-            if type(trial_only) is not bool:
-                raise ValueError("trial_only must be boolean.")
+            if type(trial_only) is not bool or type(adopt_trial) is not bool:
+                raise ValueError("trial_only and adopt_trial must be boolean.")
+            if adopt_trial:
+                if trial_only or settings is not None or changes is not None:
+                    raise ValueError("Use adopt_trial alone after checking the trial.")
+                return membership_plot.adopt_trial(_active_case() / "_work", bridge.skill_dir)
             if trial_only:
                 return membership_plot.try_layout(_active_case() / "_work", bridge.skill_dir, settings, changes)
             return membership_plot.prepare(_active_case() / "package", bridge.skill_dir, settings, changes)
@@ -2333,14 +2351,15 @@ def build_default_registry(
                      "code, supply settings.endpoint_examples evaluated per edge at different degrees. The tool "
                      "derives each item's TOTAL weight. Set bearing_anchor=start for an initial edge. Without "
                      "examples defaults.item_weight > 0 shares a scale with sources, 0 fixes opposite banks. "
-                     "Can trial beside existing code "
-                     "and synchronize defaults. Input members.tsv has item, signed columns "
+                     "On a blank scaffold apply settings directly. Use trial_only for alternatives beside "
+                     "existing code. Input members.tsv has item, signed columns "
                      "(-1,0,1), optional emphasis (0/1), verified pattern mark and rank.<key> columns for "
                      "known connection order at both ends. Optional totals.tsv supplies "
                      "source,positive,negative counts and optional leading offsets. Requires normal review and release checks."),
         parameters={"type": "object", "properties": {
             "settings": membership_plot.schema(),
             "trial_only": {"type": "boolean", "description": "Use true for a separate trial in _work when an implementation already exists. Never changes the active package."},
+            "adopt_trial": {"type": "boolean", "description": "Use alone to regenerate an inspected trial on a blank scaffold with its non-conflicting TSV inputs. Redraw and review separately."},
             "changes": {"type": "object", "description": "Existing defaults to update together in main.R and the contract."},
         }, "additionalProperties": False},
         handler=_membership_backend,
@@ -3147,6 +3166,8 @@ class ReActToolAgent:
         self._budget = None
         self._case = None
         self._shown_pairs = set()
+        self._shown_trials = set()
+        self._trial_pending = False
         self._shown_references = set()
         self._source_panel = {}
         self._recovery = SourceRecovery()
@@ -3179,6 +3200,10 @@ class ReActToolAgent:
             else:
                 preview = preview_message(Path(self._case), self._shown_pairs, responses=responses)
                 event = "planner_preview_attempt"
+                if not preview and self._trial_pending:
+                    self._trial_pending = False
+                    preview = preview_message(Path(self._case), self._shown_trials, responses=responses, trial=True)
+                    event = "trial_preview_attempt"
                 if not preview and not self._shown_pairs:
                     preview = reference_message(Path(self._case), self._shown_references, responses=responses)
                     event = "reference_before_render"
@@ -3388,6 +3413,8 @@ class ReActToolAgent:
             deferred.add("randomize_membership_patterns")
         if self._budget.stage != "stage2_reconstruction" or self._budget.defer_batch_probe():
             deferred.add("probe_plot_parameters")
+        if paused := self._budget.paused_read():
+            deferred.add(paused)
         offered = []
         for tool in tools:
             fn = tool["function"]
@@ -3522,6 +3549,10 @@ class ReActToolAgent:
                             if fn_name == "compare_label_layouts":
                                 comparison = action
                             if fn_name == "run_job_script":
+                                if action.get("ok") is True and action.get("trial_pdf_preflight"):
+                                    self._trial_pending = True
+                                elif action.get("pdf_preflight"):
+                                    self._trial_pending = False
                                 guidance += budget.revisions.preflight_hint(action)
                                 failed_edit = None
                                 path = action.get("failed_script")
@@ -3696,6 +3727,10 @@ class ReActToolAgent:
                     guidance += ("本轮只重复读取了已有评审。请停止换关键词检索同一份评审。"
                                  "核对反馈对应的画面，落实已确认的修复并重跑默认绘图入口。"
                                  "画面已更新时先检查新图，再复核，不要照搬旧意见。")
+                elif signal == "pivot" and budget.paused_read():
+                    guidance += (f"连续读取没有得到新的脚本行。{budget.paused_read()} 暂停两步，另一种读取工具仍可用。"
+                                 "根据已有的源码与本次运行结果，先落实下一项可验证的改动。"
+                                 "若已有试排，核对实际覆盖与版面，选择是否采用，再运行正式入口。")
                 elif signal == "reread":
                     guidance += ("本轮所有文本行在本阶段均已读取。不要通过改变起止行重复分段。"
                                 "若需核实遗漏，精确搜索对应字段或检查未读数据；已有证据齐全时完成阶段交接。")
@@ -3909,6 +3944,8 @@ class ReActToolAgent:
         if isinstance(self.provider, OpenAIProvider):
             self.provider.start_usage_window(max_reported_tokens)
         self._shown_pairs.clear()
+        self._shown_trials.clear()
+        self._trial_pending = False
         self._shown_references.clear()
         self._budget = StepBudget(max_pipeline_steps)
         self._case = case
