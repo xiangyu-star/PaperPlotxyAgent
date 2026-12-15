@@ -482,21 +482,24 @@ class StepBudget:
                 return extra
         return 0
 
-    def finish_script_window(self, files: dict[str, str]) -> int:
-        """Let the planner run and check a final repair script against a reviewed render."""
+    def finish_script_window(self, files: dict[str, str], *, failed_edit: bool = False) -> int:
+        """One spare window for a pending script or a newly edited script that failed."""
         if (self.stage != "stage2_reconstruction" or self._borrowed or self.review_unavailable
                 or not self._last_review or not self._last_review[2] or self._idle >= 3):
             return 0
         current = tuple(files.get(name) for name in (PREVIEW_PNG, PREVIEW_PDF, REFERENCE_PNG))
         if not all(current) or current != self._reviewed_candidate:
             return 0
-        _, ceiling, reserve = WINDOWS[self.stage]
-        if self.used - self.stage_start < ceiling or self.remaining < reserve + 4:
+        chunk, ceiling, reserve = WINDOWS[self.stage]
+        # A failed edit also needs diagnosis and a corrected write. Keep
+        # the downstream reserve and one handoff turn even in shorter runs.
+        grant = min(chunk, 6 if failed_edit else 3, self.remaining - reserve - 1)
+        if self.used - self.stage_start < ceiling or grant < (4 if failed_edit else 3):
             return 0
         self._borrowed = True
         self.events.append({"stage": self.stage, "step": self.used, "event": "extend",
-                            "steps": 3, "reason": "pending_script"})
-        return 3
+                            "steps": grant, "reason": "failed_script_edit" if failed_edit else "pending_script"})
+        return grant
 
     def extension(self, files: dict[str, str], milestones: list[str]) -> int:
         """Give new evidence time to reach verification, within a shared ceiling."""

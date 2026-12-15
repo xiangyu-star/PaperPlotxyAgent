@@ -404,6 +404,52 @@ class BudgetTests(unittest.TestCase):
         self.agent.chat_turn("repair", verbose=False)
         self.assertFalse(any(e.get("reason") == "pending_script" for e in budget.events))
 
+    def test_failed_fresh_edit_can_be_corrected_on_the_last_turn(self):
+        from agent.step_budget import PREVIEW_PDF
+        current, digests = self._pending_render()
+        budget = self.agent._budget
+        budget.observe_layout({"ok": True, "overall_score": 82, "blocking_defects": [{"id": "axis"}],
+                               "reviewed_files": digests, "reviewed_pdf_content": current[PREVIEW_PDF]})
+        budget.used -= 2
+        self.agent.max_steps = 2
+        self.agent.provider.chat_with_tools.side_effect = [
+            tool_turn(1, "write_job_file", rel_path="demo/_work/change.py", content="assert 2 == 3"),
+            tool_turn(2, "run_job_script", script_path="jobs/demo/_work/change.py"),
+            tool_turn(3, "write_job_file", rel_path="demo/_work/change.py", content="assert 2 == 2"),
+            tool_turn(4, "run_job_script", script_path="jobs/demo/_work/change.py"),
+            {"role": "assistant", "content": "continue normal review"},
+        ]
+        result = self.agent.chat_turn("repair", verbose=False)
+        self.assertEqual(result["steps_used"], 5)
+        self.assertEqual(budget.events[-1]["reason"], "failed_script_edit")
+        self.assertEqual(budget.events[-1]["steps"], 6)
+        self.assertEqual(budget.finish_script_window(current, failed_edit=True), 0)
+        self.assertTrue(any("保留断言" in (m.get("content") or "") for m in self.agent.messages))
+        self.assertIn("AssertionError", result["trace"][1]["calls"][0]["observation_preview"])
+        self.assertIn('"ok": true', result["trace"][3]["calls"][0]["observation_preview"])
+
+    def test_failed_old_script_cannot_buy_a_new_window(self):
+        from agent.step_budget import PREVIEW_PDF
+        current, digests = self._pending_render()
+        budget = self.agent._budget
+        budget.observe_layout({"ok": True, "overall_score": 82, "blocking_defects": [{"id": "axis"}],
+                               "reviewed_files": digests, "reviewed_pdf_content": current[PREVIEW_PDF]})
+        (self.work / "old.py").write_text("assert False")
+        budget.used -= 1
+        self.agent.max_steps = 1
+        self.agent.provider.chat_with_tools.side_effect = [
+            tool_turn(1, "run_job_script", script_path="jobs/demo/_work/old.py"),
+            {"role": "assistant", "content": "stop"},
+        ]
+        self.agent.chat_turn("repair", verbose=False)
+        self.assertFalse(any(e.get("reason") == "failed_script_edit" for e in budget.events))
+        budget.used = budget.limit - 38
+        self.assertEqual(budget.finish_script_window(current, failed_edit=True), 0)
+        budget.used -= 1
+        self.assertEqual(budget.finish_script_window({**current, PREVIEW_PDF: "changed"}, failed_edit=True), 0)
+        self.assertEqual(budget.finish_script_window(current, failed_edit=True), 4)
+        self.assertEqual(budget.finish_script_window(current), 0)
+
     def test_script_window_protects_downstream_budget_and_requires_current_review(self):
         from agent.step_budget import PREVIEW_PDF
 

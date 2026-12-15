@@ -1417,6 +1417,7 @@ def build_default_registry(
                     diagnostics.update(_r_install_diagnostic(registry.r_library))
                 if lines:
                     diagnostics["last_frame_line"] = int(lines[-1])
+                diagnostics["failed_script"] = str(sp)
 
             def excerpt(text: str) -> str:
                 if len(text) <= 4000:
@@ -3415,6 +3416,7 @@ class ReActToolAgent:
         guidance = ""
         stalled = False
         pending_revision = None
+        recent_script_edits = set()
         if budget:
             current = repair_snapshot(self._case, budget.stage)
             budget.remember(current)
@@ -3477,6 +3479,7 @@ class ReActToolAgent:
 
             step_record = {"step": step, "calls": []}
             pending_scripts = set()
+            failed_edit = None
             for tc in tool_calls:
                 fn_name = tc["function"]["name"]
                 raw_args = tc["function"].get("arguments") or "{}"
@@ -3519,6 +3522,14 @@ class ReActToolAgent:
                                 comparison = action
                             if fn_name == "run_job_script":
                                 guidance += budget.revisions.preflight_hint(action)
+                                failed_edit = None
+                                path = action.get("failed_script")
+                                if (action.get("ok") is False and type(action.get("exit_code")) is int
+                                        and action["exit_code"] > 0 and isinstance(path, str)
+                                        and path in (recent_script_edits | pending_scripts)
+                                        and action.get("failure_kind") not in {
+                                            "missing_input", "missing_dependency", "timeout", "provider_error"}):
+                                    failed_edit = path
                                 if action.get("ok") is True:
                                     budget.last_completed_check = budget.used
                             if (fn_name == "write_job_file" and action.get("ok") is True
@@ -3528,6 +3539,7 @@ class ReActToolAgent:
                     if fn_name == "run_job_script":
                         # Conservative when a script can invoke other scripts.
                         pending_scripts.clear()
+                        recent_script_edits.clear()
                 if budget and budget.stage == "stage1_discovery" and not invalid_call:
                     self._recovery.observe(fn_name, parsed_args, observation)
                 if verbose:
@@ -3559,6 +3571,8 @@ class ReActToolAgent:
                     if budget and fn_name == "visual_critique_figures" and not table_rejected:
                         if not invalid_call:
                             pending_scripts.clear()
+                            recent_script_edits.clear()
+                            failed_edit = None
                         budget.review_unavailable = not isinstance(outcome, dict) or not outcome.get("ok")
                     if isinstance(outcome, dict) and outcome.get("failure_kind") == "provider_error":
                         guidance += ("视觉服务未完成评审。先检查本地的文字、裁切、方向和色块位置诊断。"
@@ -3698,15 +3712,20 @@ class ReActToolAgent:
                         if extra:
                             guidance += ("试排已有局部改善。先核对增删字符、笔画和裁切，再修正正式代码。"
                                          "不要用有回退的候选覆盖原稿。重绘后复核当前输出。")
-                    if not extra and pending_scripts:
-                        for name in sorted(pending_scripts):
+                    if not extra and (pending_scripts or failed_edit):
+                        for name in sorted(pending_scripts) or [failed_edit]:
                             try:
                                 script = Path(name).resolve()
                                 if (script.is_relative_to((self._case / "_work").resolve())
                                         and script.suffix.lower() in {".py", ".r"} and script.is_file()
                                         and script.stat().st_size > 0):
-                                    extra = budget.finish_script_window(snapshot)
-                                    if extra:
+                                    failed = not pending_scripts
+                                    extra = budget.finish_script_window(snapshot, failed_edit=failed)
+                                    if extra and failed:
+                                        guidance += ("刚修改的脚本执行失败。核对报错行和当前文件内容，修正脚本并重跑。"
+                                                     "保留断言和输入核验。画面更新后立即复核。")
+                                        break
+                                    elif extra:
                                         guidance += ("刚写入的脚本尚未运行。先确认脚本完整且适用于当前任务，"
                                                      "再运行并检查默认输出，画面更新后立即复核。")
                                         break
@@ -3718,6 +3737,9 @@ class ReActToolAgent:
                                     "优先执行尚未运行的代码并检查产物，避免重复初始化。")
                         if verbose:
                             print(f"[BUDGET] {budget.stage}: +{extra} steps after progress", flush=True)
+                # A write and its execution often occupy adjacent planner turns.
+                # Never treat an older script or a repeated failure as a new edit.
+                recent_script_edits = pending_scripts.copy()
 
         if stalled or (budget and not budget.take()):
             self.trace.extend(turn_trace)
