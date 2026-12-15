@@ -69,6 +69,58 @@ def _inputs(directory: Path) -> str:
     return hashlib.sha256(json.dumps(records, sort_keys=True).encode()).hexdigest()
 
 
+class RenderSources:
+    """Keep the last observed default render distinct from later source edits.
+
+    This is a same-process consistency check, never a review or a substitute
+    for replay. Ignore partial scaffolds and detached, single-format trials.
+    """
+
+    def __init__(self):
+        self._last = None
+
+    @staticmethod
+    def _source(package):
+        pairs = [(f"main{ext}", f"plot{ext}") for ext in (".R", ".py")]
+        found = [pair for pair in pairs if all((package / f).is_file() for f in pair)]
+        if len(found) != 1:
+            raise ValueError("No unique entry point")
+        scripts = {k: _digest(package / k, 4 << 20)[0] for k in found[0]}
+        return {**scripts, "example_input": _inputs(package / "example_input")}
+
+    @staticmethod
+    def _images(package):
+        return tuple(_digest(package / k, _LIMIT)[0] for k in (_PNG, _PDF))
+
+    def remember(self, package: Path):
+        self._last = None
+        try:
+            if package.name == "package" and package.resolve(strict=True) == package:
+                self._last = package, self._images(package), self._source(package)
+        except (OSError, RuntimeError, ValueError):
+            pass
+
+    def changed(self, package: Path, *, edited=None) -> list[str]:
+        if not self._last or package != self._last[0]:
+            return []
+        _, images, previous = self._last
+        try:
+            if edited is not None:
+                # Avoid re-reading a potentially large dataset for every edit.
+                if (edited.parent != package or edited.name not in previous
+                        or edited.name == "example_input"):
+                    return []
+                current = {edited.name: _digest(edited, 4 << 20)[0]}
+            else:
+                current = self._source(package)
+            changed = [name for name, digest in current.items() if previous.get(name) != digest]
+            if changed and (edited is not None or self._images(package) == images):
+                return changed
+        except (OSError, RuntimeError, ValueError):
+            pass
+        return []
+
+
 def matches_review_inputs(package: Path, review: dict) -> bool:
     """A captured input revision must still match for this review to be reused.
 

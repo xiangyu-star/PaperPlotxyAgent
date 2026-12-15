@@ -4,9 +4,10 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from tools.visual_candidates import archive_candidate, matches_review_inputs
+from agent.react_tool_agent import build_default_registry
+from tools.visual_candidates import RenderSources, archive_candidate, matches_review_inputs
 
 
 class CandidateTests(unittest.TestCase):
@@ -24,6 +25,72 @@ class CandidateTests(unittest.TestCase):
             file.parent.mkdir(parents=True, exist_ok=True)
             file.write_bytes(name.encode())
         self.table = self.package / "example_input/table.tsv"
+
+    def test_changed_implementation_requires_the_same_observed_pair(self):
+        tracker = RenderSources()
+        for ext in (".R", ".py"):
+            if ext == ".py":
+                for stem in ("main", "plot"):
+                    (self.package / f"{stem}.R").rename(self.package / f"{stem}.py")
+            plot = self.package / f"plot{ext}"
+            tracker.remember(self.package)
+            prior = plot.read_bytes()
+            plot.write_bytes(prior + b" revision")
+            self.assertEqual(tracker.changed(self.package), [plot.name])
+            self.assertFalse(tracker.changed(self.case / "other/package"))
+            plot.write_bytes(prior)
+            self.assertFalse(tracker.changed(self.package))
+            self.table.write_bytes(b"changed source " + ext.encode())
+            self.assertEqual(tracker.changed(self.package), ["example_input"])
+            (self.package / self.pdf).write_bytes(b"detached output " + ext.encode())
+            self.assertFalse(tracker.changed(self.package))
+        self.table.unlink()
+        tracker.remember(self.package)
+        self.assertFalse(tracker.changed(self.package))
+
+    @patch("agent.react_tool_agent.critique_figure_pair", return_value={"ok": True})
+    @patch("agent.react_tool_agent.audit_pdf_text_collisions", return_value={"available": False})
+    @patch("agent.react_tool_agent.run_script")
+    def test_do_not_spend_a_visual_turn_on_a_previous_default_after_edits(self, run, audit, critique):
+        root = self.case.parents[1]
+        skill = root / ".agents/skills/paper-figure-reproduction-backend"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").touch()
+        registry = build_default_registry(root, provider=Mock())
+        registry.active_work = self.case / "_work"
+        registry.active_work.mkdir()
+        script = registry.active_work / "plot.py"
+        script.touch()
+
+        def execute(name, **kw):
+            return json.loads(registry.execute(name, kw))
+
+        def render(*args, **kwargs):
+            for name in (self.png, self.pdf):
+                (self.package / name).write_bytes(b"default" * (run.call_count + 1))
+            return Mock(returncode=0, stdout="", stderr="")
+
+        def review():
+            return execute("visual_critique_figures", generated_image=str(self.package / self.png),
+                           reference_image=str(self.package / self.ref), output_dir=str(self.audit))
+
+        run.side_effect = render
+        self.assertTrue(execute("run_job_script", script_path=str(script))["ok"])
+        trial = execute("write_job_file", rel_path=str(script), content="# local comparison")
+        self.assertNotIn("preview_notice", trial)
+        write = execute("write_job_file", rel_path=str(self.package / "plot.R"), content="# altered")
+        self.assertIn("preview_notice", write)
+        self.assertEqual(review()["failure_kind"], "outdated_default_render")
+        self.assertFalse(self.audit.exists())
+        run.side_effect = None
+        run.return_value = Mock(returncode=1, stdout="", stderr="invalid")
+        self.assertFalse(execute("run_job_script", script_path=str(script))["ok"])
+        self.assertEqual(review()["changed"], ["plot.R"])
+        critique.assert_not_called()
+        run.side_effect = render
+        self.assertTrue(execute("run_job_script", script_path=str(script))["ok"])
+        self.assertTrue(review()["ok"])
+        critique.assert_called_once()
 
     def review(self, n, collisions=4, clipped=0, labels=98, geometry=90, layers=90):
         folder = self.audit / f"round_{n}"

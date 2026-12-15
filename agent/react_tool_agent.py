@@ -66,7 +66,7 @@ from tools.layer_evidence import layer_evidence
 from tools.reference_resolution import resolution_choices
 from tools.reference_outline import outline_issues, parameter_table_issues, reference_outline
 from tools.visual_critic import critique_figure_pair, orientation_check
-from tools.visual_candidates import matches_review_inputs
+from tools.visual_candidates import RenderSources, matches_review_inputs
 from tools.column_profile import changed_key_profiles, first_column_profile, table_stamps
 from tools.signed_input import layout_options, prepared_layout, signed_input
 from tools.pdf_text_audit import audit_pdf_text_collisions, compare_label_layouts
@@ -386,6 +386,7 @@ def build_default_registry(
     jobs_root = (root / "jobs").resolve()
     registry = ToolRegistry()
     bridge = BackendSkillBridge(root)
+    render_sources = RenderSources()
     _vision_provider_holder: list[OpenAIProvider | None] = [provider]
 
     def _preview_disabled() -> bool:
@@ -996,6 +997,10 @@ def build_default_registry(
                   **({"included": "signed-chords.R"} if helper_added else {}),
                   **({"replaced_once": True} if replace_once is not None else {}),
                   "total_bytes": target.stat().st_size}
+        if registry.active_work and render_sources.changed(_active_case() / "package", edited=target):
+            result["preview_notice"] = (
+                "This script differs from the last default render. Finish related edits together, "
+                "then run the default main entry before reviewing the revised PNG and PDF.")
         if registry.active_work and target.name in ("plot.R", "plot.py"):
             result.update(registry.plot_calls.check(registry.active_work, target))
         if (registry.active_work and target.is_relative_to(registry.active_work.resolve())
@@ -1386,6 +1391,7 @@ def build_default_registry(
                         diagnostics["layout_options"] = layout_options(layout)
             if not proc.returncode and current_preview and current_preview != previous_preview:
                 pdf = current_preview[0]
+                render_sources.remember(pdf.parent.parent)
                 diagnostics["render_command_seconds"] = round(elapsed, 2)
                 if elapsed >= 60:
                     diagnostics["replay_hint"] = (
@@ -1920,6 +1926,12 @@ def build_default_registry(
             except (OSError, ValueError, TypeError, KeyError):
                 pass
         assets = (gen_p, gen_p.with_suffix(".pdf"), ref_p)
+        if (registry.active_work is not None and gen_p == _active_case() / "package" / PREVIEW_PNG
+                and (changed := render_sources.changed(gen_p.parent.parent))):
+            return {"ok": False, "failure_kind": "outdated_default_render", "changed": changed,
+                    "next_action": "The saved PNG and PDF still belong to the earlier implementation. "
+                                   "Run the current default main entry once, then review the resulting pair. "
+                                   "A separate layout trial does not update the default preview."}
         witness = None
         table_candidate = None
         if table_check is not None:
