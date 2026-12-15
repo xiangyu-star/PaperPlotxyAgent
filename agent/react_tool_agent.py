@@ -111,7 +111,10 @@ DEFAULT_SYSTEM_PROMPT = (
     "   - `visual_critique_figures` automatically crops four broad and fine-detail discrepancy regions (`H1`–`H4`) AND runs a rotated-OBB PDF text-collision audit (`T1`–`T4` `text_collision_grid.png`). Any overlapping or clipped text label is a HARD blocking defect (`verdict='NEEDS_REFINEMENT'`, convergence blocked).\n"
     "   - Whenever `verdict == 'NEEDS_REFINEMENT'` (especially ANY text overlap/clipping or fixable structural/layout/orientation/track/color-family/star/line-weight defect), "
     "edit `plot.R`/`plot.py`, verify overrides, restore the default render, then run `visual_critique_figures` on that render. "
-    "Use the available step budget. Every changed default render needs a current formal review. "
+    "Keep intermediate layout experiments under _work. After the first review, if the same text on the "
+    "same inputs suffers a sharp measured regression, diagnose and undo that change locally before "
+    "submitting a replacement. Recheck that each label still points to the right mark even when all names "
+    "are present. Every candidate for handoff needs a current formal review. "
     "`visual_compare_figures` produces diagnostics only. Advance when there are zero blocking defects and the current "
     "review has convergence_status PASSED or CONVERGED_READY_FOR_RELEASE.\n"
     "   - Freeze scientific inputs during visual tuning. If source evidence establishes an error or omitted analysis, "
@@ -3935,7 +3938,7 @@ class ReActToolAgent:
                     "优先检查容易混淆的同名前缀、图层颜色与字号。用 context 固定必要开关。若无变化，先核对数据覆盖与取整，再检查绑定。"
                     "只报告当前版本实测项，核对默认出图和关键数据表。发布工具另行从解压副本验证默认和空配置入口；\n"
                     "4) 先在完整原图上核对目标边界，保留旋转轴标题、图例、单位和全部子图。需要去掉角标时只排除角标，不能连同整列或整行裁掉。在工作目录保留完整原图，记录裁切坐标。使用 PDF 时先用 read_local_pdf 的 layout_page 查看目标页，优先按 4 倍分辨率原样渲染裁区并核对边界文字。正式视觉复核只需三个路径。调用 `visual_critique_figures(generated_image='jobs/" + slug + "/package/example_output/preview.png', reference_image='jobs/" + slug + "/package/figure_ref/original_figure.png', output_dir='jobs/" + slug + "/_work/visual_audit')`；"
-                    "根据差异热点与 blocking_defects 修改绘图代码。涉及轴长时先用 rule_endpoints_px 和原图刻度核实。若有 panel_letter_candidate，核对参考裁片与原页，只清理已确认的独立角标，并逐像素检查其余内容。每次修订默认图或参考图后都对当前文件调用 visual_critique_figures，轮次自动递增。visual_compare_figures 只生成对照图。按实际剩余步数推进，优先完成重绘及复核，再整理交接。保留有科学依据的数据差异。当前阶段只处理数据、绘图、参数和回放。双语手册与完整交付审计由后续阶段执行。验证后列出产物、视觉结论及数据边界并结束本阶段。"
+                    "根据差异热点与 blocking_defects 修改绘图代码。涉及轴长时先用 rule_endpoints_px 和原图刻度核实。若有 panel_letter_candidate，核对参考裁片与原页，只清理已确认的独立角标，并逐像素检查其余内容。初稿必须正式评审。之后在 _work 比较局部试排，若同数据下有明显新增的文字相交、裁切或位置错配，先核实并修复。每次选定新默认图或新参考图后都须对当前文件调用 visual_critique_figures，轮次自动递增。visual_compare_figures 只生成对照图。按实际剩余步数推进，优先完成重绘及复核，再整理交接。保留有科学依据的数据差异。当前阶段只处理数据、绘图、参数和回放。双语手册与完整交付审计由后续阶段执行。验证后列出产物、视觉结论及数据边界并结束本阶段。"
                 ),
             ),
             (

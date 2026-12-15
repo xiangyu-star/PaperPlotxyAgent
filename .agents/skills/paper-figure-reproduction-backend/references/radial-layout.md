@@ -16,6 +16,10 @@ bearing 为从正上方顺时针量得的角度。settings.bearing_anchor 默认
 
 若 pdf_preflight 的 endpoint_allocation 含 declared_layout，检查本次输入按默认参数推算的来源弧与成员格有多少符合导出表。departure_from_180_deg 分列成员数和组数对两个中心偏移的贡献。若使用了覆盖配置，先核对实际参数。unlinked_space 单独记录可见连接之前和之后的留白，不能因为总数和总宽度正确就略过。原方法使用不可见自连接时，核实同一扇区内两个端点各占多少、落在可见弦束的哪一边。判断绘图差异要看作者的映射规则和当前画面。
 
+名称全部出现仍可能指错格子。排版前保存各成员的格中心角、所属分组和方向。若按格对应，保留原角度，沿半径错排文字。需要跨越 0° 时先按扇区次序展开角度，勿用简单数值排序打乱首尾。给长标题和上标另留位置。标注锚点取自分组，不能随避让后的文字移到相邻组。首稿正式复核后，先在工作区对比同输入的候选排法，再重画选定的默认图并正式复核。
+
+若 membership_coverage 有 angular_alignment，按导出格检查名称和组标注。只有 conditional_grid_alignment 时，核对是否符合每名一格、同组连续和名称顺序不变的条件。它对照当前 PDF 的文字方向与当前 PNG 的格子，遍历所有符合组边界的起点。best_rays_over_cells 表示计入一像素误差时最多可对准的数量。若 best_median_offset_deg 已超过 median_slot_step_deg，先从实际布局表核实。存在引线、特殊次序或图格误识别时只能作线索。不得根据分格数量或名称偏移修改统计输入。
+
 新建紧凑型 R 包时可将 signed_membership 传入 scaffold_backend_case。也可在空骨架中调用 configure_membership_chords(settings=...) 初始化。两者均生成可独立运行的 main.R、plot.R、参数契约和依赖清单。按来源列顺序提供 source_keys、positive_titles、negative_titles、positive_colors、negative_colors。两个方向的标题与配色均按原列顺序填写，负向弧段由函数逆序排布。标题中花括号包住斜体词，脱字符后面是上标。自定义默认值可写入 defaults，也可后续用 configure_membership_chords(changes=...) 调整，工具同步更新 main.R 和契约。自定义了入口结构以后请直接同步维护两处。
 
 输入 example_input/members.tsv 每行一个 item，后接各来源的短列名，取值为 1、0 或 -1。可选列 emphasis 为 0 或 1，mark 为有证据支持的分组标注，同一方向组合必须一致。没有检验结果时保持空白。可选的 example_input/totals.tsv 使用 source、positive、negative 三列记录各来源的已知正负总数。缺少该表时只按可见成员计数。坐标轴与端点均受真实计数约束。不能以省略数据、隐藏标签或移除图层换取合格。

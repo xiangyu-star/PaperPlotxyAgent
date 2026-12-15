@@ -346,7 +346,13 @@ def membership_evidence(pdf: Path, labels: list[str], *, runs=None, center=None)
         if not links:
             # Copied result matrices do not attest to rendered edges. We can
             # still measure names on the page against a corroborated input.
-            return signed_input(package / "example_input", labels)
+            rays = defaultdict(list)
+            if runs and center is not None:
+                for run in runs:
+                    if (bearing := _ray(run, center)) is not None:
+                        rays[_label_key(run["text"])].append(bearing)
+            return signed_input(package / "example_input", labels, rays=rays,
+                                preview=pdf.with_suffix(".png"))
         if len(links) != 1:
             return {}
         edge_table, actual = links[0]

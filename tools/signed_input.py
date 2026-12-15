@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 
 from tools.layer_evidence import _tables
+from tools.radial_attachment import grid_attachment
 
 
 _ID = {"item", "gene_symbol", "symbol", "feature", "member", "item_id", "gene"}
@@ -109,7 +110,7 @@ def _directions(fields, records, sources, tables):
     side = [int(sum(row) <= 0) for row in signed]
     if set(side) != {0, 1}:
         return None
-    return names, {
+    return names, signed, {
         "input_items": len(records), "input_signed_links": sum(sum(map(abs, v)) for v in signed),
         "input_patterns": len(set(signed)), "sources": len(keys),
         "items_by_net_sign": [side.count(i) for i in (0, 1)],
@@ -121,7 +122,7 @@ def _directions(fields, records, sources, tables):
     }
 
 
-def signed_input(folder: Path, labels=None) -> dict:
+def signed_input(folder: Path, labels=None, *, rays=None, preview=None) -> dict:
     """Abstain on multiple candidate tables or ambiguous directional coding."""
     try:
         tables = list(_tables(folder, display_columns=True))
@@ -132,7 +133,7 @@ def signed_input(folder: Path, labels=None) -> dict:
                       if (result := _directions(fields, rows, counts[0], tables))]
         if len(candidates) != 1:
             return {}
-        names, diagnostics = candidates[0]
+        names, signs, diagnostics = candidates[0]
         if labels is not None:
             identifiers = {k.replace("\u2212", "-") for k in names}
             if len(identifiers) != len(names):
@@ -140,6 +141,9 @@ def signed_input(folder: Path, labels=None) -> dict:
             printed = {k.strip().replace("\u2212", "-") for k in labels}
             diagnostics.update(names_matched_in_pdf=len(identifiers & printed),
                                link_coordinates_checked=False)
+            if rays and identifiers <= printed:
+                if placement := grid_attachment(preview, rays, names, signs):
+                    diagnostics["conditional_grid_alignment"] = placement
         return diagnostics
     except (OSError, RuntimeError, ValueError, KeyError, TypeError, IndexError):
         return {}

@@ -296,6 +296,35 @@ class RevisionMemory:
         self._last_preflight = count, overlap + clipped
         capacity = current.get("radial_capacity")
         coverage = current.get("membership_coverage")
+        # Exact exported slots take precedence. Without them the raster test
+        # is conditional and can only ask for a check of the actual mapping.
+        if isinstance(coverage, dict):
+            placed = coverage.get("angular_alignment")
+            if isinstance(placed, dict):
+                measured, inside = (placed.get(k) for k in ("name_rays_measured", "name_rays_in_own_slot"))
+                if (type(measured) is int and type(inside) is int and 12 <= measured <= 8000
+                        and 0 <= inside < measured):
+                    return (f"本稿 {measured} 个可测名称中，{measured-inside} 个基线未指向自己的导出格。"
+                            "先核实表、图及名称键是否一致。若要求逐格对应，保留格中心角，沿半径错排，"
+                            "同时检查组合标注。不要通过移动文字到隔壁格子来消除相交。")
+            inferred = coverage.get("conditional_grid_alignment")
+            if isinstance(inferred, dict):
+                n, fits, aligned = (inferred.get(k) for k in (
+                    "measured_names", "ordered_pattern_fits", "best_rays_over_cells"))
+                pitch, drift = (inferred.get(k) for k in ("median_slot_step_deg", "best_median_offset_deg"))
+                if (all(type(v) is int for v in (n, fits, aligned)) and 24 <= n <= 3000
+                        and 1 <= fits <= n and 0 <= aligned < .9 * n
+                        and all(type(v) in (int, float) for v in (pitch, drift)) and 0 < pitch <= drift <= 180):
+                    return (f"本稿若每个名称对应一格、同一方向组合连续且阅读顺序一致，"
+                            f"在所有符合分组的排法中最多 {aligned}/{n} 个文字方向对准格子。"
+                            f"偏移中位数约 {drift:g}°，相邻格距约 {pitch:g}°。"
+                            "先核实本稿实际格中心、组序与文字角度，排除引线或其他标注规则。"
+                            "若错位，固定格中心角，沿半径分行避让。不要按原图增删数据。"
+                            "有可兼容的等权双向成员结构时可在独立目录试排 configure_membership_chords。")
+        if previous and count == previous[0] and overlap + clipped >= max(20, 4 * previous[1], count // 4):
+            return (f"两稿检测到的文字段数量相同，文字相交和裁切合计从 {previous[1]} 增至 {overlap+clipped}。"
+                    "先核对文字内容、输入和画布是否一致。若是相同输入的排版退步，参考上次已评审的代码重新修订。"
+                    "保留确有依据的修改，用 compare_label_layouts 在工作区比较，再渲染和正式评审。")
         if (not previous and isinstance(capacity, dict) and isinstance(coverage, dict)
                 and coverage.get("link_coordinates_checked") is False and overlap >= 20
                 and type(capacity.get("tight_neighbors_if_one_row")) is int

@@ -769,6 +769,16 @@ def critique_figure_pair(
                 "individual cells. For any proposed reflow, check its feasibility at the current data "
                 "density with the required labels, original ordering, readable sizes and zero collisions.")
         if text_audit.get("membership_coverage"):
+            if text_audit["membership_coverage"].get("conditional_grid_alignment"):
+                user_prompt += (
+                    "\nconditional_grid_alignment compares this draft's PDF text rays with its own PNG cells. "
+                    "It assumes one cell per name, one contiguous arc per signed pattern and unchanged reading "
+                    "order. ordered_pattern_fits counts compatible cyclic alignments. best_rays_over_cells is "
+                    "the largest aligned count, allowing a pixel at each boundary. A large drift relative to "
+                    "median_slot_step_deg warrants checking attachment against the actual plotting order. "
+                    "If no cyclic fit exists, check grouping before diagnosing displacement. Leaders, alternate "
+                    "ordering and ambiguous divisions require separate inspection. This is not proof of a "
+                    "particular label identity. Never infer data loss or demand the reference ordering from it.")
             user_prompt += (
                 "\nThe local membership_coverage diagnostic compares names with whole PDF text runs. "
                 "When link_coordinates_checked is false, counts refer only to the current input. They do not "
