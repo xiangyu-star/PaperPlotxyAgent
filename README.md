@@ -59,6 +59,8 @@ flowchart LR
 
 **绘图与反馈**　绘图前标记分面、方向、图层和能实测的锚点。绘图后等宽对照 PNG，并检查 PDF 文字重叠与裁切。同一原图最多保留最近四次修订记录。反复出错时，程序根据位置和已执行动作，优先建议一项检查，例如比较候选标签布局、核对父图层透明度或复查源表映射。[查看触发条件与停止规则](docs/architecture.md)
 
+**核对缺失内容**　如果冲突数下降，还要查有多少名称因拥挤被隐藏。若结果表把一层统计标为缺失，工具会在本次任务的计算表中查找行标识和相关数值均匹配的候选。规划器根据原始方法判断能否使用这些结果。输入数据一旦修正，已有记录对应的图需要重新核对。
+
 **手册与交付**　按 [GSEA 14 章规范](.agents/skills/paper-figure-reproduction-backend/references/gsea-report-alignment.md) 生成双语 HTML。第 6 章从参数契约读取默认值和释义。第 8 章将复现图放在原图上方，单列、无框。第 13、14 章用表格列出调用约定和实际检查结果。交付前核对两种屏宽、静态审计、两个入口的解压回放和文件校验值。
 
 ## 如何检查结果
@@ -71,6 +73,7 @@ flowchart LR
 | `_work/layout_plan.json` | 可选的构图计划和测量锚点，仅供本题修图时核对 |
 | `_work/stage_handoff.json` | 来源声明、各次尝试、阻断原因及绘图阶段的修订摘要 |
 | `_work/visual_audit/round_*/` | 同尺寸对照、局部差异、视觉回执或服务中断时的本地诊断 |
+| `_work/visual_audit/round_*/candidate/` | 条件满足时保留该轮代码、契约、预览和输入指纹，便于定位后续修订引入的问题 |
 | `package/figure_ref/original_figure.png` | 单张目标原图 |
 | `package/example_input/` 和 `package/example_output/` | 当前图的输入、默认 PNG、PDF 和结果表 |
 | `package/main.R` 与 `package/plot.R` | 数据准备及默认流程、可配置绘图函数。Python 使用同名 `.py` 文件 |
@@ -88,6 +91,7 @@ flowchart LR
 | [修订记忆](agent/revision_memory.py) · [步数分配](agent/step_budget.py) | 比较相邻回执、识别重复操作、为后续验收保留预算 |
 | [来源恢复](agent/source_recovery.py) · [出版图层测量](tools/published_panel.py) | 查找遗漏的公开来源，记录校准依据 |
 | [视觉评审](tools/visual_critic.py) · [PDF 文字检查](tools/pdf_text_audit.py) | 独立对照与可重复的几何检测 |
+| [图层核对](tools/layer_evidence.py) · [修订记录](tools/visual_candidates.py) | 识别排版丢失的文字、核对可能遗漏的统计表、比较同一输入的绘图版本 |
 | [环图结构与文字排布](docs/architecture.md#环图的结构和文字) | 检查环带方位、分格、扇区留白、文字间距与实际笔画接触 |
 | [参数探测](tools/parameter_probe.py) | 在临时副本上重复基准渲染并逐项改值 |
 | [绘图 Skill](.agents/skills/paper-figure-reproduction-backend/SKILL.md) | 包结构、绘图规范、手册模板及审计脚本 |
