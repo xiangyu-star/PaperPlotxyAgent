@@ -145,6 +145,32 @@ class DownloadWatchTests(unittest.TestCase):
         self.assertTrue(result["ok"])
         self.assertEqual(self.dest.read_bytes(), b"xy" + b"z"*98)
 
+    def test_large_archive_gets_bounded_grace_for_a_progressing_tail(self):
+        # The first window above 75% follows a long healthy stream. With
+        # 4 KB/s remaining, avoid a new request for the last four windows.
+        with patch("tools.download_watch.monotonic", side_effect=[0, 120, 240, 360, 480, 600, 720, 840]):
+            watch = DownloadWatch(0, 14000000, True)
+            sizes = [11000000, 11480000, 11960000, 12440000, 12920000, 13400000, 13880000]
+            self.assertFalse(any(watch.too_slow(n) for n in sizes))
+
+    def test_tail_grace_never_renews_or_excuses_a_stalled_or_distant_finish(self):
+        with patch("tools.download_watch.monotonic", side_effect=[0, 120, 240, 360]):
+            watch = DownloadWatch(11000000, 14000000, True)
+            self.assertFalse(watch.too_slow(11480000))
+            self.assertFalse(watch.too_slow(11960000))
+            self.assertTrue(watch.too_slow(11960001))
+        with patch("tools.download_watch.monotonic", side_effect=[0, 120, 240, 360, 480]):
+            watch = DownloadWatch(11000000, 14000000, True)
+            self.assertFalse(watch.too_slow(11480000))
+            self.assertFalse(watch.too_slow(11960000))
+            self.assertFalse(watch.too_slow(12440000))
+            self.assertTrue(watch.too_slow(12740000))
+        for initial, total in [(10000000, 15000000), (66000000, 80000000)]:
+            with patch("tools.download_watch.monotonic", side_effect=[0, 120, 240]):
+                watch = DownloadWatch(initial, total, True)
+                self.assertFalse(watch.too_slow(initial + 480000))
+                self.assertTrue(watch.too_slow(initial + 960000))
+
     def test_transport_error_keeps_checkpoint_without_exposing_message(self):
         response = Mock(status_code=200, headers={"Content-Length": str(self.mib), "ETag": '"v"'},
                         url=self.args["url"])

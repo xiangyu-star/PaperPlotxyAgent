@@ -3,6 +3,10 @@ from time import monotonic
 
 from tools.pipeline_status import download_event
 
+_WINDOW = 120
+_SLOW = 8192
+_TAIL_GRACE = 4 * _WINDOW
+
 
 def body_chunks(response, identity):
     """Avoid waiting for 64 KiB on a slow socket, even if the peer never goes idle."""
@@ -30,6 +34,7 @@ class DownloadWatch:
         self.start = self.reported = monotonic()
         self.offset = offset
         self.slow_windows = 0
+        self.tail_deadline = None
         download_event(offset, total)
 
     def too_slow(self, received):
@@ -38,12 +43,23 @@ class DownloadWatch:
             self.reported = now
             download_event(received, self.total)
         elapsed = now - self.start
-        if not self.resumable or elapsed < 120:
+        if not self.resumable or elapsed < _WINDOW:
             return False
 
         # Require consecutive slow windows. A brief stall or an imminent
         # completion should never spend the single source-recovery attempt.
         speed = (received - self.offset) / elapsed
         self.start, self.offset = now, received
-        self.slow_windows = self.slow_windows + 1 if speed < 8192 else 0
-        return self.slow_windows >= 2 and self.total - received > speed * 120
+        self.slow_windows = self.slow_windows + 1 if speed < _SLOW else 0
+        left = self.total - received
+        if self.slow_windows < 2 or left <= speed * _WINDOW:
+            return False
+        # A validated stream in its last quarter may finish more quickly
+        # than reopening a remote archive. Only grant this once per request,
+        # and only while the observed rate still predicts a bounded finish.
+        if received * 4 >= self.total * 3 and speed >= _SLOW / 4:
+            if self.tail_deadline is None:
+                self.tail_deadline = now + _TAIL_GRACE
+            if now < self.tail_deadline and left <= speed * (self.tail_deadline - now + _WINDOW):
+                return False
+        return True
