@@ -31,6 +31,18 @@ class LayoutPlanTests(unittest.TestCase):
             plot_family="points", **kw)))
 
     @patch("agent.react_tool_agent.BackendSkillBridge.run_new_case")
+    def test_reference_preservation_is_opted_in_only_for_this_active_destination(self, run):
+        run.return_value = dict(returncode=0, passed=True, stdout="", stderr="")
+        self.scaffold()
+        self.assertNotIn("--preserve-reference", run.call_args.args[0])
+        (self.work.parent / "package").mkdir()
+        self.scaffold()
+        self.assertIn("--preserve-reference", run.call_args.args[0])
+        self.registry.active_work = None
+        self.scaffold()
+        self.assertNotIn("--preserve-reference", run.call_args.args[0])
+
+    @patch("agent.react_tool_agent.BackendSkillBridge.run_new_case")
     def test_single_call_no_delivery_file_or_evaluator_context(self, run):
         run.return_value = dict(returncode=0, passed=True, stdout="", stderr="")
         result = self.scaffold(layout_plan=self.plan)

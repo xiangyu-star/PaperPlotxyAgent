@@ -1097,6 +1097,65 @@ class ReproductionTests(unittest.TestCase):
             self.assertNotIn("saved_xml", response)
             self.assertEqual(fetch.call_count, 4)
 
+    def test_staged_panel_can_precede_scaffolding_without_relocation_or_overwrite(self):
+        for language in ("Python", "R"):
+            destination = self.root / language
+            ref = destination / "figure_ref/original_figure.png"
+            ref.parent.mkdir(parents=True)
+            Image.new("RGB", (8, 12), "#ef8032").save(ref)
+            original = ref.read_bytes()
+            identity = ref.stat().st_ino
+            cmd = [sys.executable, "-X", "utf8", "-B", str(SCRIPTS/"new_case.py"),
+                   str(destination), "--paper", "title", "--doi", "doi", "--panel", "ref",
+                   "--plot-family", "example", "--language", language]
+
+            def initialize(*extra):
+                return subprocess.run([*cmd, *extra], capture_output=True, text=True, encoding="utf8")
+
+            self.assertNotEqual(initialize().returncode, 0)
+            with self.subTest(language=language):
+                other = destination / "do_not_replace.txt"
+                other.write_text("keep")
+                self.assertNotEqual(initialize("--preserve-reference").returncode, 0)
+                self.assertEqual(other.read_text(), "keep")
+                other.unlink()
+                ref.write_text("not a PNG")
+                self.assertNotEqual(initialize("--preserve-reference").returncode, 0)
+                ref.write_bytes(original)
+                first = initialize("--preserve-reference")
+                self.assertEqual(first.returncode, 0, first.stderr[:450])
+                self.assertIn("Preserved", first.stdout)
+                self.assertEqual(ref.read_bytes(), original)
+                self.assertEqual(ref.stat().st_ino, identity)
+                self.assertEqual(list(ref.parent.iterdir()), [ref])
+                self.assertTrue((destination / "backend_contract.json").is_file())
+                self.assertNotEqual(initialize("--preserve-reference").returncode, 0)
+                self.assertEqual(ref.read_bytes(), original)
+
+    def test_scaffold_install_rolls_back_new_entries_on_conflict(self):
+        import runpy
+        module = runpy.run_path(str(SCRIPTS/"new_case.py"))
+        folder = self.package / "figure_ref"
+        folder.mkdir(parents=True)
+        ref = folder / "original_figure.png"
+        Image.new("RGB", (8, 8)).save(ref)
+        staged = self.root / "staged"
+        (staged / "figure_ref").mkdir(parents=True)
+        (staged / "a").mkdir()
+        (staged / "a/data").write_text("first file")
+        (staged / "b").write_text("second file")
+        real_open = Path.open
+
+        def sometimes_fail(path, *args, **kwargs):
+            if path == self.package / "b":
+                raise OSError("write unavailable")
+            return real_open(path, *args, **kwargs)
+
+        with patch.object(Path, "open", sometimes_fail), self.assertRaisesRegex(OSError, "write unavailable"):
+            module["_install_beside_reference"](staged, self.package)
+        self.assertEqual(list(self.package.iterdir()), [folder])
+        self.assertTrue(ref.is_file())
+
     def test_scaffold_from_zip(self):
         reference = self.root / "reference.zip"
         def scaffold(lang):

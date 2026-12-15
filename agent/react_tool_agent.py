@@ -1497,7 +1497,9 @@ def build_default_registry(
         layout_plan: dict | None = None,
         signed_membership: dict | None = None,
     ) -> dict:
-        dest = (jobs_root / _safe_slug(case_name) / "package").resolve()
+        dest = jobs_root / _safe_slug(case_name) / "package"
+        if dest.is_symlink() or dest.resolve() != dest:
+            raise ValueError("Use an unredirected package directory in this case.")
         dest.relative_to(_active_case())
         args = [
             str(dest),
@@ -1510,6 +1512,8 @@ def build_default_registry(
         ]
         if registry.active_work is not None and registry.discovery_status:
             args.extend(["--status", registry.discovery_status])
+        if registry.active_work is not None and dest.is_dir():
+            args.append("--preserve-reference")
         reference_package = registry.reference_package or reference_package
         if reference_package.strip():
             args.extend(["--reference-package", reference_package.strip()])

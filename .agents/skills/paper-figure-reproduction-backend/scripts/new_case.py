@@ -247,6 +247,8 @@ def main() -> int:
     parser.add_argument("--figure-ready-file", default="figure_ready.tsv")
     parser.add_argument("--delivery-profile", choices=["compact", "evidence"], default="compact")
     parser.add_argument("--reference-package", type=Path)
+    parser.add_argument("--preserve-reference", action="store_true",
+                        help="Initialize a package containing only its previously prepared PNG reference.")
     args = parser.parse_args()
 
     if args.reference_package and args.reference_package.is_file():
@@ -266,6 +268,45 @@ def main() -> int:
     return create_case(args)
 
 
+def _reference_only(destination: Path) -> bool:
+    folder = destination / "figure_ref"
+    path = folder / "original_figure.png"
+    if (destination.is_symlink() or destination.resolve() != destination or not destination.is_dir()
+            or list(destination.iterdir()) != [folder] or folder.is_symlink()
+            or folder.resolve() != folder or not folder.is_dir() or list(folder.iterdir()) != [path]
+            or not path.is_file() or path.is_symlink() or path.resolve() != path
+            or path.stat().st_nlink != 1 or not 8 < path.stat().st_size <= 48 * 1024**2):
+        return False
+    with path.open("rb") as stream:
+        return stream.read(8) == b"\x89PNG\r\n\x1a\n"
+
+
+def _install_beside_reference(staged: Path, destination: Path):
+    # Leave the original image untouched even if another file appears or installation fails.
+    if not _reference_only(destination) or any((staged / "figure_ref").iterdir()):
+        raise SystemExit("Expected a single unchanged reference file and a blank reference scaffold.")
+    created = []
+    try:
+        for src in sorted(staged.rglob("*")):
+            target = destination / src.relative_to(staged)
+            if target == destination / "figure_ref":
+                continue
+            if src.is_dir():
+                target.mkdir()
+                created.append(target)
+            else:
+                with target.open("xb") as stream:
+                    created.append(target)
+                    stream.write(src.read_bytes())
+    except OSError:
+        for target in reversed(created):
+            if target.is_dir():
+                target.rmdir()
+            else:
+                target.unlink(missing_ok=True)
+        raise
+
+
 def create_case(args: argparse.Namespace) -> int:
     if args.reference_package:
         ref = args.reference_package
@@ -277,12 +318,28 @@ def create_case(args: argparse.Namespace) -> int:
             if len(rmd) != 1 and not (args.language == "Python" and len(notebook) == 1):
                 raise SystemExit(f"Missing or ambiguous reference for {locale}")
     source = Path(__file__).resolve().parents[1] / "assets" / "protected-template"
+    if any(ch in args.plot_family for ch in ("/", "\\", ":")) or args.plot_family in (".", ".."):
+        raise SystemExit("Use a plot family name without path components.")
     destination = args.destination.resolve()
-    if destination.exists():
-        raise SystemExit(f"Destination already exists: {destination}")
     if not source.is_dir():
         raise SystemExit(f"Protected template missing: {source}")
+    if destination.exists():
+        if (not getattr(args, "preserve_reference", False) or args.destination.absolute() != destination
+                or not _reference_only(destination)):
+            raise SystemExit(f"Destination already exists: {destination}")
+        with tempfile.TemporaryDirectory(dir=destination.parent) as folder:
+            staged = Path(folder) / "package"
+            _populate_case(args, source, staged)
+            _install_beside_reference(staged, destination)
+        print("Preserved figure_ref/original_figure.png. Verify the crop against the source.")
+    else:
+        _populate_case(args, source, destination)
+    print(destination)
+    print("Adapt every placeholder and case-specific contract before execution.")
+    return 0
 
+
+def _populate_case(args: argparse.Namespace, source: Path, destination: Path):
     destination.mkdir(parents=True)
     for directory in (("docs",) if args.delivery_profile == "evidence" else ()) + ("example_input", "example_output", "figure_ref"):
         (destination / directory).mkdir()
@@ -387,10 +444,6 @@ def create_case(args: argparse.Namespace) -> int:
             body = "\n\n".join(manual_sections(locale, False, replacements))
             report = destination / f"{args.plot_family}_{locale}.Rmd"
             report.write_text(header + body + "\n\n```{=html}\n" + theme.rstrip() + "\n```\n", encoding="utf-8")
-
-    print(destination)
-    print("Adapt every placeholder and case-specific contract before execution.")
-    return 0
 
 
 if __name__ == "__main__":
