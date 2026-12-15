@@ -893,6 +893,34 @@ class BudgetTests(unittest.TestCase):
                 "text_collision_audit": {"available": True, "collision_count": 0, "clipped_count": 0},
                 **extra}
 
+    def test_last_repair_window_defers_batch_sweeps_only_after_two_blocked_renders(self):
+        agent = self.agent
+        agent._budget = budget = StepBudget(stage="stage2_reconstruction", used=69)
+        names = lambda: {tool["function"]["name"] for tool in agent._planner_tools()}
+        budget.observe_layout(self._scored_review("one", "a"))
+        budget.used = 78
+        self.assertIn("probe_plot_parameters", names())
+        budget.used = 69
+        current = self._scored_review("two", "b")
+        budget.observe_layout(current)
+        self.assertIn("probe_plot_parameters", names())
+        budget.used = 70
+        active = names()
+        self.assertNotIn("probe_plot_parameters", active)
+        self.assertTrue({"run_job_script", "compare_label_layouts", "visual_critique_figures"} <= active)
+        approved = {**current, "blocking_defects": [], "convergence_status": "PASSED",
+                    "table_witness": {"ok": True}}
+        self.assertTrue(budget.observe_table_review(approved))
+        self.assertIn("probe_plot_parameters", names())
+        budget.observe_layout(self._scored_review("three", "c"))
+        self.assertIn("probe_plot_parameters", names())
+        budget.observe_layout(self._scored_review("four", "d"))
+        self.assertNotIn("probe_plot_parameters", names())
+        budget.observe_layout(self._scored_review("five", "e", ref="different"))
+        self.assertIn("probe_plot_parameters", names())
+        budget.observe_layout(self._scored_review("six", "f", count=0, ref="different"))
+        self.assertIn("probe_plot_parameters", names())
+
     def test_actual_glyph_contacts_get_one_bounded_repair_only_for_current_reviewed_type_issue(self):
         from agent.step_budget import PREVIEW_PDF, PREVIEW_PNG, REFERENCE_PNG
 
@@ -1202,11 +1230,15 @@ class BudgetTests(unittest.TestCase):
         review.parent.mkdir(parents=True)
         receipt = {"ok": True, "verdict": "NEEDS_REFINEMENT", "summary_zh": "s" * 600,
                    "expected_data_differences": ["different input"],
+                   "visual_candidate": {"regressions": ["连续减少 " + "m" * 100, "核对图层 " + "a" * 100]},
                    "blocking_defects": [{"id": f"V{n}", "priority": "medium", "region": "r" * 100,
                                          "fix_instruction": f"fix-{n} " + "x" * 800} for n in range(1, 11)]}
         review.write_text(json.dumps(receipt), encoding="utf-8")
         excerpt = _review_excerpt(json.dumps(receipt))
         handoff = repair_context(self.work.parent, "stage2_reconstruction")
+        for text in (excerpt, handoff):
+            self.assertIn("连续减少", text)
+            self.assertIn("核对图层", text)
         for n in range(1, 11):
             self.assertIn(f"fix-{n} ", excerpt)
             self.assertIn(f"fix-{n} ", handoff)

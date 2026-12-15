@@ -249,6 +249,20 @@ class StepBudget:
                     and not self.review_unavailable
                     and any(row.get("reported") for row in self.revisions.snapshot()[-1:]))
 
+    def defer_batch_probe(self) -> bool:
+        """Protect the final repair window from a multi-render config sweep.
+
+        Keep direct renders and layout comparisons available for diagnosis. A
+        resolved review (including a table check) restores the sweep at once.
+        """
+        if (self.stage != "stage2_reconstruction" or self.review_unavailable
+                or not self._reviewed_candidate or not all(self._reviewed_candidate)):
+            return False
+        chunk, _, _ = WINDOWS[self.stage]
+        last = self.revisions.snapshot()[-2:]
+        return (len(last) == 2 and all(row.get("reported") for row in last)
+                and self.repair_window(chunk + 1) <= chunk)
+
     def observe_table_review(self, review: dict) -> bool:
         """Replace the latest finding once. Extra evidence is not a new rendering."""
         candidate = self._review_candidate(review)

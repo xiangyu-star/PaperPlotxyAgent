@@ -12,7 +12,12 @@ _PDF = "example_output/preview.pdf"
 _REF = "figure_ref/original_figure.png"
 _BASE = {_PNG, _PDF, "backend_contract.json"}
 _SETS = [_BASE | {"main" + ext, "plot" + ext} for ext in (".R", ".py")]
-_DIMENSIONS = {"global_orientation_and_geometry": "整体几何", "tracks_and_layers_hierarchy": "图层"}
+_DIMENSIONS = {
+    "global_orientation_and_geometry": "整体几何", "tracks_and_layers_hierarchy": "图层",
+    "color_palette_and_opacity": "配色与透明度", "labels_and_typography": "文字排版",
+    "annotations_and_significance": "标注与显著性", "axes_ticks_and_line_weights": "坐标与线宽",
+    "cleanliness_and_no_corner_tag": "画面整洁度",
+}
 _LIMIT = 64 << 20
 
 
@@ -160,6 +165,8 @@ def _previous(folder: Path, index: int, record: dict) -> dict:
     # Keep the last draft for paired feedback and check a bounded history for slow drift.
     result, current = {}, record["stats"]
     best_count = None
+    check_collisions = True
+    last, most_text = None, None
     seen = set()
     for number in range(index - 1, max(0, index - 9), -1):
         candidate = folder / f"round_{number}" / "candidate"
@@ -181,16 +188,40 @@ def _previous(folder: Path, index: int, record: dict) -> dict:
         if not result:
             result = {"previous_round": number, "previous_path": f"_work/visual_audit/round_{number}/candidate",
                       "regressions": _regressions(stats, current)}
-            if (current.get("collision_count", 0) < 3
-                    or _regressions({"collision_count": stats.get("collision_count")}, current)):
-                break  # No cumulative signal is possible, or it is already reported.
-        elif (_collision_baseline(stats, current)
+            check_collisions = (current.get("collision_count", 0) >= 3 and not
+                                _regressions({"collision_count": stats.get("collision_count")}, current))
+            old, new = stats.get("total_labels"), current.get("total_labels")
+            if (type(old) is int and type(new) is int and 0 <= new < old <= 10000
+                    and not _regressions({"total_labels": old}, current)):
+                last = old
+            if not check_collisions and last is None:
+                break
+            continue
+        if (check_collisions and _collision_baseline(stats, current)
               and (best_count is None or stats["collision_count"] < best_count)):
             best_count = stats["collision_count"]
             result.update(baseline_round=number, baseline_path=f"_work/visual_audit/round_{number}/candidate")
+        if last is not None:
+            labels = stats.get("total_labels")
+            # Only trace a continuous decline. Compare coverage even when the
+            # older draft had collisions, never recommend adopting that PDF.
+            if type(labels) is not int or not last < labels <= 10000:
+                last = None
+            else:
+                last = labels
+                if _regressions({"total_labels": labels}, current):
+                    most_text = (number, labels)
+            if last is None and not check_collisions:
+                break
     if best_count is not None:
         drift = _regressions({"collision_count": best_count}, current)[0]
         result["regressions"].append(f"与第 {result['baseline_round']} 轮相比，{drift}")
+    if most_text:
+        number, labels = most_text
+        loss = _regressions({"total_labels": labels}, current)[0]
+        result["coverage_round"] = number
+        result["coverage_path"] = f"_work/visual_audit/round_{number}/candidate"
+        result["regressions"].append(f"自第 {number} 轮起连续减少，{loss}。仅比较覆盖范围，旧稿可能仍有重叠")
     if result.get("regressions"):
         result["advice"] = ("对照前稿和当前图，保留已验证的改进。若确认退步，参考前稿代码局部修复，"
                             "重新渲染并评审。旧稿及其评分不能用作本轮验收。")

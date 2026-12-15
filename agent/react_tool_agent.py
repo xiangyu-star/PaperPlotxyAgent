@@ -2244,7 +2244,7 @@ def build_default_registry(
 
     registry.register(
         name="probe_plot_parameters",
-        description="Check 1–6 visual overrides independently through plot --config. Uses fresh temporary copies, "
+        description="After reviewing the default plot, check 1–6 visual overrides independently through plot --config. Uses fresh temporary copies, "
                     "two identical baselines, then one render per named change. Use context to enable optional layers. "
                     "Avoid input/output paths, export-only and statistical options.",
         parameters={
@@ -2806,6 +2806,8 @@ def repair_context(case: Path, stage: str) -> str:
             if isinstance(review, dict):
                 tasks.append(str(review.get("summary_zh", ""))[:500])
                 tasks.extend(_review_fix_lines(review.get("blocking_defects"), 3000))
+                if drift := _draft_changes(review):
+                    tasks.append(drift)
                 if feedback == BLOCKED_VISUAL_REVIEW and review.get("ok") is True:
                     # visual_issue verified all three files and any table evidence.
                     # Reconstruct advice only. Do not seed progress, scores or release eligibility.
@@ -2928,6 +2930,20 @@ def _review_fix_lines(issues, allowance: int) -> list[str]:
     return lines
 
 
+def _draft_changes(review: dict) -> str:
+    """Keep measured losses visible when old tool observations are shortened."""
+    candidate = review.get("visual_candidate")
+    if not isinstance(candidate, dict) or not review.get("blocking_defects"):
+        return ""
+    changes = candidate.get("regressions")
+    if not isinstance(changes, list):
+        return ""
+    hints = [_short_review_text(item, 62) for item in changes[:10] if isinstance(item, str) and item.strip()]
+    if not hints:
+        return ""
+    return "同输入前稿对比，需复核。" + "。".join(hints[:2])
+
+
 def _review_excerpt(content: str) -> str:
     """Keep actionable evidence instead of retaining paths, hashes and a JSON tail."""
     try:
@@ -2949,7 +2965,10 @@ def _review_excerpt(content: str) -> str:
         matches = _short_review_text(typography["unique_matches"], 8)
         spread = _short_review_text(typography.get("ratio_range"), 30)
         lines.append(f"Equal-width type (generated/reference): median {ratio}, range {spread}, {matches} matches.")
-    lines.extend(_review_fix_lines(issues, 1000 if len(lines) > 2 else 1100))
+    if drift := _draft_changes(row):
+        lines.append(drift)
+    allowance = min(1100, 1400 - len("\n".join(lines)))
+    lines.extend(_review_fix_lines(issues, allowance))
     if row.get("expected_data_differences"):
         lines.append("Preserve supported data differences.")
     return "\n".join(lines)[:1460]
@@ -3334,9 +3353,10 @@ class ReActToolAgent:
         }.get(self._budget.stage, set())
         if self._budget.stage != "stage2_reconstruction":
             deferred.add("compare_label_layouts")
-            deferred.add("probe_plot_parameters")
             deferred.add("configure_membership_chords")
             deferred.add("randomize_membership_patterns")
+        if self._budget.stage != "stage2_reconstruction" or self._budget.defer_batch_probe():
+            deferred.add("probe_plot_parameters")
         offered = []
         for tool in tools:
             fn = tool["function"]

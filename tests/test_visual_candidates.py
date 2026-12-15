@@ -186,6 +186,42 @@ class CandidateTests(unittest.TestCase):
         self.assertEqual(third["previous_round"], 2)
         self.assertEqual(len(third["regressions"]), 1)
 
+    def test_gradual_label_loss_is_observed_even_after_collisions_clear(self):
+        for n, (count, collisions) in enumerate([(150, 21), (137, 6), (122, 1), (109, 0)], 1):
+            (self.package / self.png).write_bytes(str(n).encode())
+            result = self.save(n, labels=count, collisions=collisions)
+        self.assertEqual(result["previous_round"], 3)
+        self.assertEqual(result["coverage_round"], 1)
+        self.assertTrue((self.case / result["coverage_path"] / self.pdf).is_file())
+        self.assertIn("150 项减至 109 项", result["regressions"][0])
+        self.assertNotIn("baseline_path", result)
+        self.assertNotIn("verdict", result)
+
+    def test_label_recovery_and_missing_counts_interrupt_the_decline(self):
+        for n, count in enumerate([190, None, 120, 128, 115], 1):
+            (self.package / self.png).write_bytes(str(n).encode())
+            result = self.save(n, labels=count, collisions=0)
+            self.assertNotIn("coverage_round", result)
+        self.assertFalse(result["regressions"])
+
+    def test_other_review_dimensions_survive_while_better_text_is_retained(self):
+        dims = {"color_palette_and_opacity": 97, "labels_and_typography": 71,
+                "annotations_and_significance": 91, "axes_ticks_and_line_weights": 86,
+                "cleanliness_and_no_corner_tag": 100}
+        folder, first = self.review(1, collisions=20)
+        first["dimension_scores"].update(dims)
+        archive_candidate(self.package, folder, first)
+        (self.package / self.png).write_bytes(b"second")
+        folder, next_review = self.review(2, collisions=0)
+        next_review["dimension_scores"].update({**dims, "color_palette_and_opacity": 79,
+            "labels_and_typography": 95, "annotations_and_significance": 70,
+            "axes_ticks_and_line_weights": 68, "cleanliness_and_no_corner_tag": 81})
+        result = archive_candidate(self.package, folder, next_review)["visual_candidate"]
+        self.assertEqual(len(result["regressions"]), 4)
+        self.assertTrue(any("标注与显著性" in item for item in result["regressions"]))
+        self.assertFalse(any("文字排版" in item for item in result["regressions"]))
+        self.assertNotIn("verdict", result)
+
     def test_redirected_input_and_output_are_not_archived(self):
         outside = self.case / "unrelated"
         outside.mkdir()
