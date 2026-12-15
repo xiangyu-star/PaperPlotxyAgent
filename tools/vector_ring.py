@@ -1,0 +1,144 @@
+"""Conditional ring geometry read from a one-page vector drawing.
+
+A regular band of separately filled, equal-width cells can survive a poor
+bitmap downsample. Require the full size distribution of the current signed
+groups before comparing gaps. Do not infer identifiers or accept a drawing.
+"""
+from collections import Counter, defaultdict
+from pathlib import Path
+import math
+
+import numpy as np
+
+from tools.ring_sectors import allocation_profile
+from tools.radial_attachment import _alignment, _ray
+
+
+def _band(polygons, group_sizes):
+    # Each radial cell has two circular boundaries. A constant centre and
+    # two tight radii must explain all its vertices, not just bounding boxes.
+    centroids = np.array([pts.mean(axis=0) for pts in polygons])
+    origin = np.linalg.lstsq(np.c_[2 * centroids, np.ones(len(centroids))],
+                             (centroids ** 2).sum(axis=1), rcond=None)
+    if origin[2] != 3:
+        return None
+    x, y, _ = origin[0]
+    rs = np.hypot(*(centroids - [x, y]).T)
+    radius = float(np.median(rs))
+    if not 30 < radius <= 4000 or np.ptp(rs) > max(.06, .001 * radius):
+        return None
+    spans, boundaries = [], []
+    for points in polygons:
+        dx, dy = (points - [x, y]).T
+        r = np.hypot(dx, dy)
+        lo, hi = r.min(), r.max()
+        if (hi - lo < .08 or hi - lo > .2 * radius or
+                np.max(np.minimum(r - lo, hi - r)) > .04):
+            return None
+        angles = np.degrees(np.arctan2(dx, -dy))
+        angles = angles[0] + (angles - angles[0] + 180) % 360 - 180
+        left, right = float(angles.min()), float(angles.max())
+        spans.append(((left + right) / 2 % 360, left % 360, right % 360))
+        boundaries.append((lo, hi))
+    if np.max(np.ptp(boundaries, axis=0)) > .08:
+        return None
+    spans.sort()
+    centers, starts, ends = np.array(spans).T
+    widths = (ends - starts) % 360
+    tolerance = math.degrees(.025 / radius)
+    if (np.min(widths) <= tolerance * 4 or np.max(widths) > 30
+            or np.ptp(widths) > max(.02 * np.mean(widths), 2 * tolerance)):
+        return None
+    gaps = (np.roll(starts, -1) - ends) % 360
+    if not np.isclose(np.sum(widths + gaps), 360, atol=.01):
+        return None
+    # Fit the gap classes without moving any boundary to make the requested
+    # number of groups. The two large openings are a separate class.
+    ordered = np.sort(gaps)[:-2]
+    i = int(np.argmax(np.diff(ordered)))
+    short, long = ordered[:i+1], ordered[i+1:]
+    if (len(short) < 8 or len(long) < 4 or np.min(long) - np.max(short) < 4 * tolerance
+            or max(np.ptp(short), np.ptp(long)) > max(3 * tolerance, .1 * np.median(long))):
+        return None
+    breaks = gaps > (short[-1] + long[0]) / 2
+    group = np.roll(breaks, 1).cumsum() % int(breaks.sum())
+    if sorted(Counter(group).values()) != sorted(group_sizes):
+        return None
+    positions = [dict(start_deg=a, end_deg=b, center_deg=c, group_index=int(g))
+                 for (c, a, b), g in zip(spans, group)]
+    profile = allocation_profile({"positions": positions, "confidence": 1}, [radius, radius])
+    if not profile:
+        return None
+    return positions, profile, radius, (x, y)
+
+
+def vector_allocation(pdf: Path, names, signatures, rays, *, painted=None) -> dict:
+    """Measure separation and alignment, abstaining on uncertain or multiple bands."""
+    if not isinstance(pdf, Path) or not 24 <= len(names) == len(signatures) <= 3000:
+        return {}
+    try:
+        if (pdf.resolve(strict=True) != pdf or pdf.stat().st_nlink != 1
+                or not 0 < pdf.stat().st_size <= 16 << 20):
+            return {}
+        import pymupdf
+        by_style = defaultdict(list)
+        with pymupdf.open(pdf) as doc:
+            if doc.page_count != 1:
+                return {}
+            for path in doc[0].get_cdrawings():
+                parts = path["items"]
+                if (path["type"] not in ("f", "fs") or not 3 <= len(parts) <= 100
+                        or any(row[0] != "l" for row in parts) or path["fill_opacity"] < .2):
+                    continue
+                style = (path["fill"], path["fill_opacity"])
+                by_style[style].append(parts)
+        frequency = Counter(signatures)
+        match = None
+        for shapes in by_style.values():
+            if len(shapes) != len(names):
+                continue
+            polygons = [np.asarray([line[1] for line in lines] +
+                                   ([lines[-1][2]] if lines[0][1] != lines[-1][2] else [])) for lines in shapes]
+            located = _band(polygons, frequency.values())
+            if located:
+                if match:
+                    return {}
+                match = located
+        if not match:
+            return {}
+        positions, profile, radius, center = match
+        counts = [sum(n for sig, n in frequency.items() if (sum(sig) > 0) == side) for side in (True, False)]
+        groups = [sum((sum(sig) > 0) == side for sig in frequency) for side in (True, False)]
+        if profile["cells_per_side"] == counts and profile["groups_per_side"] == groups:
+            assignment = "positive_first"
+        elif profile["cells_per_side"] == counts[::-1] and profile["groups_per_side"] == groups[::-1]:
+            assignment = "nonpositive_first"
+        else:
+            assignment = "different_partition"
+        if counts == counts[::-1] and groups == groups[::-1] and assignment != "different_partition":
+            assignment = "symmetric"
+        report = {k: v for k, v in profile.items() if k in (
+            "break_centres_deg", "cells_per_side", "groups_per_side", "observed_offset_from_opposite_deg",
+            "cell_count_term_deg", "group_gap_term_deg", "residual_deg")}
+        report["count_partition"] = assignment
+        identifiers = [v.replace("\u2212", "-") for v in names]
+        if len(set(identifiers)) != len(names):
+            return report
+        # Treat each extraction as a whole. Do not combine partial readings
+        # or choose the more flattering result when both are measurable.
+        basis = "pdf_lines"
+        if painted and not (rays and all(len(rays.get(k, ())) == 1 for k in identifiers)):
+            rays = defaultdict(list)
+            basis = "paint_runs"
+            for run in painted:
+                if (angle := _ray(run, center)) is not None:
+                    rays[run["text"].replace("\u2212", "-")].append(angle)
+        if rays and all(len(rays.get(k, ())) == 1 for k in identifiers):
+            measured = [(rays[k][0], sig) for k, sig in zip(identifiers, signatures)]
+            fit = _alignment(positions, measured, min(radius / .025, 10000))
+            if fit:
+                report["conditional_name_alignment"] = {"text_basis": basis, **fit}
+        return report
+    except (OSError, KeyError, RuntimeError, ImportError, AttributeError, TypeError, ValueError, IndexError,
+            ArithmeticError, np.linalg.LinAlgError):
+        return {}

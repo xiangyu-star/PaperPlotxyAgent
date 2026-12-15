@@ -12,6 +12,19 @@ import numpy as np
 from PIL import Image
 
 
+def _ray(run, center):
+    """Infer a ray from the text baseline, retaining inward-facing labels."""
+    x0, y0, x1, y1 = run["bbox"]
+    x, y = (x0 + x1) / 2 - center[0], (y0 + y1) / 2 - center[1]
+    dx, dy = run["dir"]
+    if not all(map(math.isfinite, (x, y, dx, dy))) or math.hypot(x, y) < 1:
+        return None
+    dot = x * dx + y * dy
+    if not abs(dot) > .99 * math.hypot(x, y) * math.hypot(dx, dy):
+        return None
+    return (math.degrees(math.atan2(dx, -dy)) + 180 * (dot < 0)) % 360
+
+
 def _alignment(positions, pattern_rays, radius):
     n = len(pattern_rays)
     if (not 24 <= n <= 3000 or len(positions) != n or not 100 <= radius <= 10000

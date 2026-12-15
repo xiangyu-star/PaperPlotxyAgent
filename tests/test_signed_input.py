@@ -50,8 +50,11 @@ class SignedInputTests(unittest.TestCase):
         (out / "copied.tsv").write_text(self.body)
         pdf = out / "preview.pdf"
         pdf.touch()
-        result = membership_evidence(pdf, ["Private0", "Private0", "Private2", "Private1a", "NS"])
+        result = membership_evidence(pdf, ["Private0", "Private0", "Private2", "Private1a", "NS"],
+                                     painted=[{"text": f"Private{i}"} for i in range(20)])
         self.assertEqual(result["names_matched_in_pdf"], 2)
+        self.assertEqual(result["names_matched_in_paint_runs"], 20)
+        self.assertNotIn("Private", repr(result))
         self.assertEqual(result["input_signed_links"], 36)
         self.assertFalse(result["link_coordinates_checked"])
         self.assertNotIn("exported_signed_links", result)
@@ -86,6 +89,43 @@ class SignedInputTests(unittest.TestCase):
         self.assertFalse(signed_input(self.data))
         self.counts.unlink()
         self.matrix.write_text(content)
+        self.assertFalse(signed_input(self.data))
+
+    def test_larger_selection_requires_complete_displayed_pairs_and_an_independent_matrix(self):
+        from tools.signed_input import layout_options
+        self.counts.unlink()
+        items = [("up", "up")] * 7 + [("down", "down")] * 6 + [("", "down")] * 2
+        wide = "feature\tSource A\tType B+\n" + "".join(
+            f"Unit{i}\t{a}\t{b}\n" for i, (a, b) in enumerate(items))
+        header = "source\tfeature\tdirection\n"
+        long = header + "".join(f"{key}\tUnit{i}\t{v}\n" for i, signs in enumerate(items)
+                                for key, v in zip(("Source A", "Type B+"), signs) if v)
+        # The larger table can exceed the ordinary annotation scan limit.
+        all_rows = long + "".join(f"Type B+\tOther{j}\tup\n" for j in range(8100))
+        self.matrix.write_text(wide)
+        subset = self.data / "visible.tsv"
+        subset.write_text(long)
+        self.assertFalse(signed_input(self.data))
+        self.counts.write_text(all_rows)
+        report = signed_input(self.data)
+        self.assertEqual(report["nested_selection_rows"], 8128)
+        self.assertEqual(report["input_signed_links"], 28)
+        self.assertEqual(report["items_by_net_sign"], [7, 8])
+        self.assertTrue(report["directions_cross_checked"])
+        self.assertIn("Confirm", layout_options(report))
+        self.assertNotIn("Other", str(report))
+        for content in (long, all_rows.replace("Unit4\tup", "Unit4\tdown", 1),
+                        all_rows + "Source A\tUnit14\tup\n", all_rows + "Source A\tUnit0\tup\n"):
+            self.counts.write_text(content)
+            self.assertFalse(signed_input(self.data))
+        self.counts.write_text(all_rows)
+        for content in (wide.replace("\t\tdown", "\tunknown\tdown"),
+                        wide.replace("Unit1\tup", "Unit1\tdown"), wide.replace("Unit1\t", "Unit2\t")):
+            self.matrix.write_text(content)
+            self.assertFalse(signed_input(self.data))
+        self.matrix.write_text(wide)
+        other = self.data / "ambiguous.tsv"
+        other.write_text(long)
         self.assertFalse(signed_input(self.data))
 
     def test_current_input_only_is_profiled_after_a_script_writes_it(self):

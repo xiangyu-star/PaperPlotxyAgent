@@ -2039,14 +2039,15 @@ def build_default_registry(
                 table_reviews.add(table_candidate)
             # A finite, local type comparison follows the independent review.
             # Never submit proof pages to the critic or transfer an approval.
-            if (review.get("verdict") == "NEEDS_REFINEMENT" and review.get("reference_extent") == "complete"
+            if (review.get("verdict") == "NEEDS_REFINEMENT"
+                    and review.get("reference_extent") in ("complete", "unavailable")
                     and gen_p == _active_case() / "package" / PREVIEW_PNG
                     and ref_p == _active_case() / "package" / REFERENCE_PNG
                     and out_p == key[0] / "visual_audit" and key[0] not in layout_proofs
                     and isinstance(review.get("text_collision_audit"), dict)
                     and review["text_collision_audit"].get("membership_coverage")):
-                layout_proofs.add(key[0])
-                trials = blocked_layout_trials(key[0], bridge.skill_dir, review, _find_rscript(), _analysis_env(r=True))
+                trials = blocked_layout_trials(key[0], bridge.skill_dir, review, _find_rscript(),
+                                               _analysis_env(r=True), attempted=layout_proofs)
                 if trials:
                     return {"layout_proofs": trials, **review}
         return review

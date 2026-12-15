@@ -13,7 +13,8 @@ import re
 from tools.layer_evidence import _tables
 from tools.membership_layout_check import declared_projection, primary_matrix
 from tools.membership_paths import ribbon_evidence
-from tools.signed_input import signed_input
+from tools.radial_attachment import _ray
+from tools.signed_input import paint_counts, signed_input
 
 
 _ITEMS = {"item", "member", "feature", "gene", "gene_symbol", "symbol", "item_id"}
@@ -227,7 +228,7 @@ def _export_marks(edge_table, edges, exports):
     return options[0] if len(options) == 1 else {}
 
 
-def _summarize(edges, marks, actual, labels, export_marks=None):
+def _summarize(edges, marks, actual, labels, export_marks=None, painted=None):
     items = defaultdict(set)
     for (item, source), sign in edges.items():
         items[item].add((source, sign))
@@ -242,6 +243,7 @@ def _summarize(edges, marks, actual, labels, export_marks=None):
               "names_matched_in_pdf": len(distinct & printed.keys()),
               "exported_signed_links": len(actual),
               "signed_links_matched_in_export": sum(actual.get(k) == v for k, v in edges.items())}
+    counts.update(paint_counts(distinct, painted))
     symbols = marks or export_marks
     if (symbols and not any(_MARK.fullmatch(v) for v in distinct)
             and all(not v or _MARK.fullmatch(v) for v in symbols.values())):
@@ -250,19 +252,6 @@ def _summarize(edges, marks, actual, labels, export_marks=None):
         counts["input_marked_patterns" if marks else "export_marked_patterns"] = sum(supplied.values())
         counts.update(pdf_mark_strings=sum(measured.values()), mark_counts_agree=(supplied == measured))
     return counts
-
-
-def _ray(run, center):
-    """Infer a ray from the text baseline, retaining inward-facing labels."""
-    x0, y0, x1, y1 = run["bbox"]
-    x, y = (x0 + x1) / 2 - center[0], (y0 + y1) / 2 - center[1]
-    dx, dy = run["dir"]
-    if not all(map(math.isfinite, (x, y, dx, dy))) or math.hypot(x, y) < 1:
-        return None
-    dot = x * dx + y * dy
-    if not abs(dot) > .99 * math.hypot(x, y) * math.hypot(dx, dy):
-        return None
-    return (math.degrees(math.atan2(dx, -dy)) + 180 * (dot < 0)) % 360
 
 
 def _angular_evidence(exports, edges, marks, runs, center):
@@ -333,17 +322,17 @@ def _angular_evidence(exports, edges, marks, runs, center):
     return result
 
 
-def _input_coverage(pdf, labels, runs, center, expected_edges=None):
+def _input_coverage(pdf, labels, runs, center, expected_edges=None, painted=None):
     rays = defaultdict(list)
     if runs and center is not None:
         for run in runs:
             if (bearing := _ray(run, center)) is not None:
                 rays[_label_key(run["text"])].append(bearing)
-    return signed_input(pdf.parent.parent / "example_input", labels, rays=rays,
-                        preview=pdf.with_suffix(".png"), expected_edges=expected_edges)
+    return signed_input(pdf.parent.parent / "example_input", labels, rays=rays, pdf=pdf,
+                        preview=pdf.with_suffix(".png"), expected_edges=expected_edges, painted=painted)
 
 
-def membership_evidence(pdf: Path, labels: list[str], *, runs=None, center=None) -> dict:
+def membership_evidence(pdf: Path, labels: list[str], *, runs=None, center=None, painted=None) -> dict:
     """Return bounded aggregate diagnostics only for a comparable pair of tables."""
     try:
         pdf = pdf.absolute()
@@ -357,7 +346,7 @@ def membership_evidence(pdf: Path, labels: list[str], *, runs=None, center=None)
         if not links:
             # Copied result matrices do not attest to rendered edges. We can
             # still measure names on the page against a corroborated input.
-            return _input_coverage(pdf, labels, runs, center)
+            return _input_coverage(pdf, labels, runs, center, painted=painted)
         if len(links) != 1:
             return {}
         edge_table, actual = links[0]
@@ -395,7 +384,7 @@ def membership_evidence(pdf: Path, labels: list[str], *, runs=None, center=None)
             if common < .8 * max(len(edges), len(actual)):
                 return {}
         export_marks = _export_marks(edge_table, actual, exports) if exact and not marks else {}
-        summary = _summarize(edges, marks, actual, labels, export_marks)
+        summary = _summarize(edges, marks, actual, labels, export_marks, painted)
         if summary and exact:
             try:
                 ends = _endpoint_evidence(exports, inputs, edge_table, package)
@@ -406,19 +395,24 @@ def membership_evidence(pdf: Path, labels: list[str], *, runs=None, center=None)
                 paths = ribbon_evidence(pdf, edge_table)
                 if paths:
                     summary["pdf_ribbons"] = paths
-        if summary and exact and runs and center is not None:
+        if summary and exact:
             try:
-                check = _angular_evidence(exports, edges, marks, runs, center)
+                check = _angular_evidence(exports, edges, marks, runs, center) if runs and center is not None else {}
             except (KeyError, TypeError, ValueError, IndexError, ArithmeticError):
                 check = {}
             if check:
                 summary["angular_alignment"] = check
+                if painted:
+                    trace = _angular_evidence(exports, edges, marks, painted, center)
+                    if trace and trace != check:
+                        summary["painted_angular_alignment"] = trace
             else:
                 # A matching long edge export need not include slot angles.
                 # It must not suppress the independent PNG-to-PDF check.
-                extra = _input_coverage(pdf, labels, runs, center, expected_edges=edges)
+                extra = _input_coverage(pdf, labels, runs, center, expected_edges=edges, painted=painted)
                 for name in ("conditional_grid_alignment", "matched_direction_counts", "equal_total_item_width",
-                             "input_item_weight", "input_endpoint_examples"):
+                             "input_item_weight", "input_endpoint_examples", "nested_selection_rows",
+                             "pdf_cell_allocation", "items_by_net_sign", "whole_source_counts"):
                     if name in extra:
                         summary[name] = extra[name]
         return summary

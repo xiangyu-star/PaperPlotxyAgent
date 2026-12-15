@@ -82,3 +82,16 @@ class PdfTextDirections(unittest.TestCase):
         runs = list(_baseline_runs(line, (1, 0), _trace_directions(Overprint())))
         self.assertEqual(len(runs), 1)
         self.assertEqual(runs[0][-1]["_dir"], (1, 0))
+
+    def test_separate_paint_counts_exclude_title_pieces_overprints_and_hidden_text(self):
+        with pymupdf.open() as doc:
+            p = doc.new_page()
+            p.insert_text((31, 35), "Title ", fontsize=11)
+            offset = pymupdf.get_text_length("Title ", fontsize=11)
+            p.insert_text((31+offset, 35), "Member", fontsize=11, fontname="heit")
+            p.insert_text((31, 75), "Other", fontsize=7, render_mode=2)
+            p.insert_text((31, 95), "Hidden", fontsize=7, render_mode=3)
+            p.insert_text((31, 105), "Invisible", fontsize=7, fill_opacity=0)
+            painted = []
+            self.assertEqual(_trace_directions(p, painted), _trace_directions(p))
+            self.assertEqual([r["text"] for r in painted], ["Other"])

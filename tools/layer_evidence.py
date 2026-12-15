@@ -22,7 +22,8 @@ _STAT = re.compile(r"(?:p(?:(?:[._][a-z0-9]+){1,5}|adj|val(?:ue)?)?|q(?:_?value)
 _LIMIT = 1 << 20
 
 
-def _tables(base: Path, *, derived: bool = False, display_columns: bool = False):
+def _tables(base: Path, *, derived: bool = False, display_columns: bool = False,
+            row_limit: int = 8000):
     column = _DISPLAY_COLUMN if display_columns else _NAME
     folders = [base]
     remaining, visited = 8 * _LIMIT, 0
@@ -55,7 +56,7 @@ def _tables(base: Path, *, derived: bool = False, display_columns: bool = False)
                     continue
                 rows = []
                 for row in reader:
-                    if len(row) != len(fields) or len(rows) >= 8000:
+                    if len(row) != len(fields) or len(rows) >= min(20000, row_limit):
                         break
                     rows.append(row)
                 else:

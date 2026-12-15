@@ -214,20 +214,89 @@ def _long_edges(fields, rows, counts):
     return result
 
 
-def signed_input(folder: Path, labels=None, *, rays=None, preview=None, expected_edges=None) -> dict:
+def _corroborated_subset(tables):
+    """A signed matrix and matching subset can witness a larger selection table.
+
+    Require the full induced set for every displayed identifier. A numerically
+    similar comparison, a single edge list, or blanks alone cannot do so.
+    """
+    lists = []
+    for _, fields, rows in tables:
+        indices = [_one(fields, options) for options in (_ID, _SOURCE, {"direction", "sign"})]
+        if None in indices:
+            continue
+        if len(lists) >= 2:
+            return None
+        edges = {}
+        for r in rows:
+            item, source, raw = (r[i] for i in indices)
+            key = item, source
+            side = _side(raw)
+            if (key in edges or not side or any(not v or v.casefold() in {"na", "null"} or v != v.strip()
+                                                for v in key)):
+                return None
+            edges[key] = side
+        lists.append((fields, rows, edges))
+    if len(lists) != 2:
+        return None
+    (fields, selected, subset), (_, _, full) = sorted(lists, key=lambda t: len(t[1]))
+    items = {item for item, _ in subset}
+    sources = {key for _, key in full}
+    if (not 2 <= len(sources) <= 12 or not 12 <= len(items) <= 5000 or len(full) == len(subset)
+            or subset != {k: v for k, v in full.items() if k[0] in items}):
+        return None
+    matrices = [(cols, records, i) for _, cols, records in tables
+                if (i := _one(cols, _ID)) is not None and sources <= set(cols)
+                and cols[i] not in sources and len(records) == len(items)]
+    if len(matrices) != 1:
+        return None
+    header, rows, idx = matrices[0]
+    if items != {r[idx] for r in rows}:
+        return None
+    keys = [k for k in header if k in sources]
+    for row in rows:
+        for key in keys:
+            value = row[header.index(key)]
+            observed = 0 if value.casefold() in {"", "0", "na", "absent"} else _side(value)
+            if observed != subset.get((row[idx], key), 0):
+                return None
+    counts = [Counter((source, v) for (_, source), v in tab.items()) for tab in (full, subset)]
+    if len(counts[0]) != 2 * len(keys):
+        return None
+    totals = {k: (n, counts[1][k]) for k, n in counts[0].items()}
+    result = _long_edges(fields, selected, (keys, totals))
+    if result:
+        result[-1].update(directions_cross_checked=True, nested_selection_rows=len(full))
+    return result
+
+
+def paint_counts(identifiers, painted):
+    """Count whole draw operations only. This does not imply readable or correctly located text."""
+    if not painted or len(painted) > 10000:
+        return {}
+    values = Counter(r["text"].strip().replace("\u2212", "-") for r in painted)
+    return {"names_matched_in_paint_runs": len(identifiers & values.keys()),
+            "names_repeated_in_paint_runs": sum(values[k] > 1 for k in identifiers)}
+
+
+def signed_input(folder: Path, labels=None, *, rays=None, preview=None, pdf=None, expected_edges=None,
+                 painted=None) -> dict:
     """Abstain on multiple candidate tables or ambiguous directional coding."""
     try:
-        tables = list(_tables(folder, display_columns=True))
+        tables = list(_tables(folder, display_columns=True, row_limit=20000))
         counts = [v for _, fields, rows in tables if (v := _source_counts(fields, rows))]
         long_counts = [v for _, fields, rows in tables if (v := _long_counts(fields, rows))]
-        if len(counts) + len(long_counts) != 1:
+        if len(counts) + len(long_counts) > 1:
             return {}
         if counts:
             candidates = [result for _, fields, rows in tables
                           if (result := _directions(fields, rows, counts[0], tables))]
-        else:
+        elif long_counts:
             candidates = [result for _, fields, rows in tables
                           if (result := _long_edges(fields, rows, long_counts[0]))]
+        else:
+            nested = _corroborated_subset(tables)
+            candidates = [nested] if nested else []
         if len(candidates) != 1:
             return {}
         names, signs, keys, diagnostics = candidates[0]
@@ -243,9 +312,16 @@ def signed_input(folder: Path, labels=None, *, rays=None, preview=None, expected
             if len(identifiers) != len(names):
                 return {}
             printed = {k.strip().replace("\u2212", "-") for k in labels}
+            diagnostics.update(paint_counts(identifiers, painted))
             diagnostics.update(names_matched_in_pdf=len(identifiers & printed),
                                link_coordinates_checked=False)
-            if rays and identifiers <= printed:
+            if pdf is not None:
+                from tools.vector_ring import vector_allocation
+                allocation = vector_allocation(pdf, names, signs, rays, painted=painted)
+                if allocation:
+                    diagnostics["pdf_cell_allocation"] = allocation
+            if (rays and identifiers <= printed
+                    and not diagnostics.get("pdf_cell_allocation", {}).get("conditional_name_alignment")):
                 if placement := grid_attachment(preview, rays, names, signs):
                     diagnostics["conditional_grid_alignment"] = placement
         return diagnostics
@@ -283,7 +359,10 @@ def layout_options(report: dict) -> str:
               "with the author's final call before using settings.endpoint_examples. "
               if report.get("input_endpoint_examples") else
               "Compute widths at each observed degree from the author's final call. ")
-    return ("The signed memberships and source counts reconcile. This does not establish the chart type. "
+    basis = ("Each displayed association reconciles with a matrix and a strictly larger selection table. "
+             "Confirm the larger table supplies the source counts. "
+             if report.get("nested_selection_rows") else "The signed memberships and source counts reconcile. ")
+    return (basis + "This does not establish the chart type. "
             + detail + "For two source banks and equal total item widths, first render a full candidate with "
             "configure_membership_chords(settings=...) on an empty scaffold, before hand-writing the controls. "
             "It includes editable R functions, 100 controls, fixed-angle label packing, both endpoint tables "

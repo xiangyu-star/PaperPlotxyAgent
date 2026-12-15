@@ -95,15 +95,18 @@ def _clean(path: Path, expected: int, narrow: bool):
             "group_marks_in_place": rays.get("marked_groups_in_place")}
 
 
-def blocked_layout_trials(work: Path, skill: Path, review: dict, rscript: str, env: dict) -> dict:
+def blocked_layout_trials(work: Path, skill: Path, review: dict, rscript: str, env: dict,
+                          *, attempted=None) -> dict:
     """Measure alternatives, returning at most two small changesets. Never run job code."""
     try:
+        extent = review.get("reference_extent")
         if (not rscript or not review.get("ok") or review.get("verdict") != "NEEDS_REFINEMENT"
-                or review.get("reference_extent") != "complete" or not review.get("blocking_defects")
+                or extent not in ("complete", "unavailable") or not review.get("blocking_defects")
+                or (attempted is not None and work in attempted)
                 or work.name != "_work" or work.resolve(strict=True) != work):
             return {}
         audit = review["text_collision_audit"]
-        ring = audit["radial_capacity"]
+        ring = audit.get("radial_capacity", {})
         count = audit["membership_coverage"]["input_items"]
         if (type(count) is not int or not 24 <= count <= 900 or not audit.get("available")
                 or not (audit["clipped_count"] or audit["collision_count"]
@@ -123,7 +126,11 @@ def blocked_layout_trials(work: Path, skill: Path, review: dict, rscript: str, e
         if (spec["parameters"] != controls or backend._read(active / "main.R") != backend._main(controls)
                 or defaults["label_mode"] != "all" or not defaults["show_marks"]):
             return {}
-        variants = _variants(defaults, review["metrics"].get("ring_geometry", {}).get("fidelity"))
+        # A missing source-context crop cannot justify changing framing.
+        # Label clearance can still be tested against this page in isolation.
+        fidelity = (review.get("metrics", {}).get("ring_geometry", {}).get("fidelity")
+                    if extent == "complete" else None)
+        variants = _variants(defaults, fidelity)
         members = backend._read(active / "example_input/members.tsv")
         if (not primary_matrix(active, members.splitlines()[0].split("\t"))
                 or len(members.splitlines()) != count + 1):
@@ -142,6 +149,8 @@ def blocked_layout_trials(work: Path, skill: Path, review: dict, rscript: str, e
                 (pkg / file).write_text(json.dumps(data, allow_nan=False), encoding="utf8")
             (pkg / "profile.R").write_text(profile, encoding="utf8")
             (pkg / "proof.R").write_text(_PROOF, encoding="utf8")
+            if attempted is not None:
+                attempted.add(work)  # Only a real proof uses this case's single attempt.
             result = run_script([rscript, "--vanilla", "proof.R"], timeout=30, cwd=str(pkg), env=env)
             if result.returncode:
                 return {}

@@ -769,6 +769,26 @@ def critique_figure_pair(
                 "individual cells. For any proposed reflow, check its feasibility at the current data "
                 "density with the required labels, original ordering, readable sizes and zero collisions.")
         if text_audit.get("membership_coverage"):
+            if "names_matched_in_paint_runs" in text_audit["membership_coverage"]:
+                user_prompt += (
+                    "\nCompare names_matched_in_pdf (extracted lines) with names_matched_in_paint_runs "
+                    "(separately painted words). Adjacent words can merge in extraction, while styled "
+                    "words can split across paint operations. A match in either channel is not proof of "
+                    "legibility or placement. Do not diagnose omitted items from a lower extraction count. "
+                    "Check overlap, glyph contact, clips, repeated headings and the independent angular "
+                    "checks, including painted_angular_alignment when present.")
+            if text_audit["membership_coverage"].get("pdf_cell_allocation"):
+                user_prompt += (
+                    "\npdf_cell_allocation measures equal-width vector cells with the current input's "
+                    "group-size distribution. Breaks run clockwise from the one nearest north. "
+                    "count_partition compares the two cell and group counts with positive versus "
+                    "nonpositive signed sums, not identities. If the partition is supported and residual_deg "
+                    "is near zero, report the centre displacement explained by the cell_count_term_deg and "
+                    "group_gap_term_deg as a data difference. Do not block on this displacement or force "
+                    "opposite openings. Check the actual start, widths, ordering and layers independently. "
+                    "conditional_name_alignment assumes one label per cell in unchanged cyclic order. "
+                    "A missing fit is inconclusive. A larger nested_selection_rows table is a candidate "
+                    "selection set; it does not establish the upstream method.")
             if text_audit["membership_coverage"].get("pdf_ribbons"):
                 user_prompt += (
                     "\npdf_ribbons measures filled paths in the current vector PDF, using the two exported "

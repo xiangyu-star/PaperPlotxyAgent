@@ -66,6 +66,15 @@ class MembershipEvidenceTests(unittest.TestCase):
         self.items.write_text(self.items.read_text().replace("\t-1\t-1\t0\tNS", "\tNA\t-1\t0\tNS", 1))
         self.assertEqual(membership_evidence(self.pdf, labels), {})
 
+    def test_paint_count_does_not_overwrite_extraction_or_imply_placement(self):
+        painted = [{"text": n.replace("-", "−")} for n in self.names + self.names[:1]]
+        summary = membership_evidence(self.pdf, self.names[:21], painted=painted)
+        self.assertEqual(summary["names_matched_in_pdf"], 21)
+        self.assertEqual(summary["names_matched_in_paint_runs"], 30)
+        self.assertEqual(summary["names_repeated_in_paint_runs"], 1)
+        self.assertNotIn("angular_alignment", summary)
+        self.assertNotIn("Private", str(summary))
+
     def test_angular_alignment_detects_swaps_despite_unchanged_name_and_mark_counts(self):
         def ray(value, angle, *, inward=False, offset=0):
             theta = math.radians(angle)

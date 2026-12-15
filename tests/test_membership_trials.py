@@ -92,6 +92,31 @@ class LayoutProofs(unittest.TestCase):
         self.assertIn("Local type proofs", brief)
         self.assertIn("Rerender", brief)
 
+    def test_missing_context_never_drives_framing_and_only_a_real_proof_is_charged(self):
+        tried = set()
+        def check(extent, clipped):
+            audit = dict(self.review["text_collision_audit"], clipped_count=clipped)
+            audit.pop("radial_capacity")
+            review = dict(self.review, reference_extent=extent, text_collision_audit=audit)
+            return blocked_layout_trials(self.work, LIB, review, "Rscript", {}, attempted=tried)
+
+        def inspect(cmd, **kwargs):
+            variants = json.loads((Path(kwargs["cwd"]) / "variants.json").read_text())
+            self.assertTrue(variants)
+            self.assertFalse(any("body_radius" in p for p in variants))
+            raise subprocess.TimeoutExpired("proof", 1)
+
+        with patch("tools.membership_trials.run_script", side_effect=inspect) as run:
+            for extent in ("incomplete", "uncertain", None):
+                self.assertFalse(check(extent, 1))
+            self.assertFalse(check("complete", 0))
+            run.assert_not_called()
+            self.assertFalse(tried)
+            self.assertFalse(check("unavailable", 1))
+            self.assertEqual(tried, {self.work})
+            self.assertFalse(check("complete", 1))
+            run.assert_called_once()
+
     def test_incomplete_ink_coverage_or_a_single_displaced_name_disqualifies_a_proof(self):
         coverage = {"input_items": 288, "names_matched_in_pdf": 288, "angular_alignment": {
             "name_rays_in_own_slot": 288, "marked_groups_in_place": 4}, "input_marked_patterns": 4,

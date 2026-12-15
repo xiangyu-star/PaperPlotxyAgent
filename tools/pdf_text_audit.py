@@ -196,7 +196,54 @@ def _is_numeric_tick(text: str) -> bool:
 _SAME_DIRECTION = math.cos(math.radians(0.25))
 
 
-def _trace_directions(page) -> dict:
+def _isolated_paint_runs(spans):
+    """Exclude adjacent style pieces of one phrase, not tightly packed rotated words.
+
+    A title can contain an italic item followed by a superscript. Its middle
+    fragment is not an independent occurrence of that item's label.
+    """
+    isolated, previous = [], None
+    seen, joined = set(), set()
+    for span in spans:
+        chars = span["chars"]
+        if (not chars or span.get("type") not in (0, 1) or not span.get("opacity", 0) > 0
+                or not 0 < span.get("size", 0) or len(chars) > 2048):
+            previous = None
+            continue
+        text = "".join(chr(c[0]) for c in chars).strip()
+        if not text:
+            continue
+        direction = tuple(span["dir"])
+        origin = tuple(chars[0][2])
+        stamp = text, direction, origin, tuple(chars[-1][2])
+        if stamp in seen:  # fill plus stroke
+            continue
+        seen.add(stamp)
+        x, y = origin
+        ux, uy = direction
+        if not all(math.isfinite(v) for v in (x, y, ux, uy, *span["bbox"])):
+            previous = None
+            continue
+        if previous:
+            p, q = previous["dir"]
+            if ux*p + uy*q > _SAME_DIRECTION:
+                _, _, (a, b), box, *_ = previous["chars"][-1]
+                em = max(previous["size"], span["size"])
+                step = (x-a)*p + (y-b)*q
+                shift = abs((x-a)*q - (y-b)*p)
+                # Two separate radial labels can be almost collinear and
+                # even touch. Require a shared baseline or a size change.
+                script = min(previous["size"], span["size"]) < .9*em
+                inline = (abs(ux*q - uy*p) < .0006 and shift < .015*em)
+                if (0 < step <= math.hypot(box[2]-box[0], box[3]-box[1]) + .36*em
+                        and (inline or (script and shift <= .74*em))):
+                    joined.update((len(isolated)-1, len(isolated)))
+        previous = span
+        isolated.append({"text": text, "dir": direction, "bbox": tuple(span["bbox"])})
+    return [run for i, run in enumerate(isolated) if i not in joined]
+
+
+def _trace_directions(page, painted=None) -> dict:
     """Recover individual baselines lost when rawdict coalesces nearby text.
 
     Keep rawdict's character bounds and reading order. A trace may include
@@ -204,7 +251,8 @@ def _trace_directions(page) -> dict:
     """
     directions = {}
     try:
-        for span in page.get_texttrace():
+        spans = page.get_texttrace()
+        for span in spans:
             dx, dy = span["dir"]
             length = math.hypot(dx, dy)
             if not length:
@@ -216,6 +264,11 @@ def _trace_directions(page) -> dict:
                     directions[key] = None  # Ambiguous overprint, use the raw line.
     except (AttributeError, RuntimeError, TypeError, ValueError, KeyError):
         return {}
+    if painted is not None and 0 < len(spans) <= 10000:
+        try:
+            painted.extend(_isolated_paint_runs(spans))
+        except (KeyError, IndexError, TypeError, ValueError, OverflowError):
+            pass  # Optional evidence must not alter the geometric audit.
     return directions
 
 
@@ -589,7 +642,8 @@ def audit_pdf_text_collisions(
         page = doc[0]
         pw, ph = float(page.rect.width), float(page.rect.height)
         raw = _page_text(page, fitz, raw=True)
-        trace_dirs = _trace_directions(page)
+        painted = []
+        trace_dirs = _trace_directions(page, painted)
         clip_coverage = {}
         internal_clips = inspect_text_clips(page, fitz, coverage=clip_coverage)
         try:
@@ -711,8 +765,12 @@ def audit_pdf_text_collisions(
                                   "top": round(y0, 2), "bottom": round(ph - y1, 2)},
         }
     capacity = radial_capacity(labels, hits, pw, ph)
-    matching = membership_evidence(pdf_p, [item["text"] for item in labels],
-                                   runs=labels, center=capacity.get("center_pt_xy")) if capacity else {}
+    # Tangential titles and crowded labels can defeat a common baseline fit.
+    # A separate vector-cell check can still distinguish spacing from data.
+    oblique = sum(min(abs(v) for v in item["dir"]) > .04 for item in labels)
+    matching = (membership_evidence(pdf_p, [item["text"] for item in labels],
+                                    runs=labels, center=capacity.get("center_pt_xy"), painted=painted)
+                if capacity or oblique >= 24 else {})
     if capacity and len(collisions) <= 12:
         # A cheap broad-phase pass has already located the ring. Only inspect
         # actual ink when isolated descender contacts could change the diagnosis.
