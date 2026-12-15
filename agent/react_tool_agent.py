@@ -62,6 +62,7 @@ from tools.published_panel import LABEL_FIELDS, measure_panel, pdf_labels
 from tools.parameter_bindings import r_lookup_hints
 from tools.plot_calls import PlotCallHistory
 from tools.mark_granularity import geometry_hint
+from tools.layer_evidence import layer_evidence
 from tools.reference_resolution import resolution_choices
 from tools.reference_outline import outline_issues, parameter_table_issues, reference_outline
 from tools.visual_critic import critique_figure_pair, orientation_check
@@ -1361,6 +1362,9 @@ def build_default_registry(
                 # Advise on the same render, before time is spent composing manuals.
                 # An unfinished or invalid contract must not turn a valid run into a tool error.
                 package = pdf.parent.parent
+                disconnected = layer_evidence(package)
+                if disconnected:
+                    diagnostics["layer_evidence"] = disconnected
                 if registry.allow_published_geometry:
                     try:
                         tiles = geometry_hint(package)
@@ -1491,10 +1495,15 @@ def build_default_registry(
             "stderr": res["stderr"][:2000],
         }
 
-    def _membership_backend(settings: dict | None = None, changes: dict | None = None) -> dict:
+    def _membership_backend(settings: dict | None = None, changes: dict | None = None,
+                            trial_only: bool = False) -> dict:
         if registry.active_work is None:
             return {"ok": False, "error": "Requires an active reproduction case."}
         try:
+            if type(trial_only) is not bool:
+                raise ValueError("trial_only must be boolean.")
+            if trial_only:
+                return membership_plot.try_layout(_active_case() / "_work", bridge.skill_dir, settings, changes)
             return membership_plot.prepare(_active_case() / "package", bridge.skill_dir, settings, changes)
         except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError) as exc:
             return {"ok": False, "error": str(exc)[:250]}
@@ -2294,12 +2303,13 @@ def build_default_registry(
 
     registry.register(
         name="configure_membership_chords",
-        description=("Initialize a compact R signed chord backend in a new scaffold, or synchronize named changes "
-                     "to its control defaults. Source columns are ordered. Input members.tsv has item, signed columns "
+        description=("Prepare a compact R signed chord backend in a new scaffold or as an isolated layout trial "
+                     "alongside existing code. Can synchronize named defaults. Input members.tsv has item, signed columns "
                      "(-1,0,1), optional emphasis (0/1) and optional verified pattern mark. Optional totals.tsv supplies "
                      "source,positive,negative counts. Never infers data, requires normal review and release checks."),
         parameters={"type": "object", "properties": {
             "settings": membership_plot.schema(),
+            "trial_only": {"type": "boolean", "description": "Use true for a separate trial in _work when an implementation already exists. Never changes the active package."},
             "changes": {"type": "object", "description": "Existing defaults to update together in main.R and the contract."},
         }, "additionalProperties": False},
         handler=_membership_backend,

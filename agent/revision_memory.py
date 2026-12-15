@@ -270,6 +270,21 @@ class RevisionMemory:
             return ""
         count, overlap, clipped = values
         self._last_preflight = count, overlap + clipped
+        layers = result.get("layer_evidence")
+        suppressed = layers.get("suppressed_for_layout") if isinstance(layers, dict) else None
+        if isinstance(suppressed, list):
+            for item in suppressed:
+                if not isinstance(item, dict):
+                    continue
+                n, lost = item.get("rows"), item.get("hidden_for_layout")
+                if type(n) is not int or type(lost) is not int or not 10 <= lost <= n or lost * 4 < n:
+                    continue
+                info = (f"结果表中 {n} 项有 {lost} 项因排版被隐藏。核对原图和标注规则，"
+                        "把主动筛选与空间不足分开统计。若应当保留，先用同一批数据对照试排，核对实际覆盖率。")
+                if current.get("radial_capacity"):
+                    info += ("环形标注可参考 radial_layout 中的实测布局方法。若满足双向成员关系，"
+                             "可用 configure_membership_chords(trial_only=true) 在独立目录比较布局。")
+                return info
         if not previous:
             return ""
         old, errors = previous
@@ -321,8 +336,10 @@ class RevisionMemory:
                 continue
             observation = defect.get("generated_observation")
             if isinstance(observation, str) and re.search(
-                    r"\b(?:absent|omitted|missing|lacks?|not (?:shown|visible|displayed)|no (?:visible )?"
-                    r"(?:asterisks?|markers?|annotation|significance))\b|缺少|缺失|未(?:显示|绘制|标注)|漏标",
+                    r"\b(?:absent|omitted|missing|lacks?|not (?:shown|visible|displayed|drawn|rendered)|"
+                    r"(?:no|without) (?:(?:any|corresponding|visible|statistical|significance|external|outer) ){0,3}"
+                    r"(?:stars?|asterisks?|markers?|annotations?|significance|ns|p[- ]?values?))\b|"
+                    r"缺少|缺失|未(?:显示|绘制|标注|画出|出现)|漏标|没有(?:显示|绘制|可见的?)?(?:星号|显著性|标注)",
                     observation[:800], re.I):
                 row["missing_annotation"] = True
                 break

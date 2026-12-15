@@ -50,6 +50,20 @@ class RevisionRoutingTests(unittest.TestCase):
         self.assertNotEqual(self.observe(item), "verify_annotation_basis")
         self.assertNotEqual(self.observe(item, reference="other"), "verify_annotation_basis")
 
+    def test_annotation_loss_survives_alternate_wording_but_not_a_typography_complaint(self):
+        category = "annotations_and_significance"
+        for i, text in enumerate(("No visible star strings above the bars.",
+                                  "The interval appears without any p-values.",
+                                  "置信区间上方没有显著性标识。")):
+            ref = f"ref-{i}"
+            self.observe(finding(category, text="Annotations are missing."), reference=ref)
+            self.assertEqual(self.observe(finding(category, text=text), reference=ref,
+                                          text_collision_audit=audit(4)), "verify_annotation_basis")
+        self.observe(finding(category, text="The stars are compressed without enough space."))
+        self.assertFalse(self.memory.snapshot()[-1].get("missing_annotation"))
+        self.observe(finding(TYPE, text="No visible stars."))
+        self.assertFalse(self.memory.snapshot()[-1].get("missing_annotation"))
+
     def test_crop_takes_priority_over_style_and_layout(self):
         self.assertEqual(self.observe(finding(STYLE), finding(TYPE), reference_extent="uncertain",
                                       text_collision_audit=audit(1)), "verify_reference_extent")
@@ -95,6 +109,20 @@ class RevisionRoutingTests(unittest.TestCase):
         self.assertEqual(self.observe(finding(TYPE), **errors), "compare_label_layouts")
         self.assertEqual(self.observe(finding(GEOMETRY), finding(TYPE), **errors), "verify_ring_structure")
         self.assertIn("signed_chord_layout", self.memory.hint())
+
+    def test_only_explicit_large_layout_losses_trigger_an_alternative(self):
+        row = {"rows": 80, "hidden_for_layout": 30, "other_hidden": 5}
+        preflight = {**audit(0), "total_labels": 45}
+        doc = {"ok": True, "pdf_preflight": preflight,
+               "layer_evidence": {"suppressed_for_layout": [row]}}
+        basic = self.memory.preflight_hint(doc)
+        self.assertIn("30 项因排版被隐藏", basic)
+        self.assertNotIn("membership", basic)
+        preflight["radial_capacity"] = {"radial_labels": 42}
+        self.assertIn("trial_only=true", self.memory.preflight_hint(doc))
+        for bad in (0, -1, 19, 81, "30", True, None):
+            row["hidden_for_layout"] = bad
+            self.assertEqual(self.memory.preflight_hint(doc), "")
 
     def test_ordinal_variants_only_suggest_checking_an_aligned_row(self):
         def item(where):

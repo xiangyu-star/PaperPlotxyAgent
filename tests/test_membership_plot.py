@@ -98,6 +98,44 @@ class MembershipTest(unittest.TestCase):
         self.assertTrue(json.loads(registry.execute(name, {"changes": {"positive_span": 19}}))["ok"])
         self.assertFalse(json.loads(registry.execute(name, {"changes": {"show_grid": 22}}))["ok"])
 
+    def test_alternative_is_disposable_and_does_not_copy_current_science_or_approval(self):
+        work = self.folder.parent / "_work"
+        work.mkdir()
+        self.main.write_text("custom implementation")
+        self.plot.write_text("handwritten plot")
+        (self.folder / "example_input/source.tsv").write_text("private contents")
+        before = {p: p.read_bytes() for p in self.folder.rglob("*") if p.is_file()}
+        with self.assertRaises(ValueError):
+            renderer.try_layout(work, LIBRARY, settings={**SETTINGS, "source_keys": ["dup", "dup"]})
+        self.assertEqual(list(work.iterdir()), [])
+        result = renderer.try_layout(work, LIBRARY, settings=SETTINGS)
+        self.assertTrue(result["trial_only"])
+        scratch = self.folder.parent / result["directory"]
+        self.assertEqual(list((scratch / "example_input").iterdir()), [])
+        self.assertNotIn("sources", json.loads((scratch / "backend_contract.json").read_bytes()))
+        self.assertFalse((scratch / "example_output").exists())
+        self.assertFalse((scratch / "figure_ref").exists())
+        renderer.try_layout(work, LIBRARY, changes={"title_pt": 8})
+        self.assertIn("title_pt = 8", (scratch / "main.R").read_text("utf8"))
+        with self.assertRaises(ValueError):
+            renderer.try_layout(work, LIBRARY, settings=SETTINGS)
+        with self.assertRaises(ValueError):
+            renderer.try_layout(self.folder, LIBRARY, settings=SETTINGS)
+        self.assertEqual({p: p.read_bytes() for p in self.folder.rglob("*") if p.is_file()}, before)
+
+    def test_alternative_refuses_redirects_and_mixed_install_modes(self):
+        work = self.folder.parent / "_work"
+        work.mkdir()
+        with self.assertRaises(ValueError):
+            renderer.try_layout(work, LIBRARY, changes={"major_step": 100})
+        with self.assertRaises(ValueError):
+            renderer.try_layout(work, LIBRARY, settings=SETTINGS, changes={"major_step": 100})
+        self.assertEqual(list(work.iterdir()), [])
+        (work / "membership_trial").write_text("reserved")
+        with self.assertRaises(ValueError):
+            renderer.try_layout(work, LIBRARY, settings=SETTINGS)
+        self.assertEqual((work / "membership_trial").read_text(), "reserved")
+
     @unittest.skipUnless(shutil.which("Rscript") and importlib.util.find_spec("pymupdf"), "R and PDF required")
     def test_generated_backend_runs_outside_package_and_keeps_true_counts(self):
         def run(args, ok=True):

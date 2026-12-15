@@ -269,6 +269,46 @@ def _install(folder, contents):
             raise
 
 
+def try_layout(work: Path, skill: Path, settings=None, changes=None) -> dict:
+    """Prepare a side-by-side trial without changing the active code or source objects."""
+    if (work.name != "_work" or work.resolve(strict=True) != work or not work.is_dir()
+            or work.parent.resolve() != work.parent):
+        raise ValueError("Use the active case work directory.")
+    active = work.parent / "package"
+    contract = json.loads(_read(active / "backend_contract.json"))
+    if (contract.get("entrypoint") != "main.R" or contract.get("backend") != "plot.R"
+            or contract.get("delivery_profile") != "compact"):
+        raise ValueError("Requires an active compact R package.")
+    folder = work / "membership_trial"
+    target = folder / "package"
+    if settings is not None:
+        if folder.exists() or folder.is_symlink():
+            raise ValueError("Trial already exists. Update the trial defaults with changes.")
+        with tempfile.TemporaryDirectory(dir=work, prefix=".layout-") as tmp:
+            staged = Path(tmp) / "trial" / "package"
+            (staged / "example_input").mkdir(parents=True)
+            # Start with a blank profile. A trial does not inherit the active
+            # science contract, data, figures, verification or release status.
+            (staged / "backend_contract.json").write_text(
+                json.dumps({"entrypoint": "main.R", "backend": "plot.R", "delivery_profile": "compact"}),
+                encoding="utf8")
+            for name in ("main.R", "plot.R", "package_list.txt"):
+                source = skill / "assets" / "protected-template" / (name + ".template")
+                (staged / name).write_text(_read(source), encoding="utf8")
+            result = prepare(staged, skill, settings, changes)
+            staged.parent.rename(folder)
+    else:
+        if not target.is_dir() or target.resolve() != target:
+            raise ValueError("Initialize the trial with settings first.")
+        result = prepare(target, skill, None, changes)
+    result.update(trial_only=True, directory="_work/membership_trial/package",
+                  next="Build the trial TSVs from the same verified observations. Run the trial main.R and compare "
+                       "its PDF, label coverage, endpoints and totals with the current drawing. No active files "
+                       "changed. If adopted, transfer the verified mapping, code, input and contract to the "
+                       "active package, remove obsolete exports, redraw and obtain a new formal review.")
+    return result
+
+
 def prepare(package: Path, skill: Path, settings=None, changes=None):
     """Initialise only the empty scaffold, or synchronize this profile's unedited main defaults."""
     if package.resolve() != package or package.name != "package":
