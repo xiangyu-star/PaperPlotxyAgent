@@ -249,6 +249,18 @@ plot_signed_layout <- function(layout, data, p, palette, titles) {
   if (p$item_layout == "packed" && any(drawn)) {
     anchors[drawn] <- pack_item_rays(item_angle[drawn], item_half[drawn], measured["width", drawn],
                                    label_r, bounds[drawn], p$item_row_gap_pt)
+  } else if (sum(drawn) > 1L) {
+    # Check the last-to-first interval too. Report predicted crowding without
+    # changing the set of labels or the explicit single-row layout.
+    indices <- which(drawn)
+    indices <- indices[order(item_angle[indices] %% 360)]
+    following <- c(indices[-1L], indices[1L])
+    pitch <- (item_angle[following] - item_angle[indices]) %% 360
+    tight <- sum(pitch + 1e-8 < item_half[indices] + item_half[following])
+    if (tight > 0L) {
+      warning(sprintf(paste0("Single-row layout: %d gaps below the requested text clearance. ",
+                             "Use item_layout='packed' or increase both page dimensions."), tight))
+    }
   }
   item_end <- anchors + measured["width", ]
   if (any(drawn & item_end > bounds)) {

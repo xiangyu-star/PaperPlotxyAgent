@@ -209,8 +209,15 @@ if (!all(vapply(c("pdftools","jsonlite"), requireNamespace, TRUE, quietly=TRUE))
 angles <- c(359.9, .1, .5, 62, 170)
 anchor <- pack_item_rays(angles, rep(.6,5), rep(8,5), 160, rep(210,5), 1)
 stopifnot(all(diff(sort(anchor[1:3])) >= 9), all(anchor[4:5] == 160))
+advice <- character()
+y <- withCallingHandlers(render_membership(".", list(item_layout="aligned")),
+                         warning=function(w) {
+                           advice <<- c(advice, conditionMessage(w))
+                           invokeRestart("muffleWarning")
+                         })
 x <- render_membership(".")
 stopifnot(nrow(x$layout$edge) == 720L, length(x$labels) == 360L, all(x$labels))
+stopifnot(any(grepl("Single-row layout",advice,fixed=TRUE)), identical(x$labels, y$labels))
 """
         result = subprocess.run(["Rscript", "--vanilla", "-"], cwd=self.folder, input=script,
                                 capture_output=True, text=True, encoding="utf8", timeout=45)
