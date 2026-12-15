@@ -2094,7 +2094,7 @@ def build_default_registry(
 
     registry.register(
         name="resolve_paper_metadata",
-        description="Resolve a title, DOI or PMID to bibliographic metadata and candidate source indexes. A PMID is matched exactly in Europe PMC. Crossref is also available for titles and DOIs.",
+        description="Resolve a title, DOI or PMID to bibliographic metadata and candidate source indexes. A PMID is matched exactly in Europe PMC or NCBI PubMed. Crossref is also available for titles and DOIs.",
         parameters={
             "type": "object",
             "properties": {

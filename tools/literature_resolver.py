@@ -925,8 +925,53 @@ def html_access_issue(soup, title: str, plain: str) -> dict:
     return {}
 
 
+def _pubmed_summary(pmid: str) -> dict:
+    """Ask NCBI for one exact record. Never search for an identifier as title text."""
+    if not re.fullmatch(r"[1-9]\d{0,8}", pmid, re.ASCII):
+        return {}
+    response = _http_get("https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi",
+                         params={"db": "pubmed", "id": pmid, "retmode": "json"},
+                         headers={"Accept": "application/json"}, timeout=9)
+    if response.status_code != 200:
+        return {}
+    result = response.json().get("result") or {}
+    item = result.get(pmid)
+    if (result.get("uids") != [pmid] or not isinstance(item, dict) or item.get("error")
+            or str(item.get("uid")) != pmid or not isinstance(item.get("title"), str)
+            or not item["title"].strip()):
+        return {}
+    title = " ".join(BeautifulSoup(item["title"], "html.parser").get_text().split()).rstrip(".").strip()
+    if not title:
+        return {}
+    ids = {}
+    for row in item.get("articleids", []):
+        if not isinstance(row, dict):
+            continue
+        key, value = row.get("idtype"), row.get("value")
+        if key in ("pubmed", "doi", "pmc", "pii") and isinstance(value, str) and value:
+            if ids.setdefault(key, value) != value:
+                return {}
+    if ids.get("pubmed") != pmid:
+        return {}
+    doi = _doi_key(ids.get("doi"))
+    pmcid = ids.get("pmc", "")
+    if not re.fullmatch(r"PMC[1-9]\d{0,10}", pmcid, re.ASCII):
+        pmcid = ""
+    year = re.match(r"^(?:18|19|20)\d\d\b", str(item.get("pubdate") or item.get("epubdate") or ""))
+    authors = [a["name"] for a in item.get("authors", []) if isinstance(a, dict)
+               and isinstance(a.get("name"), str) and a["name"].strip()]
+    base = f"https://pubmed.ncbi.nlm.nih.gov/{pmid}/"
+    return {"title": title,
+            "authors": authors[:10], "journal": item.get("fulljournalname") or item.get("source") or "",
+            "year": year[0] if year else "", "doi": doi, "pmid": pmid, "pmcid": pmcid,
+            "doi_url": f"https://doi.org/{doi}" if doi else "", "pubmed_url": base,
+            "europepmc_url": (f"https://europepmc.org/article/PMC/{pmcid}" if pmcid else
+                              f"https://europepmc.org/article/MED/{pmid}"),
+            "abstract_excerpt": "", **_metadata_sources({"pii": ids["pii"]} if "pii" in ids else {}, base)}
+
+
 def resolve_paper_metadata(query: str) -> dict[str, Any]:
-    """Use Europe PMC for exact PMID lookup, or Europe PMC and Crossref for title/DOI."""
+    """Use exact biomedical identifiers, or Europe PMC and Crossref for title/DOI."""
     cleaned = query.strip().strip('"').strip("'")
     if not cleaned:
         return {"found": False, "error": "Empty query"}
@@ -942,6 +987,7 @@ def resolve_paper_metadata(query: str) -> dict[str, Any]:
 
     candidates: list[dict[str, Any]] = []
     source_api = ""
+    retry_pmid = False
 
     for q in epmc_queries:
         try:
@@ -949,9 +995,12 @@ def resolve_paper_metadata(query: str) -> dict[str, Any]:
                 "https://www.ebi.ac.uk/europepmc/webservices/rest/search",
                 params={"query": q, "format": "json", "resultType": "core", "pageSize": 3},
                 headers={"Accept": "application/json"},
+                timeout=7 if requested_pmid else 25,
             )
+            retry_pmid = resp.status_code != 200
             if resp.status_code == 200:
                 results = resp.json().get("resultList", {}).get("result", [])
+                retry_pmid = not results
                 if is_doi:
                     results = [item for item in results if _doi_key(item.get("doi")) == cleaned.casefold()]
                 if requested_pmid:
@@ -995,7 +1044,19 @@ def resolve_paper_metadata(query: str) -> dict[str, Any]:
                     break
         except Exception as e:
             candidates = []
-            source_api = f"europepmc_error:{e}"
+            retry_pmid = True
+            source_api = f"europepmc_error:{type(e).__name__}"
+
+    if requested_pmid and not candidates and retry_pmid:
+        try:
+            record = _pubmed_summary(requested_pmid)
+            if record:
+                candidates = [record]
+                source_api = "pubmed_esummary"
+            else:
+                source_api = "pubmed_esummary_unconfirmed"
+        except (requests.RequestException, ValueError, TypeError, KeyError, AttributeError) as error:
+            source_api = f"pubmed_esummary_error:{type(error).__name__}"
 
     if not candidates and not requested_pmid:
         try:

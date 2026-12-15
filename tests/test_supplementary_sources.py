@@ -284,6 +284,42 @@ class SupplementarySourcesTests(unittest.TestCase):
             self.assertFalse(resolve_paper_metadata("77143")["found"])
             get.assert_called_once()
 
+    def test_pubmed_summary_recovers_exact_ids_after_empty_or_unavailable_index(self):
+        import requests
+        record = dict(uid="77143", title="A <i>signed</i> graph.", authors=[{"name": "A. Author"}],
+                      pubdate="2024 Mar", fulljournalname="Example Journal",
+                      articleids=[dict(idtype="pubmed", value="77143"), dict(idtype="doi", value="10.55555/map"),
+                                  dict(idtype="pmc", value="PMC68990")])
+        second = Mock(status_code=200)
+        second.json.return_value = {"result": {"uids": ["77143"], "77143": record}}
+        empty = Mock(status_code=200)
+        empty.json.return_value = {"hitCount": 0, "resultList": {"result": []}}
+        for first in (empty, Mock(status_code=503), requests.ReadTimeout("remote")):
+            with patch("tools.literature_resolver._http_get", side_effect=[first, second]) as get:
+                result = resolve_paper_metadata("PMID: 77143")
+                self.assertEqual(result["source_api"], "pubmed_esummary")
+                self.assertEqual(get.call_count, 2)
+                self.assertEqual(get.call_args.kwargs["params"], {"db": "pubmed", "id": "77143", "retmode": "json"})
+                item = result["best_match"]
+                self.assertEqual((item["title"], item["year"], item["pmcid"], item["doi"]),
+                                 ("A signed graph", "2024", "PMC68990", "10.55555/map"))
+                self.assertNotIn("supplementary_indexes", item)
+
+    def test_pubmed_summary_rejects_conflicts_and_ambiguous_ids(self):
+        key = dict(idtype="pubmed", value="77143")
+        good = dict(uid="77143", title="Publication", articleids=[key])
+        for ids, row in [(["77143", "77142"], good), (["77143"], dict(good, uid="77142")),
+                         (["77143"], dict(good, articleids=[])), (["77143"], dict(good, error="deleted")),
+                         (["77143"], dict(good, title="<i> </i>.")), (["77143"], dict(good, title=None)),
+                         (["77143"], dict(good, articleids=[key, dict(key, value="77142")])),
+                         (["77143"], dict(good, articleids=[key, dict(idtype="doi", value="10.55555/a"),
+                                                             dict(idtype="doi", value="10.55555/b")]))]:
+            summary = Mock(status_code=200)
+            summary.json.return_value = {"result": {"uids": ids, "77143": row}}
+            with patch("tools.literature_resolver._http_get", side_effect=[Mock(status_code=503), summary]) as get:
+                self.assertFalse(resolve_paper_metadata("77143")["found"])
+                self.assertEqual(get.call_count, 2)
+
     def test_biostudies_file_records_are_bound_to_one_publication(self):
         url = "https://www.ebi.ac.uk/biostudies/api/v1/studies/S-EPMC40123"
         def read(payload, address=url):
