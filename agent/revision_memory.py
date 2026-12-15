@@ -294,6 +294,15 @@ class RevisionMemory:
             return ""
         count, overlap, clipped = values
         self._last_preflight = count, overlap + clipped
+        capacity = current.get("radial_capacity")
+        coverage = current.get("membership_coverage")
+        if (not previous and isinstance(capacity, dict) and isinstance(coverage, dict)
+                and coverage.get("link_coordinates_checked") is False and overlap >= 20
+                and type(capacity.get("tight_neighbors_if_one_row")) is int
+                and capacity["tight_neighbors_if_one_row"] >= 20):
+            return ("当前 PDF 有较多文字相交，估算的单排空间也紧张。先正式评审，再比较固定方位的多排布局。"
+                    "若为双向成员弦图且符合等权条件，可用 configure_membership_chords(trial_only=true) "
+                    "在相同输入上对照排版。核实名称是否仍在各自角度内，不要把输入数量当成已绘数量。")
         layers = result.get("layer_evidence")
         suppressed = layers.get("suppressed_for_layout") if isinstance(layers, dict) else None
         if isinstance(suppressed, list):

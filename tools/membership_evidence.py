@@ -12,6 +12,7 @@ import re
 
 from tools.layer_evidence import _tables
 from tools.membership_layout_check import declared_projection
+from tools.signed_input import signed_input
 
 
 _ITEMS = {"item", "member", "feature", "gene", "gene_symbol", "symbol", "item_id"}
@@ -342,6 +343,10 @@ def membership_evidence(pdf: Path, labels: list[str], *, runs=None, center=None)
         exports = [t for t in _tables(pdf.parent) if _single(t[1], _ITEMS) is not None
                    or _single(t[1], _PATTERNS) is not None or t[0] == "preview.sources.tsv"]
         links = [(table, a) for table in exports if (a := _long(*table[1:]))]
+        if not links:
+            # Copied result matrices do not attest to rendered edges. We can
+            # still measure names on the page against a corroborated input.
+            return signed_input(package / "example_input", labels)
         if len(links) != 1:
             return {}
         edge_table, actual = links[0]

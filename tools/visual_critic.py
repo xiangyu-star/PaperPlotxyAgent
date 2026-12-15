@@ -738,6 +738,14 @@ def critique_figure_pair(
             "unmeasured labels. Inspect the remaining ring visually.")
     if diff_info["metrics"].get("ring_geometry"):
         fitted = diff_info["metrics"]["ring_geometry"].get("generated", {})
+        if (fitted.get("opening_colors")
+                and diff_info["metrics"]["ring_geometry"].get("reference", {}).get("opening_colors")):
+            user_prompt += (
+                "\nCompare opening_colors at corresponding openings. Each list is sampled locally clockwise, "
+                "starting at the smaller unwrapped angle, even across zero. These isolated pixel colours are "
+                "less sensitive to overlapping links than a whole-image mean. Verify the order, direction and "
+                "role visually. Adjacent similar colours can merge and thin arcs can go undetected. Samples "
+                "are not proof of source identities, palette values or the number of groups.")
         if fitted.get("angular_allocation"):
             user_prompt += (
                 "\nFor two prominent breaks compare measured separation with angular_allocation. "
@@ -762,8 +770,11 @@ def critique_figure_pair(
                 "density with the required labels, original ordering, readable sizes and zero collisions.")
         if text_audit.get("membership_coverage"):
             user_prompt += (
-                "\nThe local membership_coverage diagnostic compares current input relationships with "
-                "exported rows, and names with whole PDF text runs. mark_counts_agree is a multiset comparison. "
+                "\nThe local membership_coverage diagnostic compares names with whole PDF text runs. "
+                "When link_coordinates_checked is false, counts refer only to the current input. They do not "
+                "show which links or marks were drawn. items_by_net_sign counts positive vs nonpositive sums "
+                "and does not establish the author's ordering. Otherwise compare signed input relationships "
+                "with exported rows when supplied. mark_counts_agree is a multiset comparison. "
                 "When present, angular_alignment separately compares radial PDF baselines with this "
                 "renderer's item slots and each input symbol with its group's angular interval. "
                 "endpoint_allocation verifies declared intervals and any supplied priority order at each end. "

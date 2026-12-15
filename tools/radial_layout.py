@@ -7,6 +7,7 @@ from PIL import Image
 from tools.ring_geometry import inspect_ring
 from tools.ring_sectors import allocation_profile, inspect_sectors
 from tools.radial_fidelity import radial_fidelity
+from tools.arc_swatches import opening_swatches
 
 
 def ring_evidence(image: Image.Image, *, include_positions=False) -> dict:
@@ -24,6 +25,9 @@ def ring_evidence(image: Image.Image, *, include_positions=False) -> dict:
             profile = allocation_profile(cells, ring["radii_px_xy"])
             if profile:
                 ring["angular_allocation"] = profile
+                swatches = opening_swatches(image, ring)
+                if swatches:
+                    ring["opening_colors"] = swatches
             if include_positions and cells.get("positions"):
                 ring["positions"] = cells["positions"]
                 ring["division_evidence"] = cells["evidence"]

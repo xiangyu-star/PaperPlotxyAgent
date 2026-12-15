@@ -11,6 +11,7 @@ import re
 # repositories, archives, history, prior packages, or table cells as paths.
 _FOLDERS = {"prepared", "derived", "processed", "tables", "analysis", "results", "statistics"}
 _NAME = re.compile(r"[A-Za-z0-9_][-A-Za-z0-9_.]{0,95}")
+_DISPLAY_COLUMN = re.compile(r"[A-Za-z0-9_][-A-Za-z0-9_. +()]{0,95}")
 _STATUS = re.compile(r"(?:status|(?:annotation|statistic|test|interval|estimate|label|mark)_status)", re.I)
 _VISIBLE = re.compile(r"(?:(?:label|mark|text|item)_)?(?:visible|displayed|drawn|plotted|shown)", re.I)
 _SUPPRESSED = re.compile(r"(?:^|[_ -])(?:crowd(?:ed|ing)?|overlap(?:ping)?|clip(?:ped|ping)?|collision|out_of_bounds)(?:$|[_ -])", re.I)
@@ -21,7 +22,8 @@ _STAT = re.compile(r"(?:p(?:(?:[._][a-z0-9]+){1,5}|adj|val(?:ue)?)?|q(?:_?value)
 _LIMIT = 1 << 20
 
 
-def _tables(base: Path, *, derived: bool = False):
+def _tables(base: Path, *, derived: bool = False, display_columns: bool = False):
+    column = _DISPLAY_COLUMN if display_columns else _NAME
     folders = [base]
     remaining, visited = 8 * _LIMIT, 0
     if derived:
@@ -49,7 +51,7 @@ def _tables(base: Path, *, derived: bool = False):
                                     delimiter="\t" if path.suffix.lower() == ".tsv" else ",", strict=True)
                 fields = next(reader, [])
                 if (not 2 <= len(fields) <= 40 or len(set(fields)) != len(fields)
-                        or not all(_NAME.fullmatch(k) for k in fields)):
+                        or not all(column.fullmatch(k) for k in fields)):
                     continue
                 rows = []
                 for row in reader:
