@@ -99,6 +99,22 @@ for (n in c(2, 3, 5)) {
               identical(z$edge$target_start_deg, z0$edge$target_start_deg),
               identical(z$sectors, z0$sectors))
   }
+  priorities <- x * 0L
+  priorities[x!=0] <- sample.int(sum(x!=0))
+  z <- signed_chord_layout(x, source_totals=totals, source_offsets=pad,
+                           item_weight=8, edge_rank=priorities)
+  for (indices in list(split(seq_len(nrow(z$edge)),z$edge$item),
+                       split(seq_len(nrow(z$edge)),z$edge$origin))) {
+    by_source <- length(indices) <= 2*n
+    for (ix in indices) {
+      e <- z$edge[ix,]
+      a <- if (by_source) e$from else e$to
+      stopifnot(all(diff(e$placement_rank[order(a)])>0))
+    }
+  }
+  for (v in list(abs(x), priorities*.5, priorities*-1, unname(priorities), priorities[-1,,drop=FALSE])) {
+    stopifnot(inherits(try(signed_chord_layout(x,edge_rank=v),silent=TRUE),"try-error"))
+  }
   for (v in list(0, -pad, 3 * pad, rep(Inf,2*n))) {
     stopifnot(inherits(try(signed_chord_layout(x, source_totals=totals, source_offsets=v),silent=TRUE),"try-error"))
   }

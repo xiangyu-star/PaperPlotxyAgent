@@ -2,7 +2,8 @@
 # A zero means no displayed link. Validate missing values upstream.
 signed_chord_layout <- function(x, source_degrees = c(24, 24), group_gap = 1,
                                 source_gap = 0.2, bearing = 0, source_totals = NULL,
-                                item_weight = 0, source_offsets = NULL, bearing_anchor = "center") {
+                                item_weight = 0, source_offsets = NULL, bearing_anchor = "center",
+                                edge_rank = NULL) {
   stopifnot(is.matrix(x), is.numeric(x), all(x %in% -1:1), ncol(x) >= 2,
             nrow(x) > 0, !is.null(rownames(x)), !is.null(colnames(x)),
             !anyNA(dimnames(x)[[1]]), !anyNA(dimnames(x)[[2]]),
@@ -24,6 +25,13 @@ signed_chord_layout <- function(x, source_degrees = c(24, 24), group_gap = 1,
             all(is.finite(source_offsets)), all(source_offsets >= 0),
             all(source_offsets <= source_totals - counts),
             length(bearing_anchor) == 1L, bearing_anchor %in% c("center", "start"))
+  if (!is.null(edge_rank)) {
+    # Priorities must be unambiguous at both ends of every visible link.
+    stopifnot(is.matrix(edge_rank), is.numeric(edge_rank), identical(dimnames(edge_rank), dimnames(x)),
+              all(is.finite(edge_rank)), all(edge_rank == floor(edge_rank)), all(edge_rank >= 0),
+              all(edge_rank <= 2^53 - 1), all((edge_rank > 0) == (x != 0)),
+              !anyDuplicated(edge_rank[x != 0]))
+  }
   # Membership takes precedence over an empty slot, including in the
   # negative bank. A missing source sorts after either observed direction.
   signature <- apply(x, 1L, function(z) paste0(match(z, c(1L, -1L, 0L)), collapse = ""))
@@ -83,9 +91,12 @@ signed_chord_layout <- function(x, source_degrees = c(24, 24), group_gap = 1,
   idx <- which(t(x[item, , drop = FALSE]) != 0, arr.ind = TRUE)
   id <- idx[, 1] + ifelse(x[cbind(item[idx[, 2]], idx[, 1])] > 0, 0L, k)
   origin <- match(id, sec$source)
-  # Within each item, reverse the cyclic source order to avoid local crossings.
-  rank <- (origin - dst[idx[, 2]]) %% nrow(sec)
-  index <- order(idx[, 2], -rank)
+  # Use the observed order if supplied. Otherwise reverse the cyclic
+  # source order within each item to avoid unnecessary local crossings.
+  rank <- if (is.null(edge_rank)) {
+    -((origin - dst[idx[, 2]]) %% nrow(sec))
+  } else edge_rank[cbind(item[idx[, 2]], idx[, 1])]
+  index <- order(idx[, 2], rank)
   rid <- idx[index, 2]
   origin <- origin[index]
   degrees <- rowSums(abs(x[item, , drop = FALSE]))
@@ -93,7 +104,8 @@ signed_chord_layout <- function(x, source_degrees = c(24, 24), group_gap = 1,
   for (i in unique(origin)) {
     ix <- which(origin == i)
     cyc <- (dst[rid[ix]] - i) %% nrow(sec)
-    from[ix[order(-cyc, -rid[ix])]] <- source_offsets[sec$source[i]] + seq_along(ix) - 1
+    priority <- if (is.null(edge_rank)) order(-cyc, -rid[ix]) else order(rank[index[ix]])
+    from[ix[priority]] <- source_offsets[sec$source[i]] + seq_along(ix) - 1
   }
   edge <- data.frame(source = sec$source[origin], item = item[rid], origin = origin, target = dst[rid],
                      from = from, to = slot[rid] + (sequence(degrees) - 1) / degrees[rid],
@@ -101,6 +113,7 @@ signed_chord_layout <- function(x, source_degrees = c(24, 24), group_gap = 1,
   # Keep the normalized slot coordinates for tabular output. The angular
   # endpoints exclude separators in both the standalone and compact renderer.
   edge$source_width_deg <- sec$width[origin] / sec$extent[origin]
+  if (!is.null(edge_rank)) edge$placement_rank <- rank[index]
   edge$source_start_deg <- 90 - sec$start[origin] + edge$from * edge$source_width_deg
   edge$target_width_deg <- edge$to_width * cell_width[rid]
   edge$target_start_deg <- 90 - angle[rid] + (edge$to - slot[rid] - .5) * cell_width[rid]

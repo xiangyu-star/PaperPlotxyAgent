@@ -155,7 +155,9 @@ def _parameters(settings):
     group = "links"
     add("show_links", True, "Render membership ribbons", "绘制成员连带")
     add("link_opacity", .95, "Ribbon opacity", "连带不透明度", unit)
-    add("link_order", "target", "Stacking order of ribbons", "连带的绘制顺序", choices=("target", "source", "reverse", "narrow_last"))
+    add("link_order", "target", "Ribbon painting order. Rank modes require supplied endpoint priorities",
+        "弦线绘制顺序。按优先级或逆优先级绘制时需提供端点次序列",
+        choices=("target", "source", "reverse", "narrow_last", "rank", "reverse_rank"))
     add("link_tension", .5, "Bend of each quadratic curve toward the center", "弦线向圆心弯曲的程度", (0, 1))
     add("link_origin_fill", 1., "Fraction of each source slot occupied by its ribbon", "弦线在来源端占对应格宽的比例", (.05, 1))
     add("link_target_fill", 1., "Fraction of each item slot occupied by its ribbon", "弦线在成员端占对应格宽的比例", (.05, 1))
@@ -402,7 +404,7 @@ def prepare(package: Path, skill: Path, settings=None, changes=None):
             source_keys=keys, parameters=params, bearing_anchor=settings.get("bearing_anchor", "center"),
             routine_input=[
                 {"path": "example_input/members.tsv", "role": "signed_membership", "required": True,
-                 "columns": ["item", *keys], "optional_columns": ["emphasis", "mark"]},
+                 "columns": ["item", *keys], "optional_columns": ["emphasis", "mark", *("rank." + k for k in keys)]},
                 {"path": "example_input/totals.tsv", "role": "source_counts", "required": False,
                  "columns": ["source", "positive", "negative"],
                  "optional_columns": ["positive_offset", "negative_offset"]}],
@@ -411,6 +413,9 @@ def prepare(package: Path, skill: Path, settings=None, changes=None):
                               "counts": "Use supplied whole-source counts or count visible links if totals.tsv is absent.",
                               "angles": "Positive item_weight sums every incident item-end width in source units. Zero fixes opposite bank centers. Bearing uses bearing_anchor, clockwise from north.",
                               "offsets": "Optional offsets reserve unlinked source counts before visible links. Both directions default to zero.",
+                              "endpoint_order": "Optional rank.<source> columns set global integer priorities at both ends. "
+                                                "Use 0 for absent links and unique positive ranks for all visible links. "
+                                                "Without ranks, allocate in reverse cyclic order.",
                               "marks": "One optional supplied label per identical direction pattern. Blank means unavailable.",
                               "order": "Order by sign, magnitude, pattern, then original row. Reverse second source bank.",
                               "links": "One endpoint per signed membership. Split each item slot equally among its edges."},

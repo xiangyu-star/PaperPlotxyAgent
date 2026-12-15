@@ -82,6 +82,55 @@ class MembershipEvidenceTests(unittest.TestCase):
         path.unlink()
         self.assertIsNone(check(runs))
 
+    def test_positions_and_ranks_are_checked_even_if_edge_identities_match(self):
+        original = self.items.read_text().splitlines()
+        header = original[0] + "\trank.A\trank.B\n"
+        ranks = [f"{i * 2 + 1}\t{i * 2 + 2}" for i in range(30)]
+        self.items.write_text(header + "".join(f"{r}\t{k}\n" for r,k in zip(original[1:], ranks)))
+        (self.inputs/"totals.tsv").write_text(
+            "source\tpositive\tnegative\tpositive_offset\tnegative_offset\nA\t40\t0\t2.5\t0\nB\t15\t17\t0\t2\n")
+        (self.outputs/"preview.sources.tsv").write_text(
+            "source\tpositive_total\tnegative_total\tpositive_visible\tnegative_visible\tpositive_offset\tnegative_offset"
+            "\tpositive_start_deg\tpositive_width_deg\tnegative_start_deg\tnegative_width_deg\n"
+            "A\t40\t0\t30\t0\t2.5\t0\t347\t40\tNA\t0\nB\t15\t17\t15\t15\t0\t2\t29\t15\t45\t17\n")
+        (self.outputs/"preview.items.tsv").write_text("item\tcenter_deg\twidth_deg\n" + "".join(
+            f"{n}\t{70 + i*9}\t8\n" for i,n in enumerate(self.names)))
+        arcs = ["source\tsign\titem\tsource_start\tsource_start_deg\tsource_width_deg\ttarget_start_deg\ttarget_width_deg"]
+        for i, name in enumerate(self.names):
+            z = i // 2 + (0 if i % 2 else 2)
+            arcs.append(f"A\t1\t{name}\t{i+2.5}\t{(349.5 + i)%360}\t1\t{66 + i*9}\t4")
+            arcs.append(f"B\t{1 if i%2 else -1}\t{name}\t{z}\t{(29 if i%2 else 45)+z}\t1\t{70 + i*9}\t4")
+
+        def check(table):
+            self.edges.write_text("\n".join(table) + "\n")
+            result = membership_evidence(self.pdf, self.names)
+            self.assertEqual(result["signed_links_matched_in_export"], 60)
+            return result.get("endpoint_allocation", {})
+
+        audit = check(arcs)
+        self.assertEqual(audit["source_arcs_with_links"], 3)
+        self.assertEqual(audit["consistent_source_arcs"], 3)
+        self.assertEqual(audit["equally_tiled_item_slots"], 30)
+        self.assertEqual(audit["source_arcs_in_supplied_order"], 3)
+        self.assertEqual(audit["item_slots_in_supplied_order"], 30)
+        self.assertEqual(audit["per_edge_by_degree"], {"2": 4})
+        self.assertEqual(audit["item_total_in_source_units"], 8)
+        mismatch = list(arcs)
+        mismatch[1] = arcs[1].replace("\t349.5\t", "\t350.5\t")
+        audit = check(mismatch)
+        self.assertEqual(audit["consistent_source_arcs"], 2)
+        self.assertNotIn("item_total_in_source_units", audit)
+        mismatch[1] = arcs[1].replace("\t66\t4", "\t70\t4")
+        self.assertEqual(check(mismatch)["equally_tiled_item_slots"], 29)
+        mismatch[2] = arcs[2].replace("\t70\t4", "\t66\t4")
+        audit = check(mismatch)
+        self.assertEqual(audit["equally_tiled_item_slots"], 30)
+        self.assertEqual(audit["item_slots_in_supplied_order"], 29)
+        mismatch[2] = arcs[2].replace("\t70\t4", "\tNaN\t4")
+        self.assertEqual(check(mismatch), {})
+        self.items.write_text(self.items.read_text().replace("rank.B", "rank.Z"))
+        self.assertEqual(membership_evidence(self.pdf, self.names), {})
+
     def test_one_reversed_sign_and_two_lost_links_are_measured(self):
         self.edges.write_text("source\tsign\titem\n" + "".join(self.lines[1:]).replace("A\t1", "A\t-1", 1))
         result = membership_evidence(self.pdf, self.names)

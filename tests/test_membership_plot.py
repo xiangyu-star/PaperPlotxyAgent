@@ -247,6 +247,26 @@ class MembershipTest(unittest.TestCase):
             counts.write_text(valid.replace("1.5", bad))
             run([str(self.main)], ok=False)
         counts.write_text(valid)
+        originals = members.read_text()
+        lines = originals.splitlines()
+        staged = [lines[0] + "\trank.A\trank.B\trank.C"]
+        for i, row in enumerate(lines[1:]):
+            directions = row.split("\t")[1:4]
+            ranks = [str(400 - i * 3 - j if v != "0" else 0) for j, v in enumerate(directions)]
+            staged.append(row + "\t" + "\t".join(ranks))
+        ranked = "\n".join(staged) + "\n"
+        members.write_text(ranked)
+        cfg.write_text('{"link_order":"reverse_rank","item_weight":25}')
+        run([str(self.plot), "--config", str(cfg)])
+        report = audit_pdf_text_collisions(out/"preview.pdf")["membership_coverage"]["endpoint_allocation"]
+        self.assertEqual(report["item_slots_in_supplied_order"], 105)
+        self.assertEqual(report["source_arcs_in_supplied_order"], 6)
+        self.assertEqual(report["item_total_in_source_units"], 25)
+        for data in (ranked.replace("rank.C", "rank.D"), ranked.replace("\t400\t", "\t399\t"),
+                     ranked.replace("\t400\t", "\t0\t"), originals):
+            members.write_text(data)
+            run([str(self.plot), "--config", str(cfg)], ok=False)
+        members.write_text(originals)
         cfg.write_text('{"negative_colors":["#00AA88","#00CC99","#112299"]}')
         run([str(self.plot), "--config", str(cfg)])
         changed = digest()

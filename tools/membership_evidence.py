@@ -46,16 +46,28 @@ def _matrix(fields, rows):
     """Only use the explicit signed matrix interface. Never guess zero vs unknown."""
     if not fields or fields[0] != "item":
         return None
-    keys = [(i, name) for i, name in enumerate(fields[1:], 1) if name not in {"mark", "emphasis"}]
+    keys = [(i, name) for i, name in enumerate(fields[1:], 1)
+            if name not in {"mark", "emphasis"} and not name.startswith("rank.")]
+    ranks = {name[5:]: i for i, name in enumerate(fields) if name.startswith("rank.")}
+    if ranks and ranks.keys() != {key for _, key in keys}:
+        return None
     if (not 2 <= len(keys) <= 12 or len({r[0] for r in rows}) != len(rows)
             or not all(r[0].strip() and r[0] == r[0].strip() for r in rows)):
         return None
-    edges, marks = {}, {}
+    edges, marks, used = {}, {}, set()
     for row in rows:
         pattern = tuple(row[i] for i, _ in keys)
         if not set(pattern) <= {"-1", "0", "1"} or not any(x != "0" for x in pattern):
             return None
         for (_, source), value in zip(keys, pattern):
+            if ranks:
+                raw = row[ranks[source]]
+                if not re.fullmatch("[0-9]{1,16}", raw):
+                    return None
+                rank = int(raw)
+                if (rank > 0) != (value != "0") or rank >= 2**53 or (rank and rank in used):
+                    return None
+                used.add(rank)
             if value != "0":
                 edges[row[0], source] = int(value)
         if "mark" in fields:
@@ -69,6 +81,85 @@ def _matrix(fields, rows):
 def _label_key(text):
     # Standard R PDF devices may represent a hyphen with a mathematical minus.
     return text.strip().replace("\u2212", "-")
+
+
+def _endpoint_evidence(exports, inputs, edge_table):
+    """Check the two ends as separate intervals, using only explicit exported coordinates."""
+    _, fields, rows = edge_table
+    if not {"source", "sign", "item", "source_start", "source_start_deg", "source_width_deg",
+            "target_start_deg", "target_width_deg"} <= set(fields):
+        return {}
+    tables = {name: [dict(zip(keys, row)) for row in records] for name, keys, records in exports + inputs
+              if name in {"preview.items.tsv", "preview.sources.tsv", "totals.tsv", "members.tsv"}}
+    slots = {r["item"]: r for r in tables["preview.items.tsv"]}
+    banks = {r["source"]: r for r in tables["preview.sources.tsv"]}
+    counts = {r["source"]: r for r in tables.get("totals.tsv", [])}
+    if (len(slots) != len(tables["preview.items.tsv"]) or len(banks) != len(tables["preview.sources.tsv"])
+            or len(counts) != len(tables.get("totals.tsv", [])) or (counts and banks.keys() != counts.keys())):
+        return {}
+    names = {r["item"]: r for r in tables.get("members.tsv", [])}
+    ranked = bool(names) and all("rank." + key in next(iter(names.values())) for key in banks)
+    sources, targets = defaultdict(list), defaultdict(list)
+    units = []
+    for values in rows:
+        row = dict(zip(fields, values))
+        side = {"1": "positive", "-1": "negative"}[row["sign"]]
+        source, item = row["source"], row["item"]
+        slot = slots[item]
+        start, unit, angle, at, width = (float(row[k]) for k in (
+            "source_start", "source_width_deg", "source_start_deg", "target_start_deg", "target_width_deg"))
+        if not (math.isfinite(start) and 0 < unit <= 360 and 0 < width <= 360
+                and 0 <= angle < 360 and 0 <= at < 360):
+            return {}
+        priority = int(names[item]["rank." + source]) if ranked else 0
+        sources[source, side].append((start, unit, angle, priority))
+        offset = (at - float(slot["center_deg"]) + 180) % 360 - 180 + float(slot["width_deg"]) / 2
+        targets[item].append((offset, width, priority))
+        units.append(unit)
+    if slots.keys() != targets.keys():
+        return {}
+
+    def ascending(entries):
+        return all(a[-1] < b[-1] for a, b in zip(entries, entries[1:]))
+
+    def close(x, y):
+        return math.isclose(x, y, rel_tol=1e-8, abs_tol=1e-6)
+
+    matched, ordered = 0, 0
+    for (key, side), entries in sources.items():
+        bank, row = banks[key], counts.get(key, {})
+        total = int(row[side]) if counts else len(entries)
+        pad = float(row.get(side + "_offset", "0"))
+        origin = float(bank[side + "_start_deg"])
+        step = float(bank[side + "_width_deg"]) / total
+        entries.sort()
+        ordered += ascending(entries)
+        consistent = (int(bank[side + "_total"]) == total and int(bank[side + "_visible"]) == len(entries)
+                      and 0 <= pad <= total - len(entries) and close(float(bank[side + "_offset"]), pad)
+                      and all(close(a, pad + n) and close(w, step)
+                              and close((b - origin - step * a + 180) % 360 - 180, 0)
+                              for n, (a, w, b, _) in enumerate(entries)))
+        matched += consistent
+    tiled, priority_ok, weights = 0, 0, []
+    for key, entries in targets.items():
+        entries.sort()
+        priority_ok += ascending(entries)
+        total = float(slots[key]["width_deg"])
+        if not 0 < total < 180:
+            return {}
+        step = total / len(entries)
+        tiled += all(close(start, j * step) and close(width, step) for j, (start, width, _) in enumerate(entries))
+        weights.append(total / units[0])
+    result = {"source_arcs_with_links": len(sources), "consistent_source_arcs": matched,
+              "item_slots": len(slots), "equally_tiled_item_slots": tiled}
+    if ranked:
+        result.update(source_arcs_in_supplied_order=ordered, item_slots_in_supplied_order=priority_ok)
+    if (matched == len(sources) and tiled == len(slots) and math.isclose(min(units), max(units), rel_tol=1e-7)
+            and math.isclose(min(weights), max(weights), rel_tol=1e-7)):
+        result["item_total_in_source_units"] = round(weights[0], 7)
+        result["per_edge_by_degree"] = {str(n): round(weights[0] / n, 7)
+                                        for n in sorted({len(v) for v in targets.values()})}
+    return result
 
 
 def _symbol_counts(values):
@@ -237,13 +328,14 @@ def membership_evidence(pdf: Path, labels: list[str], *, runs=None, center=None)
                 or pdf.resolve(strict=True) != pdf or not pdf.is_file() or not 1 <= len(labels) <= 10000):
             return {}
         exports = [t for t in _tables(pdf.parent) if _single(t[1], _ITEMS) is not None
-                   or _single(t[1], _PATTERNS) is not None]
+                   or _single(t[1], _PATTERNS) is not None or t[0] == "preview.sources.tsv"]
         links = [(table, a) for table in exports if (a := _long(*table[1:]))]
         if len(links) != 1:
             return {}
         edge_table, actual = links[0]
         candidates = []
-        for name, fields, rows in _tables(package / "example_input"):
+        inputs = list(_tables(package / "example_input"))
+        for name, fields, rows in inputs:
             if name == "members.tsv":
                 matrix = _matrix(fields, rows)
                 if matrix:
@@ -265,6 +357,13 @@ def membership_evidence(pdf: Path, labels: list[str], *, runs=None, center=None)
                 return {}
         export_marks = _export_marks(edge_table, actual, exports) if exact and not marks else {}
         summary = _summarize(edges, marks, actual, labels, export_marks)
+        if summary and exact:
+            try:
+                ends = _endpoint_evidence(exports, inputs, edge_table)
+            except (KeyError, TypeError, ValueError, IndexError, ArithmeticError):
+                ends = {}
+            if ends:
+                summary["endpoint_allocation"] = ends
         if summary and exact and runs and center is not None:
             try:
                 check = _angular_evidence(exports, edges, marks, runs, center)

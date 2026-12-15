@@ -2335,7 +2335,8 @@ def build_default_registry(
                      "examples defaults.item_weight > 0 shares a scale with sources, 0 fixes opposite banks. "
                      "Can trial beside existing code "
                      "and synchronize defaults. Input members.tsv has item, signed columns "
-                     "(-1,0,1), optional emphasis (0/1) and optional verified pattern mark. Optional totals.tsv supplies "
+                     "(-1,0,1), optional emphasis (0/1), verified pattern mark and rank.<key> columns for "
+                     "known connection order at both ends. Optional totals.tsv supplies "
                      "source,positive,negative counts and optional leading offsets. Requires normal review and release checks."),
         parameters={"type": "object", "properties": {
             "settings": membership_plot.schema(),

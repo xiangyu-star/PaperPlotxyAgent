@@ -17,6 +17,16 @@ read_membership <- function(root, keys) {
   storage.mode(flags) <- "integer"
   rownames(flags) <- z$item
   if (any(rowSums(abs(flags)) == 0L)) stop("Every displayed item needs at least one link")
+  ranks <- NULL
+  order_keys <- paste0("rank.", keys)
+  supplied <- names(z)[startsWith(names(z), "rank.")]
+  if (length(supplied)) {
+    if (!setequal(supplied, order_keys)) stop("Provide rank.<key> for every source or omit all rank fields")
+    ranks <- as.matrix(z[, order_keys, drop = FALSE])
+    if (any(!grepl("^[0-9]+$", ranks))) stop("Use integer priorities, with zero for absent links")
+    storage.mode(ranks) <- "double"
+    dimnames(ranks) <- dimnames(flags)
+  }
   if (!"emphasis" %in% names(z)) z$emphasis <- "0"
   if (!all(z$emphasis %in% c("0", "1"))) stop("emphasis must be 0 or 1")
   if (!"mark" %in% names(z)) z$mark <- ""
@@ -51,7 +61,7 @@ read_membership <- function(root, keys) {
     }
   }
   list(x = flags, emphasis = z$emphasis == "1", mark = z$mark, signature = signature,
-       totals = totals, offsets = offsets)
+       totals = totals, offsets = offsets, edge_rank = ranks)
 }
 
 # For sorted anchors, find the closest feasible centers. Forward bounds
@@ -207,7 +217,11 @@ plot_signed_layout <- function(layout, data, p, palette, titles) {
     b <- edge$target_start_deg + .5 * edge$target_width_deg
     da <- .5 * edge$source_width_deg * p$link_origin_fill
     db <- .5 * edge$target_width_deg * p$link_target_fill
+    if (p$link_order %in% c("rank", "reverse_rank") && is.null(edge$placement_rank)) {
+      stop("This painting order requires explicit rank.<key> columns in members.tsv")
+    }
     paint <- switch(p$link_order, source = order(edge$source, edge$from),
+                    rank = order(edge$placement_rank), reverse_rank = order(-edge$placement_rank),
                     target = seq_len(nrow(edge)), reverse = rev(seq_len(nrow(edge))),
                     narrow_last = order(-db))
     fills <- ink(palette, p$link_opacity)
@@ -486,6 +500,7 @@ write_chord_tables <- function(path, layout, data, drawn, p) {
                      source_start_deg = edges$source_start_deg %% 360, source_width_deg = edges$source_width_deg,
                      target_start_deg = edges$target_start_deg %% 360, target_width_deg = edges$target_width_deg,
                      link_drawn = p$show_links)
+  if (!is.null(edges$placement_rank)) pins$placement_rank <- edges$placement_rank
   # Keep allocated intervals even when display controls inset or hide the fill.
   for (side in c("source", "target")) {
     prop <- if (side == "source") p$link_origin_fill else p$link_target_fill
@@ -516,7 +531,7 @@ render_membership <- function(root, overrides = list()) {
   anchor <- if (is.null(spec$bearing_anchor)) "center" else spec$bearing_anchor
   layout <- signed_chord_layout(data$x, c(p$positive_span, p$negative_span),
                                 p$group_gap, p$source_gap, p$bearing, data$totals, p$item_weight,
-                                data$offsets, anchor)
+                                data$offsets, anchor, data$edge_rank)
   stopifnot(nrow(layout$edge) == sum(abs(data$x)),
             all(abs(rowsum(layout$edge$to_width, layout$edge$item) - 1) < 1e-8))
   output <- file.path(root, "example_output")
