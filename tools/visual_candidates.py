@@ -1,0 +1,175 @@
+"""Recoverable same-case drawings. A snapshot never restores a visual verdict."""
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+import tempfile
+
+
+_PNG = "example_output/preview.png"
+_PDF = "example_output/preview.pdf"
+_REF = "figure_ref/original_figure.png"
+_BASE = {_PNG, _PDF, "backend_contract.json"}
+_SETS = [_BASE | {"main" + ext, "plot" + ext} for ext in (".R", ".py")]
+_DIMENSIONS = {"global_orientation_and_geometry": "整体几何", "tracks_and_layers_hierarchy": "图层"}
+_LIMIT = 64 << 20
+
+
+def _digest(path: Path, limit: int, copy: Path | None = None) -> tuple[str, int]:
+    stat = path.stat()
+    if (path.resolve(strict=True) != path or not path.is_file() or stat.st_nlink != 1
+            or not 0 < stat.st_size <= limit):
+        raise ValueError("Unsafe or oversized snapshot")
+    digest = hashlib.sha256()
+    size = 0
+    with path.open("rb") as source:
+        dest = copy.open("xb") if copy else None
+        try:
+            while block := source.read(1 << 20):
+                size += len(block)
+                if size > stat.st_size:
+                    raise ValueError("File changed during snapshot")
+                digest.update(block)
+                if dest:
+                    dest.write(block)
+        finally:
+            if dest:
+                dest.close()
+    if size != stat.st_size:
+        raise ValueError("Incomplete snapshot")
+    return digest.hexdigest(), size
+
+
+def _inputs(directory: Path) -> str:
+    """Fingerprint names and bytes. Never store input rows or copy the input tree."""
+    pending, records, budget = [directory], {}, _LIMIT
+    count = 0
+    while pending:
+        folder = pending.pop()
+        if folder.resolve(strict=True) != folder:
+            raise ValueError("Redirected input")
+        for path in folder.iterdir():
+            count += 1
+            if count > 256:
+                raise ValueError("Too many inputs")
+            if path.is_dir():
+                pending.append(path)
+            else:
+                digest, size = _digest(path, budget)
+                budget -= size
+                records[path.relative_to(directory).as_posix()] = digest
+    if not records:
+        raise ValueError("No comparable inputs")
+    return hashlib.sha256(json.dumps(records, sort_keys=True).encode()).hexdigest()
+
+
+def _summary(review: dict) -> dict:
+    stats = {}
+    audit = review.get("text_collision_audit")
+    if isinstance(audit, dict) and audit.get("available") is True:
+        for key in ("total_labels", "collision_count", "clipped_count"):
+            value = audit.get(key)
+            if type(value) is int and 0 <= value <= 10**9:
+                stats[key] = value
+    scores = review.get("dimension_scores")
+    if isinstance(scores, dict):
+        for key in _DIMENSIONS:
+            value = scores.get(key)
+            if type(value) in (int, float) and 0 <= value <= 100:
+                stats[key] = value
+    return stats
+
+
+def _regressions(old: dict, new: dict) -> list[str]:
+    flags = []
+    for key, current in new.items():
+        prior = old.get(key)
+        if type(prior) not in (int, float) or not 0 <= prior <= 10**9:
+            continue
+        if key == "total_labels" and prior - current >= max(5, prior * .2):
+            flags.append(f"可检测文字从 {prior} 项减至 {current} 项，核对是否缺字或转为路径")
+        elif key == "collision_count" and current - prior >= max(3, prior * .25):
+            flags.append(f"文字框相交从 {prior} 对增至 {current} 对")
+        elif key == "clipped_count" and current > prior:
+            flags.append(f"文字裁切从 {prior} 项增至 {current} 项")
+        elif key in _DIMENSIONS and 100 >= prior >= current + 15:
+            flags.append(f"{_DIMENSIONS[key]}评分从 {prior} 降至 {current}，需目视复核")
+    return flags
+
+
+def _previous(folder: Path, index: int, record: dict) -> dict:
+    # Search a short window, never open external paths specified by a manifest.
+    for number in range(index - 1, max(0, index - 9), -1):
+        candidate = folder / f"round_{number}" / "candidate"
+        path = candidate / "snapshot.json"
+        if not path.is_file():
+            continue
+        _digest(path, 8192)
+        prior = json.loads(path.read_bytes())
+        if (not isinstance(prior, dict) or prior.get("round") != number
+                or prior.get("reference_sha256") != record["reference_sha256"]
+                or prior.get("input_sha256") != record["input_sha256"]):
+            continue
+        files = prior.get("files")
+        if (not isinstance(files, dict) or set(files) not in _SETS
+                or not isinstance(prior.get("stats"), dict) or files[_PNG] == record["files"][_PNG]):
+            return {}
+        remaining = _LIMIT
+        for name, expected in files.items():
+            digest, size = _digest(candidate / name, remaining)
+            remaining -= size
+            if digest != expected:
+                return {}
+        flags = _regressions(prior["stats"], record["stats"])
+        result = {"previous_round": number, "previous_path": f"_work/visual_audit/round_{number}/candidate",
+                  "regressions": flags}
+        if flags:
+            result["advice"] = ("对照前稿和当前图，保留已验证的改进。若确认退步，参考前稿代码局部修复，"
+                                "重新渲染并评审。旧稿及其评分不能用作本轮验收。")
+        return result
+    return {}
+
+
+def archive_candidate(package: Path, round_dir: Path, review: dict) -> dict:
+    """Publish an immutable-by-convention copy atomically, outside the delivered package."""
+    try:
+        if not isinstance(review, dict) or review.get("ok") is not True or review.get("reused_review"):
+            return {}
+        index, checked = review.get("round_index"), review.get("reviewed_files")
+        package, round_dir = package.absolute(), round_dir.absolute()
+        if (type(index) is not int or not 1 <= index < 10**9 or not isinstance(checked, dict)
+                or set(checked) != {_PNG, _PDF, _REF} or package.name != "package"
+                or round_dir != package.parent / "_work" / "visual_audit" / f"round_{index}"
+                or round_dir.resolve(strict=True) != round_dir or package.resolve(strict=True) != package):
+            return {}
+        dest = round_dir / "candidate"
+        if dest.exists() or dest.is_symlink() or _digest(package / _REF, _LIMIT)[0] != checked[_REF]:
+            return {}
+        variants = [names for names in _SETS if all((package / name).is_file() for name in names)]
+        if len(variants) != 1:
+            return {}
+        inputs = _inputs(package / "example_input")
+        saved, remaining = {}, _LIMIT
+        with tempfile.TemporaryDirectory(dir=round_dir, prefix=".save-") as scratch:
+            staged = Path(scratch) / "candidate"
+            (staged / "example_output").mkdir(parents=True)
+            for name in sorted(variants[0]):
+                limit = remaining if name in (_PNG, _PDF) else min(remaining, 4 << 20)
+                digest, size = _digest(package / name, limit, staged / name)
+                if name in checked and digest != checked[name]:
+                    return {}
+                remaining -= size
+                saved[name] = digest
+            record = {"round": index, "input_sha256": inputs, "reference_sha256": checked[_REF],
+                      "files": saved, "stats": _summary(review)}
+            (staged / "snapshot.json").write_text(json.dumps(record, indent=2), encoding="utf8")
+            staged.rename(dest)
+        info = {"round": index, "input_sha256": inputs, "path": f"_work/visual_audit/round_{index}/candidate"}
+        try:
+            info.update(_previous(round_dir.parent, index, record))
+        except (OSError, ValueError, RuntimeError):
+            pass  # A corrupt or incomplete earlier archive cannot invalidate this one.
+        return {"visual_candidate": info}
+    except (OSError, ValueError, RuntimeError):
+        return {}

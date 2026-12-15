@@ -23,6 +23,10 @@ _LABELS = {
 
 
 _ADVICE = {
+    "verify_ring_structure": ("先按同画布比较环内有色图体半径，勿用中心覆盖率代替相似度。核对上下或左右分区、"
+                              "起止角、双端分配、留白与每组的轨道和连线用色。不要先挪动单个文字。"
+                              "对双向成员矩阵，读 get_skill_guidance(stage='radial_layout')，"
+                              "可用 signed_chord_layout 和 draw_signed_chords 快速试排，再接入默认入口。"),
     "verify_ring_interior": ("原图环内有明显图层，当前对应区域近乎空白。先核对两图圆心和裁区，再核对连线输入行数、"
                              "可见开关、裁切、叠绘顺序和最终颜色。确认透明度单位及方向，例如 circlize 的 "
                              "transparency 取 0 到 1，1 为完全透明。单独试绘连线层，再处理外圈标签。"),
@@ -173,6 +177,11 @@ def _next_action(row: dict, previous: dict, review: dict, repeated: set, persist
                     and re.search(r"\b(?:chords?|ribbons?|connections?|links?|interior|blank|empty)\b|"
                                   r"连线|弦线|连接带|空白|空心|环内", _text(d), re.I) for d in defects)):
         return "verify_ring_interior"
+    fidelity = ring.get("fidelity") if isinstance(ring, dict) else None
+    if (isinstance(fidelity, dict) and fidelity.get("warnings")
+            and set(row["reported"]).intersection({"global_orientation_and_geometry",
+                                                    "tracks_and_layers_hierarchy", "color_palette_and_opacity"})):
+        return "verify_ring_structure"
     orientation = metrics.get("orientation") if isinstance(metrics, dict) else None
     if (isinstance(orientation, dict) and orientation.get("candidate") in ("left_right", "top_bottom", "both_axes")
             and any(d.get("category") == "global_orientation_and_geometry" and re.search(

@@ -938,6 +938,17 @@ def build_default_registry(
         target.parent.mkdir(parents=True, exist_ok=True)
         if not isinstance(append, bool) or not isinstance(content, str):
             return {"ok": False, "error": "Expected text content and a Boolean append flag."}
+        # Only expand a literal opt-in marker in R code. The caller cannot
+        # supply a template path. A standalone plot.R must not depend on the Skill.
+        marker = r"(?m)^# @plotxy-include signed-chords[ \t]*\r?$"
+        helper_added = False
+        if registry.active_work and target.suffix.lower() == ".r" and re.search(marker, content):
+            helper = bridge.skill_dir / "references/signed-chords.R"
+            if (not helper.is_file() or helper.resolve() != helper or helper.stat().st_size > 65536
+                    or len(re.findall(marker, content)) != 1):
+                return {"ok": False, "error": "Need the bundled signed-chords.R and one standalone include marker."}
+            content = re.sub(marker, lambda m: helper.read_text(encoding="utf-8").rstrip(), content)
+            helper_added = True
         if append and not target.is_file():
             return {"ok": False, "error": "Write the first chunk without append."}
         if replace_once is not None:
@@ -966,6 +977,7 @@ def build_default_registry(
             with target.open("a" if append else "w", encoding="utf-8", newline="") as stream:
                 stream.write(content)
         result = {"ok": True, "file_path": str(target), "bytes_written": len(content.encode("utf-8")),
+                  **({"included": "signed-chords.R"} if helper_added else {}),
                   **({"replaced_once": True} if replace_once is not None else {}),
                   "total_bytes": target.stat().st_size}
         if registry.active_work and target.name in ("plot.R", "plot.py"):

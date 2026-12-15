@@ -351,10 +351,11 @@ class BlindTrialTests(unittest.TestCase):
     def test_snapshot_only_contains_runtime_and_approved_style(self):
         buf = io.BytesIO()
         approved = ["main.py", blind.SKILL+"/SKILL.md", blind.SKILL+"/scripts/new_case.py",
-                    "agent/react_tool_agent.py", "tools/visual_critic.py"]
+                    "agent/react_tool_agent.py", "tools/visual_critic.py", blind.SKILL+"/references/signed-chords.R"]
         denied = ["jobs/b01/main.py", "workflow_training_v0/agent/demo.py", ".env", "tools/cache/data.tsv",
                   "examples/plot.R", "tools/../answer.py", "data/output.zip", "tests/test.py",
-                  blind.SKILL+"/examples/answer.zip", blind.SKILL+"/scripts/inputs.csv"]
+                  blind.SKILL+"/examples/answer.zip", blind.SKILL+"/scripts/inputs.csv",
+                  blind.SKILL+"/references/solution.R"]
         with ZipFile(buf, "w") as archive:
             for name in approved + denied:
                 archive.writestr(name, b"demo")

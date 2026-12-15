@@ -196,7 +196,9 @@ def inspect_text_clips(page, fitz, *, coverage=None) -> list[dict]:
 
 
 _INK_SCALE = 16
-_MAX_INK_PIXELS = 48_000_000
+# Per-label masks are immediately bit-packed. Bound retained mask data to
+# about 18 MiB even on large print artboards with hundreds of rotated labels.
+_MAX_INK_PIXELS = 144_000_000
 _BIT_COUNTS = np.unpackbits(np.arange(256, dtype=np.uint8)[:, None], axis=1).sum(axis=1)
 
 

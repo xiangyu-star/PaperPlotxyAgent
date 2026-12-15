@@ -1,0 +1,77 @@
+"""Test the supplied primitive with synthetic signed matrices and no paper data."""
+from pathlib import Path
+import json
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+from agent.react_tool_agent import build_default_registry
+
+
+SKILL = Path(".agents/skills/paper-figure-reproduction-backend")
+SOURCE = Path(__file__).resolve().parents[1] / SKILL / "references/signed-chords.R"
+
+
+class SignedChordsTests(unittest.TestCase):
+    def test_include_is_explicit_bounded_and_standalone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            library = root / SKILL / "references"
+            library.mkdir(parents=True)
+            (library.parent / "SKILL.md").touch()
+            registry = build_default_registry(root)
+            registry.active_work = root / "jobs/c/_work"
+            registry.active_work.mkdir(parents=True)
+            dest = root / "jobs/c/package/plot.R"
+            marker = "# @plotxy-include signed-chords"
+
+            def write(content, name="plot.R"):
+                return json.loads(registry.execute("write_job_file", {
+                    "rel_path": "c/package/" + name, "content": content}))
+
+            self.assertFalse(write(marker)["ok"])
+            self.assertFalse(dest.exists())
+            shutil.copyfile(SOURCE, library / SOURCE.name)
+            self.assertNotIn("included", write(marker, "plot.py"))
+            self.assertFalse(write(marker + "\n" + marker)["ok"])
+            self.assertNotIn("included", write("x <- '" + marker + "'"))
+            self.assertEqual(write(marker + "\r\n# backend")["included"], SOURCE.name)
+            self.assertEqual(dest.read_text("utf8"), SOURCE.read_text("utf8").rstrip() + "\n# backend")
+
+    @unittest.skipUnless(shutil.which("Rscript"), "Rscript unavailable")
+    def test_signed_matrix_keeps_items_endpoints_widths_and_opposite_banks(self):
+        text = SOURCE.read_text(encoding="utf8") + """
+for (n in c(2, 3, 5)) {
+  set.seed(n)
+  x <- matrix(sample(-1:1, 24*n, replace=TRUE), 24, n)
+  x[1,] <- 1
+  x[2,] <- -1
+  x[rowSums(abs(x)) == 0, 1] <- 1
+  dimnames(x) <- list(paste0("i",1:24), paste0("c",1:n))
+  l <- signed_chord_layout(x, c(24, 20), 1.1, .12, 27)
+  e <- l$edge
+  s <- l$sectors
+  angles <- s$start[s$source > 0]
+  stopifnot(all(sort(l$items$item) == seq_len(nrow(x))),
+            all(s$source[s$source > 0] == c(seq_len(n), 2*n + 1L - seq_len(n))),
+            abs(sum(s$width+s$gap) - 360) < 1e-7, abs(angles[1]-12 - (angles[n+1]-10) - 180) < 1e-7,
+            nrow(e) == sum(abs(x)), all(abs(rowsum(e$to_width, e$item) - 1) < 1e-7),
+            all(e$from >= 0), all(e$from + 1 <= s$extent[e$origin]),
+            all(e$to + e$to_width <= s$extent[e$target] + 1e-7))
+  actual <- matrix(0, nrow(x), n)
+  actual[cbind(e$item, (e$source-1) %% n + 1)] <- ifelse(e$source > n, -1, 1)
+  stopifnot(all(actual == x))
+  stopifnot(inherits(try(signed_chord_layout(x, source_totals=rep(0,2*n)),silent=TRUE),"try-error"))
+  if (requireNamespace("circlize", quietly=TRUE)) {
+    pdf("example.pdf", 10, 10)
+    draw_signed_chords(l, rainbow(2*n), paste("set",1:(2*n)), label_rows=2L)
+    dev.off()
+    stopifnot(file.size("example.pdf") > 1000)
+  }
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            result = subprocess.run(["Rscript", "--vanilla", "-"], cwd=tmp, input=text, text=True,
+                                    capture_output=True, encoding="utf-8", timeout=35)
+            self.assertEqual(result.returncode, 0, result.stderr)

@@ -6,6 +6,7 @@ from PIL import Image
 
 from tools.ring_geometry import inspect_ring
 from tools.ring_sectors import inspect_sectors
+from tools.radial_fidelity import radial_fidelity
 
 
 def ring_evidence(image: Image.Image, *, include_positions=False) -> dict:
@@ -70,8 +71,12 @@ def ring_comparison(generated: Image.Image, reference: Image.Image) -> dict:
             "check_missing_layer": bool(a >= .2 and b < .01),
             "scope": "Foreground fraction within 40% radius. A projected location may miss a shifted ring. "
                      "Verify alignment, visible links, transparency units, clipping and layer order."}
+    fits = {"reference": ref, "generated": gen or {"available": False}}
+    fidelity = radial_fidelity(generated, reference, fits)
+    if fidelity:
+        detail["fidelity"] = fidelity
     return {"ring_geometry": {
-        "reference": ref, "generated": gen or {"available": False}, **detail,
+        **fits, **detail,
         "scope": "Visible band gaps and estimated divisions only. Verify sector weights and source "
                  "selection independently. A division is not a sample or proof of a missing label."}}
 

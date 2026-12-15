@@ -1,0 +1,127 @@
+"""Review snapshots belong to one case and have no release authority."""
+import hashlib
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from tools.visual_candidates import archive_candidate
+
+
+class CandidateTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.case = Path(temp.name).resolve() / "jobs" / "trial"
+        self.package = self.case / "package"
+        self.audit = self.case / "_work/visual_audit"
+        self.png, self.pdf, self.ref = ("example_output/preview.png", "example_output/preview.pdf",
+                                       "figure_ref/original_figure.png")
+        for name in (self.png, self.pdf, self.ref, "main.R", "plot.R", "backend_contract.json",
+                     "example_input/table.tsv"):
+            file = self.package / name
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(name.encode())
+        self.table = self.package / "example_input/table.tsv"
+
+    def review(self, n, collisions=4, clipped=0, labels=98, geometry=90, layers=90):
+        folder = self.audit / f"round_{n}"
+        folder.mkdir(parents=True, exist_ok=True)
+        receipt = {"ok": True, "round_index": n,
+                   "reviewed_files": {k: hashlib.sha256((self.package / k).read_bytes()).hexdigest()
+                                      for k in (self.png, self.pdf, self.ref)},
+                   "dimension_scores": {"global_orientation_and_geometry": geometry,
+                                        "tracks_and_layers_hierarchy": layers},
+                   "text_collision_audit": {"available": True, "total_labels": labels,
+                                            "collision_count": collisions, "clipped_count": clipped}}
+        return folder, receipt
+
+    def save(self, n, **kw):
+        return archive_candidate(self.package, *self.review(n, **kw))["visual_candidate"]
+
+    def test_recoverable_copy_and_regression_advice_do_not_change_current_render(self):
+        folder, receipt = self.review(1)
+        before = json.dumps(receipt)
+        first = archive_candidate(self.package, folder, receipt)["visual_candidate"]
+        self.assertEqual(before, json.dumps(receipt))
+        backup = self.case / first["path"]
+        self.assertEqual({x.relative_to(backup).as_posix() for x in backup.rglob("*") if x.is_file()},
+                         {"main.R", "plot.R", "backend_contract.json", self.png, self.pdf, "snapshot.json"})
+        self.assertNotIn("example_input", (backup / "snapshot.json").read_text())
+        self.assertNotIn("previous_path", first)
+        for name in ("plot.R", self.png, self.pdf):
+            (self.package / name).write_bytes(b"modified")
+        second = self.save(2, labels=60, collisions=30, clipped=2, geometry=54, layers=41)
+        self.assertEqual(second["previous_path"], first["path"])
+        self.assertEqual(second["input_sha256"], first["input_sha256"])
+        self.assertEqual(len(second["regressions"]), 5)
+        self.assertIn("重新渲染", second["advice"])
+        self.assertNotIn("verdict", second)
+        for name in ("plot.R", self.png, self.pdf):
+            self.assertEqual((backup / name).read_bytes(), name.encode())
+            self.assertEqual((self.package / name).read_bytes(), b"modified")
+        self.assertEqual(archive_candidate(self.package, *self.review(1)), {})
+        self.assertEqual((backup / "plot.R").read_bytes(), b"plot.R")
+
+    def test_python_small_variations_or_same_png_are_not_regression(self):
+        for stem in ("main", "plot"):
+            (self.package / f"{stem}.R").rename(self.package / f"{stem}.py")
+        first = self.save(1)
+        self.assertTrue((self.case / first["path"] / "plot.py").is_file())
+        (self.package / self.pdf).write_bytes(b"other metadata")
+        self.assertNotIn("previous_path", self.save(2, geometry=40))
+        (self.package / self.png).write_bytes(b"new render")
+        result = self.save(3, collisions=5, geometry=37, layers=86)
+        self.assertEqual(result["previous_round"], 2)
+        self.assertEqual(result["regressions"], [])
+        self.assertNotIn("advice", result)
+
+    def test_do_not_transfer_advice_between_sources_or_inputs(self):
+        self.save(1)
+        (self.package / self.png).write_bytes(b"new render")
+        (self.package / self.ref).write_bytes(b"new reference")
+        self.assertNotIn("previous_round", self.save(2, labels=4))
+        self.table.write_bytes(b"revised data")
+        (self.package / self.png).write_bytes(b"third")
+        self.assertNotIn("previous_round", self.save(3, collisions=160))
+        self.table.rename(self.table.with_name("changed.tsv"))
+        (self.package / self.png).write_bytes(b"fourth")
+        self.assertNotIn("previous_round", self.save(4, collisions=350))
+
+    def test_invalid_reviews_paths_or_incomplete_copies_do_not_publish(self):
+        folder, record = self.review(1)
+        for field in ({"ok": False}, {"reused_review": True}, {"round_index": 2},
+                      {"reviewed_files": {**record["reviewed_files"], "../extra": "abc"}}):
+            self.assertEqual(archive_candidate(self.package, folder, {**record, **field}), {})
+        for name in (self.png, self.pdf, self.ref):
+            path = self.package / name
+            path.write_bytes(b"stale")
+            self.assertEqual(archive_candidate(self.package, folder, record), {})
+            path.write_bytes(name.encode())
+        self.assertEqual(archive_candidate(self.package, self.package, record), {})
+        with patch.object(Path, "rename", side_effect=OSError("unavailable")):
+            self.assertEqual(archive_candidate(self.package, folder, record), {})
+        self.assertEqual(list(folder.iterdir()), [])
+
+    def test_damaged_old_drawing_is_not_recommended(self):
+        first = self.save(1)
+        (self.case / first["path"] / "plot.R").write_bytes(b"changed outside the review")
+        (self.package / self.png).write_bytes(b"new")
+        second = self.save(2, collisions=100)
+        self.assertNotIn("previous_path", second)
+        self.assertTrue((self.case / second["path"] / "plot.R").is_file())
+
+    def test_redirected_input_and_output_are_not_archived(self):
+        outside = self.case / "unrelated"
+        outside.mkdir()
+        folder, receipt = self.review(1)
+        try:
+            (self.table.parent / "redirect").symlink_to(outside, target_is_directory=True)
+        except OSError:
+            self.skipTest("symlinks not available")
+        self.assertEqual(archive_candidate(self.package, folder, receipt), {})
+        (self.table.parent / "redirect").unlink()
+        (folder / "candidate").symlink_to(outside, target_is_directory=True)
+        self.assertEqual(archive_candidate(self.package, folder, receipt), {})
+        self.assertEqual(list(outside.iterdir()), [])

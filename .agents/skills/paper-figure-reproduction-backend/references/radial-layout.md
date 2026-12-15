@@ -1,5 +1,25 @@
 # 环图的排布与核对
 
+## R 双向成员弦图
+
+先核对作者的最终函数调用。若原图分成两个方向相反的来源区域、每个项目等宽、外围有逐列方向色带，且原实现缺失或现稿丢失分区，可使用随 Skill 提供的通用 circlize 函数。其他布局不要套用。完整可运行的作者实现优先保留。
+
+在 write_job_file 写入的 R 代码单独一行放入下方标记，工具会把两段函数源码直接嵌入该位置。先在 _work 试排，确认后将标记放在 plot.R 的函数定义前。无需额外脚本或运行时 Skill。若文件已经展开，直接用其中的函数。
+
+```r
+# @plotxy-include signed-chords
+# x 的行名是显示标签，列名是比较组。数据先核实并转成有名称的数值矩阵。
+layout <- signed_chord_layout(x, source_degrees = c(30, 30), group_gap = 1)
+draw_signed_chords(layout, palette, titles, highlights, links = FALSE,
+                   radius = 0.32, label_rows = 1L, label_pt = 7, title_pt = 11)
+```
+
+以上数字只是试排起点。x 的每个元素只能是 1、−1、0。0 仅表示不显示连线，未知方向不能自行补为上调或下调。先按来源规则完成筛选。palette 和 titles 依次放所有正向组、所有负向组，顺序均与列名一致，titles 可用表达式列表。highlights 是有根据的行名向量。默认按方向和从正到非正分两侧，第二组来源逆序。仅适用于两侧都有成员的矩阵。布局返回 sectors、items 和 edge，核对所有行的标签、端点、边数和两端宽度。不要按环上格数删数据。
+
+source_degrees 控制两块来源区各自的显示角宽，bearing 是第一块的中心方位，正上方为 0 度，顺时针增加。source_totals 仅接受顺序和配色相同且有依据的全集计数，省略时使用展示的边数。origin_fraction 默认 1；仅在缺少全集、需要明确标记为示意布局时才可调整端点占用比例。此时只显示真实可见连接数，禁止推算刻度或显著性。transparency 范围为 0 到 1。
+
+先在与最终相同的画布上用 links = FALSE 输出文字、色带和刻度，核对 PDF 后改为 TRUE 画弦线。不要把试排图当成成品评审。radius 按短边占比设置弦体半径。track_width、track_gap、grid_width、grid_gap、label_gap 为相对弦体半径。密集标签可选 label_rows = 2L 并用 row_gap_pt 调整间距。检查文字框后还要检查 radial_capacity.ink，未测量不能解释为零。不要以减少字号、删去标签或缩小图体换取通过。
+
 ## 先核验图层，再决定角度
 
 在写绘图函数前，单独核对原图裁片。记录中心、半径占短边的比例、环带的内外顺序、两个非对称锚点、主要开口与色带方位。图像方位角从上方起算，顺时针增加。数学极角为 `(90 - bearing) %% 360`。首扇区的起点、中心、色带缺口的中心各有含义。先看最外侧文字是否完整，再定画布，勿把相邻分面留下的空白当作图内间距。

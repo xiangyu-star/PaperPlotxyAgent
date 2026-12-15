@@ -31,6 +31,7 @@ from tools.crop_context import equal_width_typography, source_context
 from tools.pdf_text_audit import audit_pdf_text_collisions, render_text_collision_grid
 from tools.rule_geometry import rule_geometry
 from tools.radial_layout import ring_comparison
+from tools.visual_candidates import archive_candidate
 
 
 # Apply the same floors to early PASS and late convergence. Never infer quality
@@ -642,7 +643,9 @@ def critique_figure_pair(
         user_prompt += (
             "\nFor the ring, check whether links are actually visible inside the ring. If the interior "
             "is empty, verify alignment, visibility flags, transparency range and masks before label spacing. "
-            "Check arc allocation, gaps, direction, track order, axis extents, label "
+            "Compare ring_geometry.fidelity when available. Inspect the coloured body diameter at equal "
+            "canvas size, the two source banks, the hue of each ribbon at both ends and each track separately. "
+            "A filled centre does not imply the right geometry. Check arc allocation, gaps, direction, track order, axis extents, label "
             "alignment and text clearance. Inspect individual sector titles for internal clipping. "
             "Only flag visible defects. Pixel counts cannot establish membership, significance or a sample size.")
     if table_witness:
@@ -820,6 +823,21 @@ def critique_figure_pair(
             )
         critique["verdict"] = "NEEDS_REFINEMENT"
 
+    fidelity = diff_info["metrics"].get("ring_geometry", {}).get("fidelity", {})
+    # One colour shift alone can be caused by different data. Require both
+    # severe body shrinkage and an independent palette/position warning.
+    if (fidelity.get("radius_ratio", 1) < .75 and len(fidelity.get("warnings", [])) >= 2
+            and not any(isinstance(d, dict) and d.get("category") == "global_orientation_and_geometry"
+                        for d in blocking)):
+        blocking.append({
+            "id": "V_RING_GEOMETRY", "priority": "high", "region": "coloured ring interior",
+            "category": "global_orientation_and_geometry",
+            "reference_observation": "Compare the coloured interior at equal canvas width.",
+            "generated_observation": f"Body radius ratio {fidelity['radius_ratio']}. " +
+                                     " ".join(fidelity["warnings"]),
+            "fix_instruction": "Check the crop, track heights, drawing radius and mapping of colours to source sectors. "
+                               "Verify the arc order and link weights before revising individual labels.",
+        })
     score = critique.get("overall_score")
     dims = critique.get("dimension_scores")
     dims = dims if isinstance(dims, dict) else {}
@@ -880,6 +898,10 @@ def critique_figure_pair(
     if critique.get("parse_error"):
         result["raw_response"] = critique.get("raw_response", "")
 
+    package = Path(generated_image).absolute().parent.parent
+    if (Path(generated_image).absolute() == package / "example_output/preview.png"
+            and Path(reference_image).absolute() == package / "figure_ref/original_figure.png"):
+        result = {**archive_candidate(package, round_dir, result), **result}
     (round_dir / f"critique_round_{int(round_index)}.json").write_text(
         json.dumps(result, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",

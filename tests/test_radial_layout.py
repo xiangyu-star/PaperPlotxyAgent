@@ -114,7 +114,9 @@ class RadialDiagnostics(unittest.TestCase):
     @unittest.skipUnless(shutil.which("Rscript"), "Rscript unavailable")
     def test_r_solver_is_the_published_skill_example(self):
         skill = BackendSkillBridge().build_stage_prompt("radial_layout", include_skill_md=False)
-        function = skill.split(chr(96) * 3 + "r\n")[1].split(chr(96) * 3)[0]
+        blocks = skill.split(chr(96) * 3 + "r\n")[1:]
+        function, = [block.split(chr(96) * 3)[0] for block in blocks
+                     if "place_radial_labels <- function" in block.split(chr(96) * 3)[0]]
         test = """
 a <- c(0.1, 60, 90, 359.9)
 w <- c(9, 11, 5, 8)

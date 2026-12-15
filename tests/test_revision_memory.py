@@ -68,6 +68,13 @@ class RevisionRoutingTests(unittest.TestCase):
         self.assertFalse(render(None, 0))
         self.assertFalse(render(2, 0))
 
+    def test_ring_body_and_colour_alerts_precede_local_text_moves(self):
+        metrics = {"ring_geometry": {"fidelity": {"warnings": ["small body"]}}}
+        errors = dict(metrics=metrics, text_collision_audit=audit(24))
+        self.assertEqual(self.observe(finding(TYPE), **errors), "compare_label_layouts")
+        self.assertEqual(self.observe(finding(GEOMETRY), finding(TYPE), **errors), "verify_ring_structure")
+        self.assertIn("signed_chord_layout", self.memory.hint())
+
     def test_ordinal_variants_only_suggest_checking_an_aligned_row(self):
         def item(where):
             return finding(LAYERS, where, "Missing interval. Confirm source data.")

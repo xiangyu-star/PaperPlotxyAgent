@@ -300,12 +300,12 @@ class StepBudget:
             self._labels.clear()
             self._type_scores.clear()
             self._layer_revisions.clear()
-        # Only a genuinely new pair can offset a small drop in the model score.
-        # The PDF digest ignores metadata. Never count a restored PNG or PDF.
-        new_pair = (all(candidate) and self._reviewed_candidate is not None and all(self._reviewed_candidate)
-                    and (candidate[0], candidate[2]) not in self.resumed_review_pairs
-                    and not any(png == candidate[0] or pdf == candidate[1]
-                                for png, pdf, _ in self._reviewed_candidates))
+        # A different score for a replay cannot earn a progress extension.
+        # Compare PDF content when available; two missing digests are not a match.
+        unseen_render = ((candidate[0], candidate[2]) not in self.resumed_review_pairs
+                         and not any(png == candidate[0] or (pdf and pdf == candidate[1])
+                                     for png, pdf, _ in self._reviewed_candidates))
+        complete_pair = all(candidate) and self._reviewed_candidate is not None and all(self._reviewed_candidate)
         self._reviewed_candidate = candidate
         self._reviewed_candidates.add(candidate)
         self._table_reviewed = bool(review.get("table_witness"))
@@ -322,12 +322,12 @@ class StepBudget:
         if (candidate[2] and type(overall) in (float, int) and 0 <= overall <= 100
                 and isinstance(defects, list)):
             self._last_review = (candidate[2], overall, len(defects))
-            if previous_review and previous_review[0] == candidate[2] and defects:
+            if unseen_render and previous_review and previous_review[0] == candidate[2] and defects:
                 _, old_score, old_count = previous_review
                 if (overall >= old_score and len(defects) < old_count
                         or overall >= old_score + 4 and len(defects) <= old_count):
                     self._progress_reason = "visual_progress"
-                elif new_pair and 0 < old_score - overall <= 1 and len(defects) < old_count:
+                elif complete_pair and 0 < old_score - overall <= 1 and len(defects) < old_count:
                     # Require measured text audits on both revisions. This permits
                     # one more repair, never a change to the release verdict.
                     rows = self.revisions.snapshot()

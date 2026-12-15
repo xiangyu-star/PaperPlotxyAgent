@@ -228,7 +228,7 @@ class BudgetTests(unittest.TestCase):
                 "ok": True, "overall_score": 70 + 5 * i, "blocking_defects": [{"id": "axis"}],
                 "text_collision_audit": {"available": True, "collision_count": 0, "clipped_count": 0},
                 "reviewed_files": {PREVIEW_PNG: f"old-{i}", REFERENCE_PNG: current[REFERENCE_PNG]},
-                "reviewed_pdf_content": current[PREVIEW_PDF],
+                "reviewed_pdf_content": f"old-pdf-{i}",
             })
         digests = {key: sha256((pkg / key).read_bytes()).hexdigest()
                    for key in (PREVIEW_PNG, PREVIEW_PDF, REFERENCE_PNG)}
@@ -455,12 +455,12 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual(budget.visual_repair_window(current), 0)
 
     def test_handoff_skips_unchanged_exhausted_failed_and_unclean_inputs(self):
-        from agent.step_budget import PREVIEW_PNG
+        from agent.step_budget import PREVIEW_PDF, PREVIEW_PNG
 
         current, _ = self._pending_render()
         budget = self.agent._budget
         result = {"status": "completed", "steps_used": 80}
-        self.assertFalse(budget.pending_revision({**current, PREVIEW_PNG: "old-3"}))
+        self.assertFalse(budget.pending_revision({**current, PREVIEW_PNG: "old-3", PREVIEW_PDF: "old-pdf-3"}))
         with patch.object(self.agent.registry, "execute", return_value='{"ok":false}') as send:
             budget.used = budget.limit
             self.agent._review_pending_render(result, "Current task")
@@ -892,6 +892,29 @@ class BudgetTests(unittest.TestCase):
                 "reviewed_pdf_content": pdf, "convergence_status": "REFINING",
                 "text_collision_audit": {"available": True, "collision_count": 0, "clipped_count": 0},
                 **extra}
+
+    def test_visual_progress_requires_unseen_render_even_when_scores_improve(self):
+        from agent.step_budget import PREVIEW_PDF, PREVIEW_PNG, REFERENCE_PNG
+
+        # Cover both paths to visual_progress: a score gain and fewer blockers.
+        for score, count in ((88, 3), (84, 2)):
+            for prior_pdf, png, pdf, grant in (
+                ("b", "current", "c", 0), ("b", "new", "b", 0),
+                ("b", "older", "c", 0), ("b", "new", "a", 0),
+                ("b", "resumed", "c", 0), ("b", "new", "c", 10),
+                ("", "current", "c", 0), ("b", "current", "", 0),
+                ("", "new", "c", 10), ("b", "new", "", 10), ("", "new", "", 10),
+            ):
+                with self.subTest(score=score, count=count, prior_pdf=prior_pdf, png=png, pdf=pdf):
+                    budget = StepBudget(stage="stage2_reconstruction", used=80)
+                    budget.resumed_review_pairs.add(("resumed", "ref"))
+                    budget.observe_layout(self._scored_review("older", "a", 84, 3))
+                    budget.observe_layout(self._scored_review("current", prior_pdf, 84, 3))
+                    budget.observe_layout(self._scored_review(png, pdf, score, count))
+                    files = {PREVIEW_PNG: png, PREVIEW_PDF: pdf, REFERENCE_PNG: "ref"}
+                    self.assertEqual(budget.visual_repair_window(files), grant)
+                    if grant:
+                        self.assertEqual(budget.events[-1]["reason"], "visual_progress")
 
     def test_fewer_blockers_can_offset_one_point_once_and_preserve_reserve(self):
         from agent.step_budget import PREVIEW_PDF, PREVIEW_PNG, REFERENCE_PNG
