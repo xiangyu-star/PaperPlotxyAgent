@@ -93,8 +93,13 @@ def _measure(image: Image.Image, fit: dict, reference: dict) -> dict:
             continue
         families = _families(pixels[round(.23 * radius):round(.94 * radius)])
         if families:
-            return {"body_radius_pct_short_side": round(100. * int(radius) / short, 2),
-                    "center_source": source, "families": families}
+            result = {"body_radius_pct_short_side": round(100. * int(radius) / short, 2),
+                      "center_source": source, "families": families}
+            if (measured and fit.get("outer_edge_support", 0) >= .55
+                    and .80 <= rx / ry <= 1.25):
+                result.update(rim_aspect_xy=round(rx / ry, 4),
+                              horizontal_radius_pct_short_side=round(100. * int(radius) * ratio / short, 2))
+            return result
     return {}
 
 

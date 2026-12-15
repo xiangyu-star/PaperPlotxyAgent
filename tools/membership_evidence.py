@@ -264,6 +264,17 @@ def _angular_evidence(exports, edges, marks, runs, center):
     if not table or not {"item", "center_deg", "width_deg"} <= set(table[0]):
         return {}
     fields, rows = table
+    # A projected ring has circular data coordinates and elliptical page
+    # coordinates. The physical text baseline must point back to its own cell.
+    aspect = 1.
+    for file, columns, rows_out in exports:
+        if file == "preview.sources.tsv" and "body_aspect" in columns:
+            values = {float(v[columns.index("body_aspect")]) for v in rows_out}
+            if len(values) != 1:
+                return {}
+            aspect = values.pop()
+            if not .8 <= aspect <= 1.25:
+                return {}
     item, angle, width = (fields.index(k) for k in ("item", "center_deg", "width_deg"))
     by_name = defaultdict(set)
     for (name, source), sign in edges.items():
@@ -300,6 +311,9 @@ def _angular_evidence(exports, edges, marks, runs, center):
         bearing = _ray(run, center)
         if bearing is None:
             continue
+        if aspect != 1.:
+            a = math.radians(bearing)
+            bearing = math.degrees(math.atan2(math.sin(a), aspect * math.cos(a))) % 360
         if key in slots:
             names.add(key)
             a, w, _ = slots[key]

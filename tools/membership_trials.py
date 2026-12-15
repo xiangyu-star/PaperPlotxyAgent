@@ -49,24 +49,31 @@ for (i in seq_along(patch)) try(draw(i), silent = TRUE)
 def _variants(defaults, fidelity):
     """Change presentation only. A measured rim can correct framing, never sector weights."""
     radius = defaults["body_radius"]
+    aspect = defaults.get("body_aspect", 1.)
     if fidelity:
-        measured = [fidelity[part]["body_radius_pct_short_side"] / 100
-                    for part in ("generated", "reference")]
-        if (all(fidelity[part].get("center_source") == "fitted" for part in ("generated", "reference"))
-                and abs(measured[0] - radius) <= .012 and .22 <= measured[1] <= .42
-                and abs(measured[0] - measured[1]) > .003):
-            radius = round(measured[1], 4)
+        samples = [fidelity[part] for part in ("generated", "reference")]
+        projected = all("horizontal_radius_pct_short_side" in t and "rim_aspect_xy" in t for t in samples)
+        metric = "horizontal_radius_pct_short_side" if projected else "body_radius_pct_short_side"
+        measured = [t[metric] / 100 for t in samples]
+        if (all(t.get("center_source") == "fitted" for t in samples)
+                and abs(measured[0] - radius) <= .012 and .22 <= measured[1] <= .42):
+            if projected and abs(samples[0]["rim_aspect_xy"] - aspect) <= .02:
+                target = samples[1]["rim_aspect_xy"]
+                if .8 <= target <= 1.25 and abs(target - aspect) > .025:
+                    aspect = target
+            if (projected or aspect == 1.) and abs(measured[0] - measured[1]) > .003:
+                radius = round(measured[1], 4)
     size = defaults["item_pt"]
     choices = []
     # Compare at the present size first. A larger proof is useful when the
     # nominal size looks small after equal-width scaling. Never reduce type.
     for pt in dict.fromkeys((size, max(size, min(5.2, round(size * 1.12, 2))))):
         for mode in ("packed", "paired", "paired_narrow"):
-            proposed = {"body_radius": radius, "item_layout": mode, "item_pt": pt,
+            proposed = {"body_radius": radius, "body_aspect": aspect, "item_layout": mode, "item_pt": pt,
                         "accent_pt": round(defaults["accent_pt"] + pt - size, 3)}
             if mode != "packed":
                 proposed["item_row_gap_pt"] = round(min(defaults["item_row_gap_pt"], pt / 4), 2)
-            patch = {key: v for key, v in proposed.items() if defaults[key] != v}
+            patch = {key: v for key, v in proposed.items() if defaults.get(key, 1.) != v}
             if patch and patch not in choices:
                 choices.append(patch)
     return choices
@@ -108,8 +115,15 @@ def blocked_layout_trials(work: Path, skill: Path, review: dict, rscript: str, e
         audit = review["text_collision_audit"]
         ring = audit.get("radial_capacity", {})
         count = audit["membership_coverage"]["input_items"]
+        # A legible but poorly scaled first proof can still fail typography.
+        # Only a complete reference and an explicit visual finding justify
+        # trials on a collision-free page. Never use a score alone.
+        score = review.get("dimension_scores", {}).get("labels_and_typography")
+        type_finding = (extent == "complete" and type(score) in (int, float) and 0 <= score < 86
+                        and any(d.get("category") == "labels_and_typography"
+                                for d in review["blocking_defects"] if isinstance(d, dict)))
         if (type(count) is not int or not 24 <= count <= 900 or not audit.get("available")
-                or not (audit["clipped_count"] or audit["collision_count"]
+                or not (type_finding or audit["clipped_count"] or audit["collision_count"]
                         or ring.get("ink", {}).get("contact_count"))):
             return {}
         active = work.parent / "package"
@@ -171,7 +185,7 @@ def blocked_layout_trials(work: Path, skill: Path, review: dict, rscript: str, e
             large = max(options, key=lambda x: x["changes"].get("item_pt", defaults["item_pt"]))
             return {"tested": len(variants), "clean_layouts": len(options),
                     "options": [small] if large == small else [small, large],
-                    "scope": "Temporary text proofs only, with links omitted. Fixed data, weights, angles and page "
+                    "scope": "Temporary text proofs only, with links omitted. Fixed data, weights, layout angles and page "
                              "size. No detected text overlap, clipping or glyph contact in these options. "
                              "For a suitable option use configure_membership_chords(changes=...), then render "
                              "all layers and obtain a new visual review. No package or score changed."}

@@ -103,7 +103,8 @@ page_limit <- function(angle, center, size, inset) {
 # each connected section separately so one long label stays local.
 pack_item_rays <- function(a, half, width, base, limit, gap, paired = FALSE) {
   n <- length(a)
-  result <- rep(base, n)
+  base <- rep_len(base, n)
+  result <- base
   if (n < 2L) return(result)
   a <- a %% 360
   idx <- order(a)
@@ -126,7 +127,7 @@ pack_item_rays <- function(a, half, width, base, limit, gap, paired = FALSE) {
       for (i in sequence) {
         near <- neighbours[[i]]
         near <- near[!is.na(r[near])]
-        next_r <- base
+        next_r <- base[ix[i]]
         for (j in near[order(r[near])]) {
           if (next_r + width[ix[i]] + gap <= r[j]) break
           next_r <- max(next_r, r[j] + width[ix[j]] + gap)
@@ -142,12 +143,13 @@ pack_item_rays <- function(a, half, width, base, limit, gap, paired = FALSE) {
       all(abs(neighbours[[i]] - i) <= 1L)
     }, logical(1)))) {
       paired_plan <- function(outer) {
-        r <- rep(base, length(ix))
-        lo <- pmax(c(0, head(width[ix], -1)), c(tail(width[ix], -1), 0)) + gap
-        hi <- limit[ix] - width[ix] - base
+        r <- base[ix]
+        ends <- r + width[ix]
+        lo <- pmax(0, pmax(c(0, head(ends, -1)), c(tail(ends, -1), 0)) + gap - r)
+        hi <- limit[ix] - width[ix] - r
         # Keep a common baseline where possible, lifting only long neighbours.
         target <- unname(quantile(lo[outer], .7))
-        r[outer] <- base + pmax(lo[outer], pmin(hi[outer], target))
+        r[outer] <- r[outer] + pmax(lo[outer], pmin(hi[outer], target))
         r
       }
       odd <- along %% 2L == 1L
@@ -213,11 +215,24 @@ plot_signed_layout <- function(layout, data, p, palette, titles) {
   start <- 90 - s$start
   end <- start + s$width
   point <- function(angle, r = 1) r * exp(1i * (90 - angle) * pi / 180)
+  # Project the complete circular layout together. Set text on physical
+  # page rays so a change of rim aspect never stretches individual glyphs.
+  aspect <- p$body_aspect
+  project <- function(angle, r = 1) {
+    z <- point(angle, r)
+    if (aspect == 1) z else complex(real = Re(z), imaginary = Im(z) / aspect)
+  }
+  bearing_on_page <- function(angle) {
+    if (aspect == 1) return(angle)
+    value <- 90 - Arg(project(angle)) * 180 / pi
+    angle + ((value - angle + 180) %% 360 - 180)
+  }
+  ray_scale <- function(angle) if (aspect == 1) rep(1, length(angle)) else Mod(project(angle))
   ink <- function(col, opacity) grDevices::adjustcolor(col, alpha.f = opacity)
   border <- function(width, color) if (width > 0) color else NA
   band <- function(a, b, inner, outer, fill, stroke = NA, weight = 0) {
     t <- seq(a, b, length.out = max(2L, ceiling((b - a) * 3) + 1L))
-    z <- c(point(t, inner), point(rev(t), outer))
+    z <- c(project(t, inner), project(rev(t), outer))
     polygon(Re(z), Im(z), col = fill, border = stroke, lwd = max(.01, weight * 4 / 3))
   }
   rule <- function(a, b, width, col) {
@@ -253,8 +268,8 @@ plot_signed_layout <- function(layout, data, p, palette, titles) {
     fills <- ink(palette, p$link_opacity)
     outline <- border(p$link_border_pt, p$link_border_color)
     for (i in paint) {
-      z <- c(curve(point(a[i] - da[i]), point(b[i] + db[i])),
-             curve(point(b[i] - db[i]), point(a[i] + da[i]))) * radius
+      z <- c(curve(project(a[i] - da[i]), project(b[i] + db[i])),
+             curve(project(b[i] - db[i]), project(a[i] + da[i]))) * radius
       polygon(Re(z), Im(z), col = fills[edge$source[i]], border = outline,
               lwd = max(.01, p$link_border_pt * 4 / 3))
     }
@@ -264,9 +279,10 @@ plot_signed_layout <- function(layout, data, p, palette, titles) {
   origin_base <- radius * (1 + p$origin_gap)
   origin_top <- origin_base + p$origin_width * radius
   outer <- grid_top + radius * (p$track_inset + k * p$track_width + (k - 1) * p$track_gap)
-  label_r <- outer + p$item_pad_pt
   items <- layout$items
-  item_angle <- 90 - items$angle[match(seq_len(nrow(data$x)), items$item)]
+  grid_angle <- 90 - items$angle[match(seq_len(nrow(data$x)), items$item)]
+  item_angle <- bearing_on_page(grid_angle)
+  label_r <- outer * ray_scale(grid_angle) + p$item_pad_pt
   item_high <- data$emphasis & p$emphasize
   item_size <- ifelse(item_high, p$accent_pt, p$item_pt)
   item_face <- ifelse(item_high, p$accent_face, p$item_face)
@@ -296,11 +312,11 @@ plot_signed_layout <- function(layout, data, p, palette, titles) {
       if (!any(pmin(sep, 360 - sep) < item_half[j] + item_half[drawn])) drawn[j] <- TRUE
     }
   }
-  anchors <- rep(label_r, nrow(data$x))
+  anchors <- label_r
   bounds <- page_limit(item_angle, center, size, .5 * measured["height", ] + 1)
   if (p$item_layout != "aligned" && any(drawn)) {
     anchors[drawn] <- pack_item_rays(item_angle[drawn], item_half[drawn], measured["width", drawn],
-                                   label_r, bounds[drawn], p$item_row_gap_pt,
+                                   label_r[drawn], bounds[drawn], p$item_row_gap_pt,
                                    paired = p$item_layout %in% c("paired", "paired_narrow"))
   } else if (sum(drawn) > 1L) {
     # Check the last-to-first interval too. Report predicted crowding without
@@ -326,8 +342,8 @@ plot_signed_layout <- function(layout, data, p, palette, titles) {
     i <- which(!s$source)[g]
     if (p$show_grid) {
       span <- items$width[items$sector == i]
-      a <- item_angle[rows] - .5 * span * (1 - p$cell_gap)
-      b <- item_angle[rows] + .5 * span * (1 - p$cell_gap)
+      a <- grid_angle[rows] - .5 * span * (1 - p$cell_gap)
+      b <- grid_angle[rows] + .5 * span * (1 - p$cell_gap)
       for (j in seq_along(rows)) {
         band(a[j], b[j], base, grid_top, p$grid_color,
              border(p$grid_border_pt, p$grid_border_color), p$grid_border_pt)
@@ -361,13 +377,15 @@ plot_signed_layout <- function(layout, data, p, palette, titles) {
       mark <- data$mark[rows[1L]]
       if (!nzchar(mark)) next
       mid <- mean(range(item_angle[rows]))
-      extent <- angle_pad(p$mark_pt + p$mark_clearance_pt, label_r)
+      extent <- angle_pad(p$mark_pt + p$mark_clearance_pt, min(label_r[rows]))
       candidates <- unique(c(mid, item_angle[rows])) + p$mark_shift_deg
       mark_width <- label_metrics(mark, p$mark_pt, p$mark_face)["width"]
       offsets <- vapply(candidates, function(angle) {
         sep <- abs(item_angle - angle) %% 360
         near <- drawn & pmin(sep, 360 - sep) < extent + item_half
-        max(label_r + p$mark_min_offset_pt, item_end[near]) + p$mark_pad_pt
+        ray <- point(angle)
+        base_r <- outer / sqrt(Re(ray)^2 + (aspect * Im(ray))^2) + p$item_pad_pt
+        max(base_r + p$mark_min_offset_pt, item_end[near]) + p$mark_pad_pt
       }, numeric(1))
       limits <- page_limit(candidates, center, size, .5 * p$mark_pt + 1)
       overflow <- pmax(0, offsets + mark_width - limits)
@@ -385,7 +403,7 @@ plot_signed_layout <- function(layout, data, p, palette, titles) {
       id <- s$source[i]
       if (p$show_origins) {
         band(start[i], end[i], origin_base, origin_top, ink(palette[id], p$origin_opacity),
-             border(p$origin_border_pt, p$origin_border_color), p$origin_border_pt)
+             border(p$origin_border_pt, p$grid_border_color), p$origin_border_pt)
       }
       if (!p$show_axis) next
       v <- s$extent[i]
@@ -399,30 +417,33 @@ plot_signed_layout <- function(layout, data, p, palette, titles) {
       }
       at <- at[at >= 0 & at <= v & at == floor(at)]
       step <- if (p$major_step > 0) p$major_step else if (length(at) > 1) diff(at)[1] else v
-      axis_r <- origin_top + p$axis_gap_pt
-      z <- point(seq(start[i], end[i], length.out = 60), axis_r)
+      axis_at <- function(a, extra = 0) {
+        point(bearing_on_page(a), origin_top * ray_scale(a) + p$axis_gap_pt + extra)
+      }
+      z <- axis_at(seq(start[i], end[i], length.out = 60))
       lines(Re(z), Im(z), lwd = p$axis_line_pt * 4 / 3, col = p$axis_color, lend = "butt")
       if (p$minor_divisions > 1L) {
         fractions <- seq_len(floor(v * p$minor_divisions / step)) / p$minor_divisions
         minor <- fractions[fractions != floor(fractions)] * step
         if (length(minor)) {
           bearing <- start[i] + s$width[i] * minor / v
-          rule(point(bearing, axis_r), point(bearing, axis_r + p$minor_length_pt),
+          rule(axis_at(bearing), axis_at(bearing, p$minor_length_pt),
                p$minor_line_pt, p$minor_color)
         }
       }
       a <- start[i] + s$width[i] * at / v
-      rule(point(a, axis_r), point(a, axis_r + p$major_length_pt), p$major_line_pt, p$major_color)
+      rule(axis_at(a), axis_at(a, p$major_length_pt), p$major_line_pt, p$major_color)
       keep <- at != 0 | p$show_zero
       if (any(keep)) {
         tick_data[[length(tick_data) + 1L]] <- data.frame(
-          angle = a[keep], text = as.character(at[keep]))
+          angle = bearing_on_page(a[keep]), text = as.character(at[keep]))
       }
     }
-    low <- start[bank[1]]
-    high <- end[tail(bank, 1L)]
-    tick_r <- origin_top + p$axis_gap_pt + max(p$major_length_pt, p$minor_length_pt) + p$tick_pad_pt
-    heading_r <- if (p$show_axis) tick_r else origin_top
+    low <- bearing_on_page(start[bank[1]])
+    high <- bearing_on_page(end[tail(bank, 1L)])
+    bank_r <- origin_top * max(ray_scale(seq(start[bank[1]], end[tail(bank, 1L)], length.out = 65)))
+    tick_r <- bank_r + p$axis_gap_pt + max(p$major_length_pt, p$minor_length_pt) + p$tick_pad_pt
+    heading_r <- if (p$show_axis) tick_r else bank_r
     if (length(tick_data) && p$show_tick_labels) {
       ticks <- do.call(rbind, tick_data)
       # Two scales can restart closer than one numeral height. Keep the
@@ -453,7 +474,7 @@ plot_signed_layout <- function(layout, data, p, palette, titles) {
       unname(label_metrics(x, p$title_pt, p$title_face)["height"])
     }, numeric(1))
     half <- angle_pad(heights + p$title_space_pt, heading_r)
-    ideal <- (start[bank] + end[bank]) / 2 + p$title_shift_deg
+    ideal <- bearing_on_page((start[bank] + end[bank]) / 2) + p$title_shift_deg
     centers <- pack_arc(ideal, half, low + half, high - half)
     if (is.null(centers)) stop("Insufficient heading arc. Increase page size, or adjust the heading spacing. ",
                                "Fixed spans apply only with item_weight = 0.")
@@ -520,7 +541,8 @@ write_chord_tables <- function(path, layout, data, drawn, p) {
   item_info$width_deg[rows] <- layout$items$width
   summary <- data.frame(source = colnames(data$x), positive_total = head(data$totals, ncol(data$x)),
                         negative_total = tail(data$totals, ncol(data$x)),
-                        positive_visible = colSums(data$x > 0), negative_visible = colSums(data$x < 0))
+                        positive_visible = colSums(data$x > 0), negative_visible = colSums(data$x < 0),
+                        body_aspect = p$body_aspect)
   edges <- layout$edge
   m <- ncol(data$x)
   s <- layout$sectors

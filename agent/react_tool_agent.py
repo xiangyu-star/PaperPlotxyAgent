@@ -31,7 +31,7 @@ from tools.script_process import run_script
 from agent import layout_plan as drawing_plan
 from agent.revision_memory import RevisionMemory
 from tools.parameter_probe import probe_parameters
-from tools import membership_plot, pattern_null
+from tools import membership_order, membership_plot, pattern_null
 from tools.membership_trials import blocked_layout_trials
 from tools.text_search import repeated_catalogue, text_hits
 from providers.openai_provider import OpenAIProvider, request_failure, wait_for_retry
@@ -1386,7 +1386,10 @@ def build_default_registry(
             if (not proc.returncode and current_trial and current_trial != previous_trial
                     and current_preview == previous_preview):
                 # Keep a temporary drawing out of the active revision memory and approval path.
-                diagnostics["trial_pdf_preflight"] = _label_feedback(current_trial[0])
+                feedback = _label_feedback(current_trial[0])
+                if work:
+                    diagnostics.update(registry.plot_calls.endpoint_advice(work, feedback))
+                diagnostics["trial_pdf_preflight"] = feedback
                 diagnostics["trial_next"] = (
                     "Trial only. Compare with the active reference using the actual input. "
                     "For an empty R scaffold, configure_membership_chords(adopt_trial=true) can "
@@ -1417,7 +1420,10 @@ def build_default_registry(
                 hint = _orientation_feedback(pdf.with_suffix(".png"), pdf.parent.parent / "figure_ref/original_figure.png")
                 if hint.get("candidate"):
                     diagnostics["orientation_warning"] = hint
-                diagnostics["pdf_preflight"] = _label_feedback(pdf)
+                feedback = _label_feedback(pdf)
+                if work:
+                    diagnostics.update(registry.plot_calls.endpoint_advice(work, feedback))
+                diagnostics["pdf_preflight"] = feedback
                 # Advise on the same render, before time is spent composing manuals.
                 # An unfinished or invalid contract must not turn a valid run into a tool error.
                 package = pdf.parent.parent
@@ -1573,22 +1579,31 @@ def build_default_registry(
         }
 
     def _membership_backend(settings: dict | None = None, changes: dict | None = None,
-                            trial_only: bool = False, adopt_trial: bool = False) -> dict:
+                            trial_only: bool = False, adopt_trial: bool = False,
+                            native_order: dict | None = None) -> dict:
         if registry.active_work is None:
             return {"ok": False, "error": "Requires an active reproduction case."}
         try:
             if type(trial_only) is not bool or type(adopt_trial) is not bool:
                 raise ValueError("trial_only and adopt_trial must be boolean.")
+            if native_order is not None:
+                if adopt_trial or settings is not None or changes is not None:
+                    raise ValueError("Use native_order separately after preparing the two input tables.")
+                return membership_order.apply_order(registry.active_work, bridge.skill_dir, native_order,
+                                                    _find_rscript(), _analysis_env(r=True), trial=trial_only)
             if adopt_trial:
                 if trial_only or settings is not None or changes is not None:
                     raise ValueError("Use adopt_trial alone after checking the trial.")
-                return membership_plot.adopt_trial(_active_case() / "_work", bridge.skill_dir)
+                report = membership_plot.adopt_trial(_active_case() / "_work", bridge.skill_dir)
+                return {**registry.plot_calls.chord_order_check(registry.active_work),
+                        **membership_plot.rim_hint(_active_case() / "package"), **report}
             if trial_only:
                 report = membership_plot.try_layout(_active_case() / "_work", bridge.skill_dir, settings, changes)
             else:
                 report = membership_plot.prepare(_active_case() / "package", bridge.skill_dir, settings, changes)
             if settings is not None:
-                return {**registry.plot_calls.chord_order_check(registry.active_work), **report}
+                return {**registry.plot_calls.chord_order_check(registry.active_work),
+                        **membership_plot.rim_hint(_active_case() / "package"), **report}
             return report
         except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError) as exc:
             return {"ok": False, "error": str(exc)[:250]}
@@ -2424,9 +2439,12 @@ def build_default_registry(
                      "existing code. Input members.tsv has item, signed columns "
                      "(-1,0,1), optional emphasis (0/1), verified pattern mark and rank.<key> columns for "
                      "known connection order at both ends. Optional totals.tsv supplies "
-                     "source,positive,negative counts and optional leading offsets. Requires normal review and release checks."),
+                     "source,positive,negative counts and optional leading offsets. For documented circlize "
+                     "sorting, call with native_order alone after preparing the two TSVs and before rendering. "
+                     "Requires normal review and release checks."),
         parameters={"type": "object", "properties": {
             "settings": membership_plot.schema(),
+            "native_order": membership_order.schema(),
             "trial_only": {"type": "boolean", "description": "Use true for a separate trial in _work when an implementation already exists. Never changes the active package."},
             "adopt_trial": {"type": "boolean", "description": "Use alone to regenerate an inspected trial on a blank scaffold with its non-conflicting TSV inputs. Redraw and review separately."},
             "changes": {"type": "object", "description": "Existing defaults to update together in main.R and the contract."},

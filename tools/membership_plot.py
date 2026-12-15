@@ -125,7 +125,9 @@ def _parameters(settings):
     add("dpi", 450, "Resolution of the PNG preview", "PNG 导出分辨率", (72, 1200))
     add("background_color", "#FFFFFF", "Page background", "画布背景色")
     add("font_family", "Helvetica", "PDF typeface", "PDF 字体", choices=("Helvetica", "Times", "Courier"))
-    add("body_radius", .353, "Link radius as a fraction of the shorter page side", "弦线半径占画布短边的比例", (.1, .46))
+    add("body_radius", .353, "Horizontal link radius relative to the shorter page side", "弦线水平半径占画布短边的比例", (.1, .46))
+    add("body_aspect", 1., "Horizontal / vertical ring radius. Keep 1 for a circle.",
+        "环体水平半径与垂直半径之比，正圆取 1", (.8, 1.25))
     add("center_x_pt", 0., "Horizontal offset in pt, positive to the right", "圆心横移量，向右为正，单位为 pt", (-120, 120))
     add("center_y_pt", 0., "Vertical offset in pt, positive upwards", "圆心纵移量，向上为正，单位为 pt", (-120, 120))
     group = "sources"
@@ -153,7 +155,6 @@ def _parameters(settings):
     add("origin_gap", .019, "Source arc clearance relative to link radius", "来源弧段与弦线端点的相对间距", (0, .15))
     add("origin_opacity", 1., "Opacity of source arcs", "来源弧段不透明度", unit)
     add("origin_border_pt", 0., "Source outline width in pt, zero hides the outline", "来源弧段描边宽度，0 表示隐藏，单位为 pt", weight)
-    add("origin_border_color", "#FFFFFF", "Source outline color when the width is positive", "来源弧段描边宽度大于 0 时的边框色")
     group = "links"
     add("show_links", True, "Render membership ribbons", "绘制成员连带")
     add("link_opacity", .95, "Ribbon opacity", "连带不透明度", unit)
@@ -172,7 +173,8 @@ def _parameters(settings):
     add("grid_width", .032, "Cell thickness relative to link radius", "成员格厚度与弦线半径的比值", (.001, .12))
     add("grid_gap", .022, "Gap between links and cells relative to radius", "弦线与成员格的相对间距", (0, .15))
     add("grid_border_pt", 0., "Cell outline width in pt, zero hides the outline", "成员格边框宽度，0 表示隐藏，单位为 pt", weight)
-    add("grid_border_color", "#FFFFFF", "Cell outline color when enabled", "显示成员格边框时的描边色")
+    add("grid_border_color", "#FFFFFF", "Outline color of source arcs and item cells when enabled",
+        "来源弧段与成员格的边框色，分别在相应描边宽度大于 0 时生效")
     group = "tracks"
     add("show_tracks", True, "Display the direction tracks", "显示方向色带")
     add("tracks_outside_in", True, "Place the first source on the outermost track", "将第一列来源放在最外圈")
@@ -475,6 +477,35 @@ def adopt_trial(work: Path, skill: Path) -> dict:
     return report
 
 
+def rim_hint(package: Path) -> dict:
+    """Offer a measured frame only for a supported, near-centred reference rim."""
+    from PIL import Image
+    from tools.ring_geometry import inspect_ring
+    image = package / "figure_ref/original_figure.png"
+    try:
+        if (image.resolve() != image or not image.is_file() or image.stat().st_nlink != 1
+                or not 0 < image.stat().st_size <= 32 << 20):
+            return {}
+        with Image.open(image) as f:
+            if min(f.size) < 200 or f.width * f.height > 12_000_000:
+                return {}
+            fit = inspect_ring(f)
+            if (not fit["available"] or fit["outer_edge_support"] < .55
+                    or max(map(abs, fit["center_offset_pct_xy"])) > 6.):
+                return {}
+            rx, ry = fit["radii_px_xy"]
+            if not .8 <= rx / ry <= 1.25 or not .25 < rx / f.width < .49 or not .25 < ry / f.height < .49:
+                return {}
+            return {"reference_rim": {
+                "panel_width_over_height": round(f.width / f.height, 4),
+                "horizontal_over_vertical_radius": round(rx / ry, 4),
+                "advice": "Verify the crop and fitted layer visually. Page shape and rim aspect are separate. "
+                          "Use figure_width/figure_height for the page and body_aspect for a confirmed "
+                          "rim projection. Neither sets sector weights, their angles or ordering."}}
+    except (OSError, ValueError, ArithmeticError, Image.DecompressionBombError, RuntimeError):
+        return {}
+
+
 def prepare(package: Path, skill: Path, settings=None, changes=None):
     """Initialise only the empty scaffold, or synchronize this profile's unedited main defaults."""
     if package.resolve() != package or package.name != "package":
@@ -520,6 +551,7 @@ def prepare(package: Path, skill: Path, settings=None, changes=None):
             scientific_rules={"membership": "-1 and 1 encode opposite directions. 0 means no displayed link.",
                               "counts": "Use supplied whole-source counts or count visible links if totals.tsv is absent.",
                               "angles": "Positive item_weight sums every incident item-end width in source units. Zero fixes opposite bank centers. Bearing uses bearing_anchor, clockwise from north.",
+                              "projection": "Angular columns refer to the unprojected layout. For a ray at angle a, x = r sin(a), y = r cos(a) / body_aspect, before translation. Letters remain undistorted.",
                               "offsets": "Optional offsets reserve unlinked source counts before visible links. Both directions default to zero.",
                               "endpoint_order": "Optional rank.<source> columns set global integer priorities at both ends. "
                                                 "Use 0 for absent links and unique positive ranks for all visible links. "
@@ -551,7 +583,8 @@ def prepare(package: Path, skill: Path, settings=None, changes=None):
     weight = defaults["item_weight"]
     scale = {"bearing_anchor": contract.get("bearing_anchor", "center"), "item_weight": weight,
              "bearing_deg": defaults["bearing"], "source_gap_deg": defaults["source_gap"],
-             "group_gap_deg": defaults["group_gap"], "link_order": defaults["link_order"]}
+             "group_gap_deg": defaults["group_gap"], "link_order": defaults["link_order"],
+             "body_aspect": defaults["body_aspect"]}
     if weight:
         scale.update(item_end_per_edge_by_degree={str(k): weight / k for k in range(1, len(keys) + 1)},
                      check="Compare these per-edge widths against the full source formula divided by a "

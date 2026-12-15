@@ -130,14 +130,31 @@ class PlotCallHistory:
                 continue
             return {"order_check": {
                 "inspected": path.relative_to(root).as_posix()[:240], "excerpt_start_line": line,
-                "advice": "核实此调用属于目标图。扇区次序、端点占位和叠绘次序可不同。按作者实际排序列和因子水平"
-                          "恢复送入绘图函数的长表，勿将来源列顺序或字符排序直接当作端点优先级。"
-                          "若每个来源端等宽、各成员内部等宽、不可见自连接只占位且 self.link=2，"
-                          "在 _work 的 R 脚本用单行 # @plotxy-include chord-endpoints。"
-                          "调用 native_chord_order(四列长表, link.sort, link.decreasing)，保留占位行。"
-                          "按结果 links$placement_rank、leading_offsets 核实两端。仅原表行序叠绘时"
-                          "使用 input_paint_order。特殊叠绘或不能共用优先级时保留原生布局。"}}
+                "advice": "核实此调用属于目标图。若按输入行序叠绘，来源端等宽、各成员内等分且无自连接或仅用 "
+                          "self.link=2 两端等宽占位，准备好两张输入表后，先单独调用 "
+                          "configure_membership_chords(native_order=...)。传入按作者实际列类型、因子水平和"
+                          "稳定排序复原的可见边长表，保留传给绘图库的行序。另核对组内成员并列顺序。"
+                          "仅为试排时加 trial_only=true。手工核验可在 _work 的 R 脚本用单行 "
+                          "# @plotxy-include chord-endpoints，再调用 native_chord_order。"
+                          "特殊叠绘或不能共用优先级时保留原生布局。"}}
         return {}
+
+    def endpoint_advice(self, work: Path, facts: dict) -> dict:
+        """A default allocation is not evidence of an author's sorting convention."""
+        ends = facts.get("membership_coverage", {}).get("endpoint_allocation", {})
+        if (not ends.get("declared_layout") or "source_arcs_in_supplied_order" in ends
+                or not ends.get("source_arcs_with_links") or not ends.get("item_slots")):
+            return {}
+        seen = self.chord_order_check(work).get("order_check")
+        if not seen:
+            return {}
+        room = ends.get("unlinked_space", {})
+        return {"endpoint_order_review": {
+            "inspected": seen["inspected"], "priority_supplied": False,
+            "unlinked_space": room,
+            "advice": "当前表未提供两端的原生排序。输出与自己的连线表一致，不能证明符合已读的排序调用。"
+                      "若适用，按作者最终的可见边行序用 configure_membership_chords(native_order=...) 核对"
+                      "占位、并列顺序和叠绘，再重绘。保留观测及检验结果。"}}
 
     def check(self, work: Path, target: Path) -> dict:
         root = work.resolve()

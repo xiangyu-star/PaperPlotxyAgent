@@ -739,6 +739,15 @@ def critique_figure_pair(
             "unmeasured labels. Inspect the remaining ring visually.")
     if diff_info["metrics"].get("ring_geometry"):
         fitted = diff_info["metrics"]["ring_geometry"].get("generated", {})
+        fidelity = diff_info["metrics"]["ring_geometry"].get("fidelity") or {}
+        if all(fidelity.get(k, {}).get("rim_aspect_xy") for k in ("reference", "generated")):
+            user_prompt += (
+                "\nFor matched complete rims, distinguish rim_aspect_xy (horizontal/vertical radius) "
+                "from the page aspect and from angular allocation. A different number of observations "
+                "does not change an entire ring's aspect. Verify that both fits measure the same layer. "
+                "If a projection correction is warranted, preserve the count scale, sector angles, tracks, "
+                "endpoints and text associations. Set glyphs in physical page coordinates. "
+                "Never stretch a finished raster or adjust individual arcs to copy different data.")
         if (fitted.get("opening_colors")
                 and diff_info["metrics"]["ring_geometry"].get("reference", {}).get("opening_colors")):
             user_prompt += (

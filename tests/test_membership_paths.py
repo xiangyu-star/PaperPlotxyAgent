@@ -60,6 +60,19 @@ class PathTests(unittest.TestCase):
         self.paths.pop()
         self.assertFalse(self.check())
 
+    def test_projected_xy_coordinates_still_require_exact_physical_endpoints(self):
+        def project(v):
+            return v[0], 246 + (v[1] - 246) / 1.12
+        for path in self.paths:
+            path["items"] = [(op, project(a), project(b)) for op, a, b in path["items"]]
+        self.assertFalse(self.check())
+        self.spec["parameters"].append(dict(name="body_aspect", default=1.12))
+        self.assertEqual(set(self.check().values()), {12})
+        self.rows[1]["source_fill_start_deg"] = "87"
+        self.assertEqual(self.check()["both_ends_match"], 11)
+        self.spec["parameters"][-1]["default"] = -1
+        self.assertFalse(self.check())
+
     def test_ambiguous_or_subpixel_sources_and_alternate_devices_do_not_claim_success(self):
         self.rows[0]["source_fill_width_deg"] = ".00001"
         self.assertFalse(self.check())

@@ -69,6 +69,14 @@ chordDiagram(tab, group=g, flag = list(secret=z), x==1, link.visible=ok)'''
         self.assertIn("native_chord_order", advisory["advice"])
         self.assertEqual(advisory["excerpt_start_line"], 2)
         self.assertNotIn("flag", str(advisory))
+        evidence = dict(source_arcs_with_links=6, item_slots=20, declared_layout={"item_slots": 20},
+                        unlinked_space={"trailing_only": 6})
+        check_ends = self.registry.plot_calls.endpoint_advice
+        facts = {"membership_coverage": {"endpoint_allocation": evidence}}
+        self.assertIn("native_order", str(check_ends(self.work, facts)))
+        self.assertFalse(check_ends(self.work, {}))
+        evidence["source_arcs_in_supplied_order"] = 6
+        self.assertFalse(check_ends(self.work, facts))
         self.assertFalse(check(self.root / "jobs/elsewhere/_work"))
         path.write_text("chordDiagram(m)")
         self.assertFalse(check(self.work))

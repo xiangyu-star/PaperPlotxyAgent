@@ -92,6 +92,26 @@ class LayoutProofs(unittest.TestCase):
         self.assertIn("Local type proofs", brief)
         self.assertIn("Rerender", brief)
 
+    def test_projection_and_horizontal_radius_require_reliable_measurements(self):
+        samples = {"reference": dict(RIM["reference"], rim_aspect_xy=1.08, horizontal_radius_pct_short_side=33.4),
+                   "generated": dict(RIM["generated"], rim_aspect_xy=1., horizontal_radius_pct_short_side=39.5)}
+        for patchset in _variants(self.defaults, samples):
+            self.assertAlmostEqual(patchset["body_radius"], .334)
+            self.assertAlmostEqual(patchset["body_aspect"], 1.08)
+        samples["generated"]["rim_aspect_xy"] = .85
+        self.assertFalse(any("body_aspect" in patchset for patchset in _variants(self.defaults, samples)))
+
+    def test_type_defect_can_trigger_trials_without_intersections_only_with_verified_extent(self):
+        audit = dict(self.review["text_collision_audit"], clipped_count=0)
+        with patch("tools.membership_trials.run_script", side_effect=subprocess.TimeoutExpired("Rscript", 1)) as run:
+            for status in ("uncertain", "unavailable", "incomplete"):
+                self.assertFalse(self.check(text_collision_audit=audit, reference_extent=status,
+                                            dimension_scores={"labels_and_typography": 78}))
+            self.assertFalse(self.check(text_collision_audit=audit, dimension_scores={"labels_and_typography": 95}))
+            run.assert_not_called()
+            self.assertFalse(self.check(text_collision_audit=audit, dimension_scores={"labels_and_typography": 78}))
+            run.assert_called_once()
+
     def test_missing_context_never_drives_framing_and_only_a_real_proof_is_charged(self):
         tried = set()
         def check(extent, clipped):

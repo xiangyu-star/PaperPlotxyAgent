@@ -21,9 +21,9 @@ _TOL = .0042
 _BIN = 4 * _TOL
 
 
-def _point(angle, center, radius):
+def _point(angle, center, radius, aspect=1.):
     a = math.radians(angle)
-    return center[0] + radius * math.sin(a), center[1] - radius * math.cos(a)
+    return center[0] + radius * math.sin(a), center[1] - radius * math.cos(a) / aspect
 
 
 def _slot(point):
@@ -60,8 +60,15 @@ def _measure(rows, spec, page):
         return {}
     center = (page.rect.width / 2 + p["center_x_pt"], page.rect.height / 2 - p["center_y_pt"])
     radius = min(page.rect.width, page.rect.height) * p["body_radius"]
-    if not (50 <= radius <= 4000 and all(math.isfinite(v) for v in center)):
+    aspect = p.get("body_aspect", 1.)
+    if not (50 <= radius <= 4000 and all(math.isfinite(v) for v in center)
+            and type(aspect) in (int, float) and .8 <= aspect <= 1.25):
         return {}
+    # Undo only the known coordinate mapping for identifying boundary vertices.
+    # Actual endpoints are still compared in physical page points.
+    def radial_distance(point):
+        return math.hypot(point[0] - center[0], (point[1] - center[1]) * aspect)
+    radial_tol = _TOL * max(1., aspect)
     ends, colors, bins = [], [], defaultdict(list)
     for i, row in enumerate(rows):
         sign = {"1": "positive", "-1": "negative"}[row["sign"]]
@@ -73,7 +80,7 @@ def _measure(rows, spec, page):
                       ("source_fill_start", "source_fill_width", "target_fill_start", "target_fill_width"))
         if not (0 <= a < 360 and 0 <= b < 360 and 0 < w < 180 and 0 < v < 180):
             return {}
-        pts = [_point(t, center, radius) for t in (a, b + v, b, a + w)]
+        pts = [_point(t, center, radius, aspect) for t in (a, b + v, b, a + w)]
         if min(math.dist(pts[0], pts[3]), math.dist(pts[1], pts[2])) <= 2 * _TOL:
             return {}
         ends.append(pts)
@@ -91,12 +98,12 @@ def _measure(rows, spec, page):
         if shape["type"] not in {"f", "fs"} or not 5 <= len(shape["items"]) <= 256:
             continue
         lines = shape["items"]
-        if any(s[0] != "l" for s in lines) or abs(math.dist(lines[0][1], center) - radius) > _TOL:
+        if any(s[0] != "l" for s in lines) or abs(radial_distance(lines[0][1]) - radius) > radial_tol:
             continue
-        radii = [math.dist(s[1], center) for s in lines]
-        if min(radii) >= radius - .02 or max(radii) > radius + _TOL:
+        radii = [radial_distance(s[1]) for s in lines]
+        if min(radii) >= radius - .02 or max(radii) > radius + radial_tol:
             continue
-        pts = [s[1] for s, r in zip(lines, radii) if abs(r - radius) <= _TOL]
+        pts = [s[1] for s, r in zip(lines, radii) if abs(r - radius) <= radial_tol]
         if len(pts) != 4:
             continue
         count += 1
