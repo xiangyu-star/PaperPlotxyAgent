@@ -270,6 +270,10 @@ class MembershipTest(unittest.TestCase):
         self.assertEqual(paths["both_ends_match"], expected)
         self.assertEqual(paths["source_color_matches_default"], expected)
         self.assertEqual(paths["opacity_matches_default"], expected)
+        style = a["membership_coverage"]["pdf_label_styles"]
+        self.assertEqual(style["unique_labels_checked"], 105)
+        self.assertEqual(style["matching_defaults"]["rgb"], 105)
+        self.assertEqual(style["matching_defaults"]["size"], 105)
         self.assertEqual((a["collision_count"], a["clipped_count"]), (0, 0))
         # With adjacent scales, a terminal number can be closer than one
         # numeral height to the following zero. Test every printed value

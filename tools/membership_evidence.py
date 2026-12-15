@@ -11,7 +11,7 @@ from pathlib import Path
 import re
 
 from tools.layer_evidence import _tables
-from tools.membership_layout_check import declared_projection, primary_matrix
+from tools.membership_layout_check import _specification, declared_projection, primary_matrix
 from tools.membership_paths import ribbon_evidence
 from tools.radial_attachment import _ray
 from tools.signed_input import paint_counts, signed_input
@@ -82,9 +82,79 @@ def _matrix(fields, rows):
     return edges, marks
 
 
+def _active_inputs(package, tables):
+    """The R reader uses named source columns, even in a wider analysis table."""
+    for i, (name, fields, rows) in enumerate(tables):
+        if name != "members.tsv" or not primary_matrix(package, fields):
+            continue
+        sources = _specification(package).get("source_keys", [])
+        if (not sources or set(sources) & {"item", "mark", "emphasis"}
+                or any(key.startswith("rank.") for key in sources)):
+            break
+        active = {"item", "mark", "emphasis", *sources}
+        # Never drop a partial or unexpected set of endpoint priority fields.
+        keep = [j for j, key in enumerate(fields) if key in active or key.startswith("rank.")]
+        extra = len(fields) - len(keep)
+        if extra:
+            tables[i] = name, [fields[j] for j in keep], [[r[j] for j in keep] for r in rows]
+        return True, extra
+    return False, 0
+
+
 def _label_key(text):
     # Standard R PDF devices may represent a hyphen with a mathematical minus.
     return text.strip().replace("\u2212", "-")
+
+
+def _label_styles(package, inputs, painted):
+    """Check unique PDF fills against the *current* matrix and default style map.
+
+    Membership may differ from the paper. Positive, negative and mixed refer
+    to all nonzero signs on one row, never the sign of a row sum.
+    """
+    fields, records = next((f, r) for name, f, r in inputs if name == "members.tsv")
+    spec = _specification(package)
+    p = {r["name"]: r["default"] for r in spec["parameters"]}
+    if len(p) != len(spec["parameters"]) or type(p["emphasize"]) is not bool:
+        return {}
+    names = defaultdict(list)
+    for run in painted:
+        names[_label_key(run["text"])].append(run.get("fill_style"))
+    counts, by_class = Counter(), Counter()
+    for record in records:
+        row = dict(zip(fields, record))
+        high = row.get("emphasis", "0")
+        if high not in ("0", "1"):
+            return {}
+        signs = {row[k] for k in spec["source_keys"]} - {"0"}
+        if p["emphasize"] and high == "1":
+            category = {"1": "positive", "-1": "negative"}[next(iter(signs))] if len(signs) == 1 else "mixed"
+            prefix, color = "accent", p[category + "_accent"]
+        else:
+            category, prefix, color = "ordinary", "item", p["item_color"]
+        candidates = names.get(_label_key(row["item"]))
+        if not candidates or len(candidates) != 1 or not candidates[0]:
+            continue
+        rgb, flags, size, opacity = candidates[0]
+        if (not isinstance(rgb, (tuple, list)) or len(rgb) not in (1, 3)
+                or not all(type(c) in (float, int) and 0 <= c <= 1 for c in rgb)
+                or type(flags) is not int or not re.fullmatch(r"#[0-9a-fA-F]{6}", color)):
+            continue
+        actual = bytes(round(c * 255) for c in rgb)
+        if len(actual) == 1:
+            actual *= 3
+        # PyMuPDF reports italic and bold with bits 1 and 4. Font flags
+        # describe the embedded face, not a judgement about appearance.
+        face = {1: 0, 2: 16, 3: 2, 4: 18}[p[prefix + "_face"]]
+        by_class[category] += 1
+        counts["rgb"] += actual == bytes.fromhex(color[1:])
+        counts["opaque"] += opacity >= .999
+        counts["face_flags"] += (flags & 18) == face
+        counts["size"] += abs(size - p[prefix + "_pt"]) <= .03
+    if not by_class:
+        return {}
+    return {"unique_labels_checked": sum(by_class.values()), "checked_by_class": dict(by_class),
+            "matching_defaults": dict(counts)}
 
 
 def _endpoint_evidence(exports, inputs, edge_table, package):
@@ -366,11 +436,10 @@ def membership_evidence(pdf: Path, labels: list[str], *, runs=None, center=None,
         edge_table, actual = links[0]
         candidates = []
         matrix = None
-        matrix_fields = []
         inputs = list(_tables(package / "example_input"))
+        bound_matrix, extra = _active_inputs(package, inputs)
         for name, fields, rows in inputs:
             if name == "members.tsv":
-                matrix_fields = fields
                 matrix = _matrix(fields, rows)
                 if matrix:
                     candidates.append(matrix)
@@ -380,7 +449,7 @@ def membership_evidence(pdf: Path, labels: list[str], *, runs=None, center=None,
         # edges. Only the contract identifies which table drives the plot and
         # carries its ranks and marks. Do not let an exact auxiliary copy hide
         # a changed direction or missing edge in the required input.
-        if matrix_fields and candidates and primary_matrix(package, matrix_fields):
+        if bound_matrix:
             if not matrix:
                 return {}
             candidates = [matrix]
@@ -399,6 +468,15 @@ def membership_evidence(pdf: Path, labels: list[str], *, runs=None, center=None,
                 return {}
         export_marks = _export_marks(edge_table, actual, exports) if exact and not marks else {}
         summary = _summarize(edges, marks, actual, labels, export_marks, painted)
+        if summary and extra:
+            summary["non_rendering_columns_in_matrix"] = extra
+        if summary and exact and bound_matrix and painted:
+            try:
+                styles = _label_styles(package, inputs, painted)
+            except (OSError, TypeError, ValueError, KeyError, IndexError, ArithmeticError, StopIteration):
+                styles = {}
+            if styles:
+                summary["pdf_label_styles"] = styles
         if summary and exact:
             try:
                 ends = _endpoint_evidence(exports, inputs, edge_table, package)

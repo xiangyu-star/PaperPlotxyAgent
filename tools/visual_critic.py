@@ -802,6 +802,13 @@ def critique_figure_pair(
                     "conditional_name_alignment additionally assumes unchanged cyclic order. "
                     "A missing fit is inconclusive. A larger nested_selection_rows table is a candidate "
                     "selection set; it does not establish the upstream method.")
+            if text_audit["membership_coverage"].get("pdf_label_styles"):
+                user_prompt += (
+                    "\npdf_label_styles compares isolated name fills in the PDF to the current matrix and "
+                    "default rendering settings. Compare each match count with unique_labels_checked. "
+                    "A changed set of highlighted names can follow from changed inputs. Check the rule for "
+                    "mixed directions, overrides, colour and typography separately. Font flags can be "
+                    "incomplete. Agreement with current defaults does not establish the paper's style.")
             if text_audit["membership_coverage"].get("pdf_ribbons"):
                 user_prompt += (
                     "\npdf_ribbons measures filled paths in the current vector PDF, using the two exported "

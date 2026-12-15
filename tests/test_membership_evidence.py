@@ -115,6 +115,63 @@ class MembershipEvidenceTests(unittest.TestCase):
         path.unlink()
         self.assertIsNone(check(runs))
 
+    def test_named_sources_ignore_auxiliary_columns_but_never_invalid_ranks_or_signs(self):
+        contract = self.inputs.parent / "backend_contract.json"
+        binding = {"path": "example_input/members.tsv", "role": "signed_membership",
+                   "required": True, "columns": ["item", "A", "B"]}
+        header, *rows = self.items.read_text().splitlines()
+        combined = header + "\tpattern\textra\n" + "".join(r + "\tPrivateText\t1\n" for r in rows)
+        self.items.write_text(combined)
+        self.assertFalse(membership_evidence(self.pdf, self.names))
+        contract.write_text(json.dumps({"routine_input": [binding], "source_keys": ["A", "B"]}))
+        result = membership_evidence(self.pdf, self.names)
+        self.assertEqual(result["non_rendering_columns_in_matrix"], 2)
+        self.assertEqual(result["signed_links_matched_in_export"], 60)
+        self.assertNotIn("Private", repr(result))
+        (self.inputs / "other.tsv").write_text(self.edges.read_text())
+        for contents in (combined.replace("extra", "rank.C"),
+                         combined.replace("\t1\t-1\t", "\t1\tNA\t", 1)):
+            self.items.write_text(contents)
+            self.assertFalse(membership_evidence(self.pdf, self.names))
+
+    def test_pdf_label_colours_follow_current_signs_without_assuming_the_published_names(self):
+        binding = {"path": "example_input/members.tsv", "role": "signed_membership",
+                   "required": True, "columns": ["item", "A", "B"]}
+        contract = self.inputs.parent / "backend_contract.json"
+        settings = dict(emphasize=True, item_pt=5, item_color="#666666", item_face=3,
+                        accent_pt=6, accent_face=4, mixed_accent="#00FF00", positive_accent="#FF0000")
+        spec = dict(source_keys=["A", "B"], routine_input=[binding],
+                    parameters=[dict(name=k, default=v) for k, v in settings.items()])
+        contract.write_text(json.dumps(spec))
+        self.items.write_text(self.items.read_text().replace("\t0\tNS", "\t1\tNS", 1)
+                              .replace("\t0\t**", "\t1\t**", 1))
+        painted = [dict(text=name, fill_style=((.4,), 6, 5, 1)) for name in self.names]
+        painted[0]["fill_style"] = ((0, 1, 0), 22, 6.005, 1)
+        painted[1]["fill_style"] = ((1, 0, 0), 22, 6, 1)
+        def check():
+            result = membership_evidence(self.pdf, self.names, painted=painted)
+            self.assertNotIn("Private", repr(result))
+            return result.get("pdf_label_styles", {})
+
+        self.assertEqual(check(), {"unique_labels_checked": 30,
+                        "checked_by_class": {"positive": 1, "mixed": 1, "ordinary": 28},
+                        "matching_defaults": dict(rgb=30, opaque=30, face_flags=30, size=30)})
+        # Matching counts but swapped styles must be detected by identity.
+        painted[0]["fill_style"], painted[1]["fill_style"] = painted[1]["fill_style"], painted[0]["fill_style"]
+        painted[2]["fill_style"] = ((.4,), 20, 7, .4)
+        self.assertEqual(check()["matching_defaults"], dict(rgb=28, opaque=29, face_flags=29, size=29))
+        painted.append(painted[3].copy())
+        painted[4].pop("fill_style")
+        self.assertEqual(check()["unique_labels_checked"], 28)
+        # No claims for invalid settings, stale exports or an unbound matrix.
+        contract.write_text(json.dumps({**spec, "parameters": spec["parameters"] * 2}))
+        self.assertFalse(check())
+        contract.write_text(json.dumps({**spec, "routine_input": []}))
+        self.assertFalse(check())
+        contract.write_text(json.dumps(spec))
+        self.edges.write_text(self.edges.read_text().replace("A\t1", "A\t-1", 1))
+        self.assertFalse(check())
+
     def test_positions_and_ranks_are_checked_even_if_edge_identities_match(self):
         original = self.items.read_text().splitlines()
         header = original[0] + "\trank.A\trank.B\n"

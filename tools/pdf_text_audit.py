@@ -239,7 +239,12 @@ def _isolated_paint_runs(spans):
                         and (inline or (script and shift <= .74*em))):
                     joined.update((len(isolated)-1, len(isolated)))
         previous = span
-        isolated.append({"text": text, "dir": direction, "bbox": tuple(span["bbox"])})
+        run = {"text": text, "dir": direction, "bbox": tuple(span["bbox"])}
+        # Preserve measured paint properties locally. Only aggregate matches
+        # against the current drawing's style map may leave the comparison.
+        if span.get("type") == 0 and span.get("colorspace") in (1, 3):
+            run["fill_style"] = (span.get("color"), span.get("flags"), span["size"], span.get("opacity"))
+        isolated.append(run)
     return [run for i, run in enumerate(isolated) if i not in joined]
 
 
