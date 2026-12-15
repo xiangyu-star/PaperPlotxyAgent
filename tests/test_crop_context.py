@@ -1,5 +1,6 @@
 """Source context is independent of the model-selected panel extent."""
 import json
+from hashlib import sha256
 from pathlib import Path
 import tempfile
 import unittest
@@ -95,6 +96,68 @@ class CropChecks(unittest.TestCase):
         self.sheet.putpixel((67, 60), (255, 0, 0))
         self.sheet.save(self.work / "full.png")
         self.assertFalse(source_context(self.work, self.reference, path))
+
+    def test_registered_white_corner_exposes_intact_source_without_assuming_a_letter(self):
+        source = (self.work / "full.png").resolve()
+        # A nonzero crop origin is different from the local change rectangle.
+        box = (50, 12, 220, 190)
+        ink = ImageDraw.Draw(self.sheet)
+        ink.rectangle((50, 12, 56, 19), fill="black")
+        self.sheet.save(source)
+        panel = self.sheet.crop(box)
+        ImageDraw.Draw(panel).rectangle((0, 0, 6, 7), fill="white")
+        panel.save(self.reference)
+        before = self.reference.read_bytes()
+        dest = self.root / "margin.png"
+        digest = sha256(source.read_bytes()).hexdigest()
+        for receipts in (None, {source: "0"*64}, {self.root/"elsewhere.png": digest}):
+            self.assertFalse(source_context(self.work, self.reference, dest, raster_sources=receipts))
+        actual = source_context(self.work, self.reference, dest, raster_sources={source: digest})
+        self.assertEqual(actual["crop_xyxy"], list(box))
+        self.assertEqual(actual["white_edge_change_xyxy"], [0, 0, 7, 8])
+        self.assertNotIn("omitted_panel_letter", actual)
+        self.assertEqual(self.reference.read_bytes(), before)
+        self.assertEqual(sha256(source.read_bytes()).hexdigest(), digest)
+        self.assertTrue(dest.is_file())
+
+        mock = Mock()
+        mock.analyze_images_prompt.return_value = json.dumps({
+            "verdict": "PASS", "overall_score": 99, "reference_extent": "incomplete"})
+        review = critique_figure_pair(provider=mock, generated_image=self.reference,
+            reference_image=self.reference, output_dir=self.work / "visual_audit",
+            source_dir=self.work, raster_sources={source: digest})
+        self.assertEqual(review["reference_extent"], "incomplete")
+        self.assertNotEqual(review["verdict"], "PASS")
+        self.assertIn("corner was whitened", str(mock.analyze_images_prompt.call_args))
+
+    def test_corner_receipt_does_not_allow_interior_nonwhite_large_or_ambiguous_edits(self):
+        source = (self.work / "full.png").resolve()
+        dest = self.root / "context.png"
+        for mode in ["interior", "color", "wide", "ambiguous", "replaced"]:
+            with self.subTest(mode=mode):
+                image = self.sheet.copy()
+                box = (50, 12, 220, 190)
+                width = 20 if mode == "wide" else 6
+                ImageDraw.Draw(image).rectangle((50, 12, 50 + width, 19), fill="black")
+                panel = image.crop(box)
+                ImageDraw.Draw(panel).rectangle((0, 0, width, 7), fill="white")
+                if mode == "interior":
+                    panel.putpixel((95, 90), (40, 70, 90))
+                if mode == "color":
+                    panel.putpixel((0, 0), (255, 254, 255))
+                if mode == "ambiguous":
+                    twin = Image.new("RGB", (680, 220), "white")
+                    twin.paste(image)
+                    twin.paste(image, (340, 0))
+                    image = twin
+                image.save(source)
+                digest = sha256(source.read_bytes()).hexdigest()
+                if mode == "replaced":
+                    image.putpixel((51, 13), (0, 50, 50))
+                    image.save(source)
+                panel.save(self.reference)
+                self.assertFalse(source_context(self.work, self.reference, dest,
+                                                raster_sources={source: digest}))
 
     def test_verify_omitted_pdf_panel_letter_without_accepting_other_changes(self):
         import pymupdf

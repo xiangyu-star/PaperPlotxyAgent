@@ -1975,9 +1975,12 @@ def build_default_registry(
             witness["input_file"] = table_check["input"]
             witness["source_file"] = table_check["source"]
         key = None
+        rasters = registry.resume_images | registry.image_downloads
         if registry.active_work is not None and all(path.is_file() for path in assets):
             page_versions = tuple((p, page, p.stat().st_mtime_ns) for p, page in inspected_pdf_pages if p.is_file())
-            key = (registry.active_work.resolve(), figure_context, published_geometry, out_p, page_versions,
+            raster_versions = tuple((p, digest, p.stat().st_mtime_ns) for p, digest in rasters.items()
+                                    if p.is_relative_to(registry.active_work) and p.is_file())
+            key = (registry.active_work.resolve(), figure_context, published_geometry, out_p, page_versions, raster_versions,
                    json.dumps(witness, sort_keys=True),
                    tuple((path, hashlib.sha256(path.read_bytes()).digest()) for path in assets))
             cached = latest_visual.get("key")
@@ -2015,6 +2018,7 @@ def build_default_registry(
                 round_index=round_index,
                 source_dir=registry.active_work,
                 pdf_pages=tuple(inspected_pdf_pages),
+                **({"raster_sources": rasters} if rasters else {}),
                 figure_context=figure_context,
                 published_geometry=published_geometry,
                 **({"table_witness": witness} if witness else {}),

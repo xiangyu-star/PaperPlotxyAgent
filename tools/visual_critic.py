@@ -636,6 +636,7 @@ def critique_figure_pair(
     pdf_pages: tuple = (),
     published_geometry: bool | None = None,
     table_witness: dict | None = None,
+    raster_sources: dict[Path, str] | None = None,
 ) -> dict[str, Any]:
     """Run deterministic diff cropping + multimodal LLM visual QA critique and persist report."""
     out_dir = Path(output_dir).resolve()
@@ -904,7 +905,8 @@ def critique_figure_pair(
     context = {}
     if source_dir:
         try:
-            context = source_context(source_dir, Path(reference_image), round_dir / "source_context.png", pdf_pages)
+            context = source_context(source_dir, Path(reference_image), round_dir / "source_context.png",
+                                     pdf_pages, raster_sources=raster_sources)
         except (OSError, ValueError, Image.DecompressionBombError):
             context = {}
     if context:
@@ -957,7 +959,7 @@ def critique_figure_pair(
             )
         if context.get("white_edge_change_xyxy"):
             user_prompt += (
-                f"\nThe reference differs from the original PDF at pixel bounds {context['white_edge_change_xyxy']} "
+                f"\nThe reference differs from the original source at pixel bounds {context['white_edge_change_xyxy']} "
                 "in reference coordinates. A corner was whitened. Compare it with the intact source context. "
                 "Check for leftover fragments of adjacent legends, symbols or labels and missing target content. "
                 "Do not copy neighboring debris into the figure. Require a clean recrop if either problem is visible."

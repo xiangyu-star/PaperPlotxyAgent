@@ -1,4 +1,6 @@
-"""Find an exact raster crop within a task's original figure for visual QA."""
+"""Locate a crop in the task's original figure for visual QA."""
+from hashlib import sha256
+from io import BytesIO
 import math
 from pathlib import Path
 import re
@@ -179,7 +181,41 @@ def _match(parent: Image.Image, panel: Image.Image, rerender=None):
     return found
 
 
-def source_context(work: Path, reference: Path, dest: Path, pdf_pages=()) -> dict:
+def _registered_image(path, digest):
+    """Use the very bytes we hashed. A workspace copy alone is not a receipt."""
+    if not isinstance(digest, str) or not re.fullmatch("[a-f0-9]{64}", digest):
+        return None
+    meta = path.stat()
+    if path.resolve() != path or meta.st_nlink != 1 or not 0 < meta.st_size <= 32 * 1024**2:
+        return None
+    with path.open("rb") as stream:
+        raw = stream.read(meta.st_size + 1)
+    if len(raw) == meta.st_size and sha256(raw).hexdigest() == digest:
+        return BytesIO(raw)
+    return None
+
+
+def _match_raster(parent, panel, *, verified):
+    """Permit one small, wholly white corner only on authenticated source bytes."""
+    changes = {}
+
+    def inspect(box):
+        crop = parent.crop(box)
+        delta = _white_edge_change(crop, panel)
+        if delta:
+            x0, y0, x1, y1 = delta
+            if (min(x1, panel.width - x0) <= .10 * panel.width
+                    and min(y1, panel.height - y0) <= .10 * panel.height
+                    and panel.crop(delta).getextrema() == ((255, 255),) * 3):
+                changes[box] = delta
+                return panel
+        return crop
+
+    bounds = _match(parent, panel, inspect if verified else None)
+    return bounds, changes.get(bounds)
+
+
+def source_context(work: Path, reference: Path, dest: Path, pdf_pages=(), raster_sources=None) -> dict:
     """Show margins outside a verified crop. Never modify either input."""
     work = work.resolve()
     with Image.open(reference) as image:
@@ -206,19 +242,22 @@ def source_context(work: Path, reference: Path, dest: Path, pdf_pages=()) -> dic
         files.append(path)
         if len(files) == 256:
             break
-    for path in sorted(files, key=lambda p: (len(p.parts), str(p)))[:80]:
+    registered = raster_sources if isinstance(raster_sources, dict) else {}
+    for path in sorted(files, key=lambda p: (p not in registered, len(p.parts), str(p)))[:80]:
         try:
-            with Image.open(path) as image:
+            verified = _registered_image(path, registered.get(path))
+            with Image.open(verified if verified is not None else path) as image:
                 pixels = image.width * image.height
                 if (pixels > min(remaining, 24_000_000) or image.size == panel.size
                         or image.width < panel.width or image.height < panel.height):
                     continue
                 remaining -= pixels
                 parent = image.convert("RGB")
-            box = _match(parent, panel)
+            box, change = _match_raster(parent, panel, verified=verified is not None)
             if not box:
                 continue
             return {**_margin_image(parent, box, dest), "source": path.relative_to(work).as_posix(),
+                    **({"white_edge_change_xyxy": change} if change else {}),
                     "scale_estimates": print_scale(panel.width, parent.width),
                     "outside_ink": _outside_raster_ink(parent, box)}
         except (OSError, ValueError, Image.DecompressionBombError):
@@ -416,7 +455,7 @@ def _omitted_letter(page, scale, bounds, rendered, panel):
 
 
 def _white_edge_change(rendered, panel):
-    """Locate a masked PDF corner for review. Never certify the removed content."""
+    """Locate a masked corner for review. Never certify the removed content."""
     if panel.size != rendered.size:
         return None
     delta = ImageChops.difference(rendered, panel)

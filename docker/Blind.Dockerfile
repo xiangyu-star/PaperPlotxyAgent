@@ -100,3 +100,25 @@ ComplexHeatmap::draw(ComplexHeatmap::Heatmap(matrix(1:4, 2)))
 dev.off()
 stopifnot(nrow(links) == 4, file.size(out) > 0)
 RS
+
+# Use packaged R table and statistical annotation helpers in the read-only
+# worker. This also avoids compiling transitive packages inside a case.
+USER root
+RUN apt-get -o Acquire::Retries=2 update && \
+    apt-get -o Acquire::Retries=2 install -y --no-install-recommends \
+    r-cran-data.table r-cran-rstatix r-cran-readr r-cran-openxlsx r-cran-xml2 && \
+    rm -rf /var/lib/apt/lists/*
+USER 10001:10001
+RUN Rscript --vanilla - <<'RS'
+packages <- c("data.table", "rstatix", "readr", "openxlsx", "circlize", "xml2")
+stopifnot(all(vapply(packages, requireNamespace, logical(1), quietly = TRUE)))
+items <- list(y = data.frame(p = c(.8, .04)), x = data.frame(p = .001))
+bound <- data.table::rbindlist(items, idcol = "source")
+marked <- rstatix::add_significance(as.data.frame(bound), "p")
+stopifnot(identical(marked$source, c("y", "y", "x")), marked$p.signif[1L] == "ns",
+          marked$p.signif[2L] == "*", nrow(marked) == 3L)
+book <- tempfile(fileext = ".xlsx")
+openxlsx::write.xlsx(data.frame(x = c(2, 8)), book)
+stopifnot(identical(readxl::read_excel(book)$x, c(2, 8)))
+unlink(book)
+RS
