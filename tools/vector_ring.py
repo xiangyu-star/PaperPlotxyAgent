@@ -15,6 +15,35 @@ from tools.ring_sectors import allocation_profile
 from tools.radial_attachment import _alignment, _ray
 
 
+def _rim_vertices(radii, angles, lo, hi):
+    """Allow subdivided radial edges only when they really are straight sides.
+
+    Some vector devices tessellate the two rays as well as the two arcs.
+    Check every extra vertex in path order, including a side across the
+    closing seam. Do not discard interior bends or infer missing corners.
+    """
+    rim = np.minimum(radii - lo, hi - radii) <= .04
+    if rim.all():
+        return angles
+    corners = np.flatnonzero(rim)
+    if len(corners) < 4:
+        return None
+    inner = radii[corners] - lo <= .04
+    if min(inner.sum(), (~inner).sum()) < 2 or (inner != np.roll(inner, 1)).sum() != 2:
+        return None
+    for j, start in enumerate(corners):
+        end = corners[(j + 1) % len(corners)]
+        count = (end - start) % len(radii)
+        if count <= 1:
+            continue
+        indices = (start + np.arange(count + 1)) % len(radii)
+        diff = np.diff(radii[indices])
+        if (not (np.all(diff > 0) or np.all(diff < 0))
+                or np.ptp(angles[indices]) > math.degrees(.025 / hi)):
+            return None
+    return angles[rim]
+
+
 def _band(polygons, group_sizes):
     # Each radial cell has two circular boundaries. A constant centre and
     # two tight radii must explain all its vertices, not just bounding boxes.
@@ -33,11 +62,13 @@ def _band(polygons, group_sizes):
         dx, dy = (points - [x, y]).T
         r = np.hypot(dx, dy)
         lo, hi = r.min(), r.max()
-        if (hi - lo < .08 or hi - lo > .2 * radius or
-                np.max(np.minimum(r - lo, hi - r)) > .04):
+        if hi - lo < .08 or hi - lo > .2 * radius:
             return None
         angles = np.degrees(np.arctan2(dx, -dy))
         angles = angles[0] + (angles - angles[0] + 180) % 360 - 180
+        angles = _rim_vertices(r, angles, lo, hi)
+        if angles is None:
+            return None
         left, right = float(angles.min()), float(angles.max())
         spans.append(((left + right) / 2 % 360, left % 360, right % 360))
         boundaries.append((lo, hi))

@@ -20,7 +20,7 @@ class VectorRingTests(unittest.TestCase):
         self.signs = [sig for sig, n in self.groups for _ in range(n)]
         self.names = [f"item{i}" for i in range(len(self.signs))]
 
-    def draw(self, *, missing=False, repeat=False, irregular=False):
+    def draw(self, *, missing=False, repeat=False, irregular=False, subdivisions=None):
         def point(angle, radius):
             a = math.radians(angle)
             return 235 + radius * math.sin(a), 249 - radius * math.cos(a)
@@ -40,9 +40,15 @@ class VectorRingTests(unittest.TestCase):
                 w = 3 if irregular and not k else width
                 if not missing or k:
                     for col in [(0, .6, .7)] + ([(.4, .4, .4)] if repeat else []):
-                        page.draw_polyline([point(angle, radius), point(angle, radius + 4),
-                                            point(angle + w, radius + 4), point(angle + w, radius)],
-                                           closePath=True, fill=col, color=None)
+                        vertices = [point(angle, radius), point(angle, radius + 4),
+                                    point(angle + w, radius + 4), point(angle + w, radius)]
+                        if subdivisions:
+                            offset = .15 if subdivisions == "bent" else 0.
+                            steps = (1., 3., 2.) if subdivisions == "backtrack" else (1., 2., 3.)
+                            vertices[1:1] = [point(angle + offset, radius+t) for t in steps]
+                            vertices[-1:-1] = [point(angle+w, radius+t) for t in reversed(steps)]
+                            vertices = vertices[2:] + vertices[:2]
+                        page.draw_polyline(vertices, closePath=True, fill=col, color=None)
                 rays[self.names[k]] = [(angle + width / 2) % 360]
                 k += 1
                 angle += width + (small if j < count-1 else extra - first if i == 2 else large)
@@ -74,6 +80,19 @@ class VectorRingTests(unittest.TestCase):
         self.assertEqual(vector_allocation(self.path, self.names, new, {})["count_partition"], "different_partition")
         new[0] = self.signs[-1]
         self.assertFalse(vector_allocation(self.path, self.names, new, {}))
+
+    def test_segmented_straight_sides_retain_the_same_cells_and_arcs(self):
+        reference = vector_allocation(self.path, self.names, self.signs, self.draw())
+        self.assertTrue(reference)
+        for variant in ("straight", "bent", "backtrack"):
+            rays = self.draw(subdivisions=variant)
+            found = vector_allocation(self.path, self.names, self.signs, rays)
+            if variant == "straight":
+                for key in ("cells_per_side", "groups_per_side", "count_partition", "radial_occupancy",
+                            "observed_offset_from_opposite_deg", "conditional_name_alignment"):
+                    self.assertEqual(found[key], reference[key])
+            else:
+                self.assertFalse(found)
 
     def test_missing_line_fit_uses_complete_separate_runs_at_vector_center(self):
         rays = self.draw()

@@ -829,7 +829,9 @@ def critique_figure_pair(
             if text_audit["membership_coverage"].get("matched_direction_counts"):
                 user_prompt += (
                     "\nmatched_direction_counts verifies only the number of input rows by source and direction. "
-                    "input_endpoint_examples describe widths declared in those same input rows. Neither checks "
+                    "When present, directional_ids_cross_checked counts input edges whose sector ID matches "
+                    "the separate (source, direction) ledger. directions_cross_checked indicates corroborating "
+                    "input direction evidence. input_endpoint_examples describe declared widths. None checks "
                     "the paper's measurements, the intended formula, individual link paths or actual visibility. "
                     "Compare the drawing with the current inputs under the supported mapping. Separate changes "
                     "in count-dependent spans and ribbon density from incorrect widths or misplaced labels.")

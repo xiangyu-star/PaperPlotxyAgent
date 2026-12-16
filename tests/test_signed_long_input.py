@@ -72,6 +72,52 @@ class SignedLongInputTests(unittest.TestCase):
         self.assertNotIn("equal_total_item_width", report)
         self.assertIn("Compute widths", layout_options(report))
 
+    def test_a_source_and_a_direction_specific_sector_id_are_not_interchangeable(self):
+        table = self.content.splitlines()
+        data = ["contrast," + table[0]]
+        for line in table[1:]:
+            key, sign = line.split(",")[1:3]
+            data.append(key + ("+" if sign == "positive" else "-") + "," + line)
+        paired = "\n".join(data)
+        self.table.write_text(paired)
+        ledger = "source,direction,selected,shown_edges,contrast\n" + "".join(
+            row + "," + row[0] + ("+" if ",up," in row else "-") + "\n"
+            for row in self.counts.read_text().splitlines()[1:])
+        self.counts.write_text(ledger)
+        actual = signed_input(self.data)
+        self.assertEqual(actual["input_signed_links"], 30)
+        self.assertEqual(actual["directional_ids_cross_checked"], 30)
+        self.assertNotIn("Private", repr(actual))
+        self.assertNotIn("A+", repr(actual))
+        self.assertFalse(actual["directions_cross_checked"])
+        for content in (paired.replace("A+,", "B+,", 1), paired.replace("B-,", "B+,", 1),
+                        paired.replace("contrast,", "other,"), paired.replace("contrast,", "comparison,")):
+            self.table.write_text(content)
+            self.assertFalse(signed_input(self.data))
+        self.table.write_text(paired)
+        for content in (ledger.replace("C-", "C+"), ledger.replace("A+", ""), ledger.replace("shown_edges", "edges"),
+                        ledger.replace("shown_edges", "visible_edges,n_links")):
+            self.counts.write_text(content)
+            self.assertFalse(signed_input(self.data))
+
+    def test_full_direction_matrix_must_agree_even_when_both_margins_are_unchanged(self):
+        matrix = self.data / "directions.csv"
+        initial = "member,B,C,A\n" + "".join(
+            f"{k}," + ("up,up,up\n" if i < 6 else "down,,down\n") for i, k in enumerate(self.labels))
+        matrix.write_text(initial)
+        self.counts.write_text(self.counts.read_text().replace("n_visible", "displayed_edges"))
+        report = signed_input(self.data)
+        self.assertTrue(report["directions_cross_checked"])
+        self.assertEqual(report["input_item_weight"], 18)
+        for content in (initial.replace("Private0,up", "Private0,down").replace("Private6,down", "Private6,up"),
+                        initial.replace("down,,", "down,unknown,", 1),
+                        initial.replace("Private11,", "Private0,")):
+            matrix.write_text(content)
+            self.assertFalse(signed_input(self.data))
+        matrix.write_text(initial)
+        shutil.copyfile(matrix, self.data / "duplicate.csv")
+        self.assertFalse(signed_input(self.data))
+
     def test_bad_rows_abstain_including_zero_directions_and_undefined_units(self):
         for variant in (self.content + self.content.splitlines()[1] + "\n",
                         self.content.replace("A,positive", "B,positive", 1),

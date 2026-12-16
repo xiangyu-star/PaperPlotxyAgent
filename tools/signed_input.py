@@ -19,6 +19,7 @@ _PATTERN = {"pattern_code", "pattern_id", "combination_id", "group_id", "signatu
 _COUNT = {"n_overlap", "n_members", "n_items", "count", "size"}
 _SIGN = {"up": 1, "down": -1, "na": 0, "positive": 1, "negative": -1, "absent": 0}
 _DIRECT = {"-1": -1, "0": 0, "1": 1}
+_VISIBILITY_COUNT = re.compile(r"(?:n_)?(?:shown|visible|displayed|shared)_(?:edges|links|items|members)", re.I)
 
 
 def _one(columns, possible):
@@ -136,12 +137,32 @@ def _long_counts(fields, rows):
     """A full and a displayed count for each named source and direction."""
     if not 4 <= len(rows) <= 24:
         return None
-    idx = [_one(fields, part) for part in (_SOURCE, {"sign", "direction"},
+    visible = {k.casefold() for k in fields if _VISIBILITY_COUNT.fullmatch(k)}
+    idx = [_one(fields, part) for part in ({"sign", "direction"},
            {"total", "n_total", "selected", "selected_rows", "source_total"},
            {"n_overlap", "n_visible", "displayed", "n_links", "shared_links", "shared_gene_links",
-            "shared_item_links", "visible_links"})]
+            "shared_item_links", "visible_links"} | visible)]
     if None in idx:
         return None
+    ids = [j for j, key in enumerate(fields) if key.casefold() in _SOURCE]
+    if len(ids) == 1:
+        return _paired_counts([ids[0], *idx], rows)
+    if len(ids) == 2:
+        # A second ID may name an individual signed sector. It must
+        # distinguish every direction, while the actual source column
+        # must pair exactly once per sign. Never choose on column order.
+        for primary, alias in (ids, ids[::-1]):
+            labels = [r[alias] for r in rows]
+            if (len(set(labels)) != len(labels) or any(not k or k != k.strip()
+                    or k.casefold() in {"na", "null"} for k in labels)):
+                continue
+            value = _paired_counts([primary, *idx], rows)
+            if value:
+                binding = {(r[primary], _side(r[idx[0]])): r[alias] for r in rows}
+                return (*value, (fields[primary].casefold(), fields[alias].casefold(), binding))
+
+
+def _paired_counts(idx, rows):
     counts = {}
     for row in rows:
         key, raw, whole, visible = (row[i] for i in idx)
@@ -152,14 +173,22 @@ def _long_counts(fields, rows):
             return None
         counts[key, sign] = int(whole), int(visible)
     keys = list(dict.fromkeys(k for k, _ in counts))
-    if len(counts) == 2 * len(keys):
+    if 2 <= len(keys) <= 12 and len(counts) == 2 * len(keys):
         return keys, counts
 
 
 def _long_edges(fields, rows, counts):
     """Require unique memberships and reconcile every source, including zero cells."""
-    keys, totals = counts
-    idx = [_one(fields, part) for part in (_ID, _SOURCE, {"sign", "direction"})]
+    keys, totals = counts[:2]
+    source_fields = _SOURCE
+    binding, secondary = None, None
+    if len(counts) == 3:
+        primary, alias, binding = counts[2]
+        secondary = _one(fields, {alias})
+        if secondary is None or sum(k.casefold() in _SOURCE for k in fields) != 2:
+            return None
+        source_fields = {primary}
+    idx = [_one(fields, part) for part in (_ID, source_fields, {"sign", "direction"})]
     if None in idx:
         return None
     degree = _one(fields, {"degree", "n_links", "n_sources"})
@@ -169,7 +198,8 @@ def _long_edges(fields, rows, counts):
     for row in rows:
         name, source, raw = (row[i] for i in idx)
         sign = _side(raw)
-        if ((source, sign) not in totals or not name or name != name.strip()
+        if ((source, sign) not in totals or (binding and row[secondary] != binding[source, sign])
+                or not name or name != name.strip()
                 or name.casefold() in {"na", "null"} or not any(c.isalpha() for c in name)):
             return None
         i = keys.index(source)
@@ -187,6 +217,8 @@ def _long_edges(fields, rows, counts):
         return None
     diagnostics = result[-1]
     diagnostics["matched_direction_counts"] = len(totals)
+    if binding:
+        diagnostics["directional_ids_cross_checked"] = len(rows)
     examples = {}
     for row in rows:
         n = sum(map(abs, coded[row[idx[0]]]))
@@ -212,6 +244,28 @@ def _long_edges(fields, rows, counts):
             diagnostics["input_endpoint_examples"] = [
                 {"degree": n, "source_width": a, "item_width": b} for n, (a, b) in sorted(examples.items())]
     return result
+
+
+def _matrix_agreement(tables, items, sources, subset):
+    """Check each identity and sign at fixed margins. None means no independent matrix."""
+    matrices = [(cols, records, i) for _, cols, records in tables
+                if (i := _one(cols, _ID)) is not None and sources <= set(cols)
+                and cols[i] not in sources and len(records) == len(items)]
+    if not matrices:
+        return None
+    if len(matrices) != 1:
+        return False
+    header, rows, idx = matrices[0]
+    if items != {r[idx] for r in rows}:
+        return False
+    keys = [k for k in header if k in sources]
+    for row in rows:
+        for key in keys:
+            value = row[header.index(key)]
+            observed = 0 if value.casefold() in {"", "0", "na", "absent"} else _side(value)
+            if observed != subset.get((row[idx], key), 0):
+                return False
+    return keys
 
 
 def _corroborated_subset(tables):
@@ -245,21 +299,9 @@ def _corroborated_subset(tables):
     if (not 2 <= len(sources) <= 12 or not 12 <= len(items) <= 5000 or len(full) == len(subset)
             or subset != {k: v for k, v in full.items() if k[0] in items}):
         return None
-    matrices = [(cols, records, i) for _, cols, records in tables
-                if (i := _one(cols, _ID)) is not None and sources <= set(cols)
-                and cols[i] not in sources and len(records) == len(items)]
-    if len(matrices) != 1:
+    keys = _matrix_agreement(tables, items, sources, subset)
+    if not keys:
         return None
-    header, rows, idx = matrices[0]
-    if items != {r[idx] for r in rows}:
-        return None
-    keys = [k for k in header if k in sources]
-    for row in rows:
-        for key in keys:
-            value = row[header.index(key)]
-            observed = 0 if value.casefold() in {"", "0", "na", "absent"} else _side(value)
-            if observed != subset.get((row[idx], key), 0):
-                return None
     counts = [Counter((source, v) for (_, source), v in tab.items()) for tab in (full, subset)]
     if len(counts[0]) != 2 * len(keys):
         return None
@@ -300,13 +342,18 @@ def signed_input(folder: Path, labels=None, *, rays=None, preview=None, pdf=None
         if len(candidates) != 1:
             return {}
         names, signs, keys, diagnostics = candidates[0]
-        if expected_edges is not None:
+        if long_counts or expected_edges is not None:
             # Equal dimensions and matching margins cannot rule out an item
             # swap. Require the exact signed relation before attaching evidence.
             observed = {(item, source): sign for item, vector in zip(names, signs)
                         for source, sign in zip(keys, vector) if sign}
-            if observed != expected_edges:
+            if expected_edges is not None and observed != expected_edges:
                 return {}
+            if long_counts:
+                corroborated = _matrix_agreement(tables, set(names), set(keys), observed)
+                if corroborated is False:
+                    return {}
+                diagnostics["directions_cross_checked"] = bool(corroborated)
         if labels is not None:
             identifiers = {k.replace("\u2212", "-") for k in names}
             if len(identifiers) != len(names):
@@ -366,6 +413,9 @@ def layout_options(report: dict) -> str:
             + detail + "For two source banks and equal total item widths, first render a full candidate with "
             "configure_membership_chords(settings=...) on an empty scaffold, before hand-writing the controls. "
             "It includes editable R functions, 100 controls, fixed-angle label packing, both endpoint tables "
-            "and exports. Read radial_layout for the input format, source offsets and edge order. Check the "
-            "actual source, statistics and reference. For an existing backend use trial_only. If the author "
+            "and exports. Read radial_layout for the input format. Before the first render compare the "
+            "source call's visible row order, unused counts, tie rules and painting order with the tables. "
+            "When the original uses circlize with compatible sorting, apply native_order to a verified "
+            "ordered edge table after preparing inputs. A different member count can change the arc lengths "
+            "and separation without changing the plotting rule. For an existing backend use trial_only. If the author "
             "layout requires a different encoding, preserve it and check name-to-cell angles separately.")
