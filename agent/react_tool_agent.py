@@ -74,6 +74,7 @@ from tools.reference_outline import (compact_names, outline_issues, parameter_ta
                                      reference_outline, report_title_issue)
 from tools.visual_critic import critique_figure_pair, orientation_check
 from tools.visual_candidates import RenderSources, matches_review_inputs
+from tools.text_retention import TextBaseline
 from tools.column_profile import changed_key_profiles, first_column_profile, table_stamps
 from tools.signed_input import chord_family, layout_options, prepared_layout, signed_input
 from tools.pdf_text_audit import audit_pdf_text_collisions, compare_label_layouts
@@ -1593,6 +1594,9 @@ def build_default_registry(
                     if "sector_order_check" in check:
                         diagnostics["sector_order_check"] = check["sector_order_check"]
                 feedback = _label_feedback(pdf)
+                baseline = latest_visual.get("text_baseline")
+                if baseline and feedback.get("available") and (change := baseline.compare(pdf.parent.parent)):
+                    feedback = {"prominent_text_change": change, **feedback}
                 if work:
                     diagnostics.update(registry.plot_calls.endpoint_advice(work, feedback))
                     diagnostics.update(registry.plot_calls.emphasis_advice(work, feedback))
@@ -2254,6 +2258,8 @@ def build_default_registry(
         if key and review.get("ok") and receipt.is_file() and review.get("reference_extent") != "uncertain":
             latest_visual.update(key=key, receipt=receipt, review=review,
                                  digest=hashlib.sha256(receipt.read_bytes()).digest())
+            if gen_p == _active_case() / "package" / PREVIEW_PNG:
+                latest_visual["text_baseline"] = TextBaseline.capture(gen_p.parent.parent, review)
             if table_candidate:
                 table_reviews.add(table_candidate)
             # A finite, local type comparison follows the independent review.

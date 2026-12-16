@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 
 from agent.react_tool_agent import build_default_registry
 from tools.visual_candidates import RenderSources, archive_candidate, matches_review_inputs
+from tools.text_retention import TextBaseline
 
 
 class CandidateTests(unittest.TestCase):
@@ -188,6 +189,105 @@ class CandidateTests(unittest.TestCase):
 
     def save(self, n, **kw):
         return archive_candidate(self.package, *self.review(n, **kw))["visual_candidate"]
+
+    def _page(self, titles=("Outer title", "Inner title", "Third title", "Last title"),
+              size=14, body=90, words="ordinary", hidden=False):
+        import pymupdf
+        with pymupdf.open() as doc:
+            page = doc.new_page()
+            for i, text in enumerate(titles):
+                page.insert_text((20+120*i, 30), text, fontsize=size, render_mode=3 if hidden else 0)
+            for i in range(body):
+                page.insert_text((15+120*(i%4), 60+12*(i//4)), words + str(i), fontsize=7)
+            (self.package / self.pdf).write_bytes(doc.tobytes())
+
+    def _baseline(self, n=1):
+        folder, receipt = self.review(n)
+        receipt.update(verdict="NEEDS_REFINEMENT")
+        receipt.update(archive_candidate(self.package, folder, receipt))
+        return receipt, TextBaseline.capture(self.package, receipt)
+
+    def test_small_prominent_layer_can_disappear_in_a_dense_plot(self):
+        self._page()
+        receipt, prior = self._baseline()
+        self.assertIsNotNone(prior)
+        self.assertFalse(prior.compare(self.package))
+        self._page(titles=())
+        warning = prior.compare(self.package)
+        self.assertEqual(warning["review_round"], 1)
+        self.assertGreater(warning["missing_letter_matches"], 20)
+        self.assertNotIn("Outer title", json.dumps(warning))
+        self.assertNotIn("verdict", warning)
+        self.assertIsNone(TextBaseline.capture(self.package, receipt))
+        self._page(hidden=True)
+        self.assertTrue(prior.compare(self.package))
+        self._page(titles=(), words="different")
+        self.assertFalse(prior.compare(self.package))
+        self._page(titles=(), body=12)
+        self.assertFalse(prior.compare(self.package))
+
+    def test_title_case_size_reflow_and_numeric_ticks_are_not_layer_loss(self):
+        self._page()
+        _, prior = self._baseline()
+        for titles in [("OUTER TITLE inner title", "THIRD", "TITLE LAST TITLE"),
+                       ("Outer title", "Inner title", "Third title", "Last title", "200"),
+                       ("Outer title", "Inner title", "Third title")]:
+            self._page(titles=titles, size=7)
+            self.assertFalse(prior.compare(self.package))
+        self._page(body=87)
+        self.assertFalse(prior.compare(self.package))
+        self._page(titles=("a", "b", "c", "d"))
+        self.assertIsNone(self._baseline(2)[1])
+
+    def test_text_comparison_requires_the_same_review_inputs_and_reference(self):
+        self._page()
+        review, prior = self._baseline()
+        for changed in ({"ok": False}, {"verdict": "PASS"}, {"round_index": 2},
+                        {"visual_candidate": {}}, {"reviewed_files": {}}):
+            self.assertIsNone(TextBaseline.capture(self.package, {**review, **changed}))
+        self._page(titles=())
+        self.assertFalse(prior.compare(self.case / "scratch"))
+        for target in (self.table, self.package / self.ref):
+            data = target.read_bytes()
+            target.write_bytes(data+b"x")
+            self.assertFalse(prior.compare(self.package))
+            target.write_bytes(data)
+        self.assertTrue(prior.compare(self.package))
+        (self.package / self.pdf).write_bytes(b"not a PDF")
+        self.assertFalse(prior.compare(self.package))
+
+    @patch("agent.react_tool_agent.critique_figure_pair")
+    @patch("agent.react_tool_agent.run_script")
+    def test_render_preflight_catches_missing_headings_before_next_review(self, run, critique):
+        root = self.case.parents[1]
+        skill = root / ".agents/skills/paper-figure-reproduction-backend"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").touch()
+        registry = build_default_registry(root, provider=Mock())
+        registry.active_work = self.case / "_work"
+        registry.active_work.mkdir()
+        script = registry.active_work / "plot.py"
+        script.touch()
+        self._page()
+
+        def inspect(**kw):
+            review, _ = self._baseline()
+            (self.audit / "round_1/critique_round_1.json").write_text(json.dumps(review))
+            return review
+
+        def redraw(*args, **kwargs):
+            self._page(titles=())
+            return Mock(returncode=0, stdout="", stderr="")
+
+        critique.side_effect = inspect
+        run.side_effect = redraw
+        review = json.loads(registry.execute("visual_critique_figures", {
+            "generated_image": str(self.package / self.png), "reference_image": str(self.package / self.ref),
+            "output_dir": str(self.audit)}))
+        self.assertTrue(review["ok"], review)
+        result = json.loads(registry.execute("run_job_script", {"script_path": str(script)}))
+        self.assertIn("prominent_text_change", result["pdf_preflight"])
+        critique.assert_called_once()
 
     def test_glyph_regression_uses_equal_coverage_and_never_turns_missing_ink_into_zero(self):
         def put(n, contacts, measured=97, **flags):
