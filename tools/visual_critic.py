@@ -740,6 +740,18 @@ def critique_figure_pair(
     if diff_info["metrics"].get("ring_geometry"):
         fitted = diff_info["metrics"]["ring_geometry"].get("generated", {})
         fidelity = diff_info["metrics"]["ring_geometry"].get("fidelity") or {}
+        if diff_info["metrics"]["ring_geometry"].get("equal_width_ink"):
+            user_prompt += (
+                "\nUse equal_width_ink as a check on apparent type scale at the same panel width. "
+                "opening_bands are long neutral radial ink traces outside the two openings. "
+                "outer_gray_fragments are individual connected gray shapes elsewhere outside the rim. "
+                "Confirm they correspond to headings and regular names in the crops. tangential_px "
+                "measures median ink height across the ray. radial_px describes individual fragment width. "
+                "Darkness and height are independent. Compression, wording and glyph mixtures affect both. "
+                "These samples cannot identify a font, a point size, a label count or a data difference. "
+                "Use measured cell pitch and the one-row test separately to assess density. "
+                "Do not mistake narrow glyphs or a denser input for smaller or fainter lettering. "
+                "Do not infer a defect or acceptance from a numerical ratio alone.")
         if all(fidelity.get(k, {}).get("rim_aspect_xy") for k in ("reference", "generated")):
             user_prompt += (
                 "\nFor matched complete rims, distinguish rim_aspect_xy (horizontal/vertical radius) "

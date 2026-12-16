@@ -7,6 +7,7 @@ from PIL import Image
 from tools.ring_geometry import inspect_ring
 from tools.ring_sectors import allocation_profile, inspect_sectors
 from tools.radial_fidelity import radial_fidelity
+from tools.radial_typography import compare_radial_ink
 from tools.arc_swatches import opening_swatches
 
 
@@ -82,6 +83,8 @@ def ring_comparison(generated: Image.Image, reference: Image.Image) -> dict:
     fidelity = radial_fidelity(generated, reference, fits)
     if fidelity:
         detail["fidelity"] = fidelity
+        if ink := compare_radial_ink(generated, reference, fits):
+            detail["equal_width_ink"] = ink
     return {"ring_geometry": {
         **fits, **detail,
         "scope": "Visible band gaps and estimated divisions only. Verify sector weights and source "

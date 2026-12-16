@@ -273,6 +273,26 @@ def _next_action(row: dict, previous: dict, review: dict, repeated: set, persist
     return _style_action(review)
 
 
+def _ink_ratios(metrics):
+    """Keep size and ink density separate when comparing consecutive blocked revisions."""
+    ring = metrics.get("ring_geometry") if isinstance(metrics, dict) else None
+    samples = ring.get("equal_width_ink") if isinstance(ring, dict) else None
+    if not isinstance(samples, dict):
+        return {}
+    result = {}
+    for key, field in (("opening_bands", "darkness_density"), ("outer_gray_fragments", "mean_darkness_in_box")):
+        pair = samples.get(key)
+        if not (isinstance(pair, dict) and all(isinstance(pair.get(k), dict) for k in ("generated", "reference"))):
+            continue
+        gen, ref = pair["generated"], pair["reference"]
+        if all(type(side.get(f)) in (int, float) and 0 < side[f] <= bound
+               for side in (gen, ref) for f, bound in (("tangential_px", 32), (field, 1))):
+            ratios = [gen[k]/ref[k] for k in ("tangential_px", field)]
+            if all(.2 <= r <= 5. for r in ratios):
+                result[key] = [round(v, 2) for v in ratios]
+    return result
+
+
 def _spacing_hint(coverage) -> str:
     vector = coverage.get("pdf_cell_allocation") if isinstance(coverage, dict) else None
     if not isinstance(vector, dict):
@@ -439,6 +459,9 @@ class RevisionMemory:
             category = item.get("category") if isinstance(item, dict) else None
             categories.add(category if isinstance(category, str) and category in _LABELS else "other")
         row = {"step": step, "reported": sorted(categories), "actions": sorted(self._actions)}
+        if ("labels_and_typography" in categories and review.get("reference_extent") == "complete"
+                and (ratios := _ink_ratios(review.get("metrics")))):
+            row["ink_ratios"] = ratios
         for defect in defects[:32]:
             if not isinstance(defect, dict) or defect.get("category") != "annotations_and_significance":
                 continue
@@ -512,6 +535,15 @@ class RevisionMemory:
             return "、".join(_LABELS[k] for k in row.get(key, ())) or "无"
 
         advice = _ADVICE.get(row.get("next_action"), "")
+        if "ink_ratios" in row:
+            prior = self._rows[-2].get("ink_ratios", {}) if len(self._rows) >= 2 else {}
+            ratios = []
+            for k, values in row["ink_ratios"].items():
+                name = "开口外长文字" if k == "opening_bands" else "外缘灰色笔画"
+                before = str(prior[k]) + "→" if k in prior and prior[k] != values else ""
+                ratios.append(f"{name}{before}{values}")
+            advice += ("等宽图上[切向高度比, 墨色密度比]，复现图除以原图，" + "，".join(ratios)
+                       + "。先用局部图核实取样位置。字号、字形宽度、深浅和数据密度分开判断。")
         if row.get("ink_contacts"):
             advice = f"本轮检测到 {row['ink_contacts']} 对环周字形接触，需核对笔画。" + advice
         if len(self._rows) < 2:
