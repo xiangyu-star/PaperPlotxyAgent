@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+import requests
 from unittest.mock import Mock, patch
 
 from urllib3.exceptions import ProtocolError
@@ -170,6 +171,44 @@ class DownloadWatchTests(unittest.TestCase):
                 watch = DownloadWatch(initial, total, True)
                 self.assertFalse(watch.too_slow(initial + 480000))
                 self.assertTrue(watch.too_slow(initial + 960000))
+
+    def test_retry_pre_header_interruption_once_without_losing_range_or_revision(self):
+        response = Mock(status_code=200, headers={"Content-Length": "6", "ETag": '"r1"'},
+                        url=self.args["url"])
+        response.iter_content.return_value = [b"abc"]
+        stopped, _ = self.run_transfer(response)
+        self.assertEqual(stopped["partial_bytes"], 3)
+        second = Mock(status_code=206, headers={"Content-Range": "bytes 3-5/6", "ETag": '"r1"'},
+                      url=self.args["url"])
+        second.iter_content.return_value = [b"def"]
+        eof = requests.exceptions.SSLError("unexpected EOF while reading: private")
+        with patch("requests.get", side_effect=[eof, nullcontext(second)]) as get, \
+                patch("agent.react_tool_agent.time.sleep") as wait:
+            result = json.loads(self.registry.execute("download_to_job", self.args))
+        wait.assert_called_once_with(2)
+        self.assertEqual(get.call_count, 2)
+        self.assertEqual(get.call_args_list[0], get.call_args_list[1])
+        self.assertEqual(get.call_args.kwargs["headers"]["Range"], "bytes=3-")
+        self.assertEqual(get.call_args.kwargs["headers"]["If-Range"], '"r1"')
+        self.assertEqual(result["opening_retry"], "tls_interrupted")
+        self.assertEqual(self.dest.read_bytes(), b"abcdef")
+        self.assertEqual(result["sha256"], hashlib.sha256(b"abcdef").hexdigest())
+
+    def test_no_retry_on_certificate_errors_and_no_loop_on_repeated_eof(self):
+        eof = requests.exceptions.SSLError("unexpected EOF while reading: private")
+        trust = requests.exceptions.SSLError("certificate verify failed: private")
+        reset = requests.ConnectionError(ConnectionResetError("private"))
+        for failures, kind in [([trust], "tls_error"), ([eof, trust], "tls_error"),
+                               ([reset, eof], "repeated_interruption")]:
+            with patch("requests.get", side_effect=failures) as get, \
+                    patch("agent.react_tool_agent.time.sleep") as wait:
+                result = json.loads(self.registry.execute("download_to_job", self.args))
+            self.assertEqual(get.call_count, len(failures))
+            self.assertEqual(wait.call_count, len(failures)-1)
+            self.assertEqual(result["failure_kind"], kind)
+            self.assertFalse(result["ok"] or result["retryable"])
+            self.assertNotIn("private", str(result))
+            self.assertFalse(self.dest.exists())
 
     def test_transport_error_keeps_checkpoint_without_exposing_message(self):
         response = Mock(status_code=200, headers={"Content-Length": str(self.mib), "ETag": '"v"'},

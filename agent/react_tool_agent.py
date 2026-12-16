@@ -1113,8 +1113,25 @@ def build_default_registry(
                                    "a large catalogue. Use hits as leads only. No hit cannot rule out a match.")
             return result
 
+        # A TLS EOF before headers has no byte checkpoint. Give this idempotent
+        # GET one more chance without consuming a planning turn or losing Range.
+        def open_stream():
+            return requests.get(target_url, headers=headers, timeout=(15, 60), stream=True)
+
+        opening_retry = {}
+        opened = False
         try:
-            with requests.get(target_url, headers=headers, timeout=(15, 60), stream=True) as resp:
+            try:
+                connection = open_stream()
+            except requests.ConnectionError as exc:
+                kind, transient = request_failure(exc)
+                if not transient or kind not in ("tls_interrupted", "connection_reset"):
+                    raise
+                opening_retry = {"opening_retry": kind}
+                time.sleep(2)
+                connection = open_stream()
+            with connection as resp:
+                opened = True
                 if resp.status_code == 416 and token:
                     validator.write_text("", encoding="utf-8")
                     return interrupted("Invalid range. Retry once to fetch from the beginning.")
@@ -1259,9 +1276,15 @@ def build_default_registry(
                         and target.is_relative_to(registry.active_work.resolve())
                         and target.suffix.lower() in {".jpg", ".jpeg", ".png"}):
                     registry.image_downloads[target] = digest.hexdigest()
-                return {"ok": True, "url": resp.url, "file_path": str(target), "size_bytes": size,
+                return {"ok": True, "url": resp.url, "file_path": str(target), "size_bytes": size, **opening_retry,
                         "sha256": digest.hexdigest(), "content_type": ctype, "resumed_from": offset, **inventory}
         except (OSError, requests.RequestException) as exc:
+            if request_failure(exc)[0] == "tls_error":
+                return {**interrupted("TLS certificate or protocol check failed. Use another verified source."),
+                        **opening_retry, "failure_kind": "tls_error"}
+            if opening_retry and not opened and request_failure(exc)[0] in ("tls_interrupted", "connection_reset"):
+                return {**interrupted("Connection interrupted again. Try another verified source."),
+                        **opening_retry, "failure_kind": "repeated_interruption"}
             return interrupted(f"Download interrupted ({type(exc).__name__}). Retry the same URL and path.",
                                retryable=True)
 
