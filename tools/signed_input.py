@@ -20,6 +20,8 @@ _COUNT = {"n_overlap", "n_members", "n_items", "count", "size"}
 _SIGN = {"up": 1, "down": -1, "na": 0, "positive": 1, "negative": -1, "absent": 0}
 _DIRECT = {"-1": -1, "0": 0, "1": 1}
 _VISIBILITY_COUNT = re.compile(r"(?:n_)?(?:shown|visible|displayed|shared)_(?:edges|links|items|members)", re.I)
+_DISPLAY_COUNTS = {"overlap", "n_overlap", "n_visible", "displayed", "n_links", "shared_links",
+                   "shared_gene_links", "shared_item_links", "visible_links"}
 
 
 def _one(columns, possible):
@@ -140,8 +142,7 @@ def _long_counts(fields, rows):
     visible = {k.casefold() for k in fields if _VISIBILITY_COUNT.fullmatch(k)}
     idx = [_one(fields, part) for part in ({"sign", "direction"},
            {"total", "n_total", "selected", "selected_rows", "source_total"},
-           {"n_overlap", "n_visible", "displayed", "n_links", "shared_links", "shared_gene_links",
-            "shared_item_links", "visible_links"} | visible)]
+           _DISPLAY_COUNTS | visible)]
     if None in idx:
         return None
     ids = [j for j, key in enumerate(fields) if key.casefold() in _SOURCE]
@@ -268,6 +269,27 @@ def _matrix_agreement(tables, items, sources, subset):
     return keys
 
 
+def _pattern_agreement(tables, names, signs, keys):
+    """Compare explicit direction vectors in ledger order, never infer an opaque code."""
+    found = False
+    expected = dict(zip(names, signs))
+    for _, fields, rows in tables:
+        item = _one(fields, _ID)
+        pattern = _one(fields, {"pattern", "direction_pattern", "signature"})
+        if item is None or pattern is None or len(rows) != len(names):
+            continue
+        parts = [row[pattern].casefold().split("_") for row in rows]
+        if not any(len(v) == len(keys) and all(k in _SIGN for k in v) for v in parts):
+            continue
+        if found or {r[item] for r in rows} != expected.keys():
+            return False
+        for row, vector in zip(rows, parts):
+            if tuple(_SIGN.get(k) for k in vector) != expected[row[item]]:
+                return False
+        found = True
+    return True if found else None
+
+
 def _sector_matrix(tables):
     """Reconcile a directed-sector ledger, two-ended links and a separate item matrix.
 
@@ -281,9 +303,7 @@ def _sector_matrix(tables):
             _SOURCE, {"direction", "sign"}, {"sector", "sector_id"},
             {"count", "total", "n_total", "selected_rows", "source_total"})]
         if None not in sector:
-            if any(_VISIBILITY_COUNT.fullmatch(k) or k.casefold() in {
-                    "n_overlap", "n_visible", "displayed", "n_links", "shared_links",
-                    "shared_gene_links", "shared_item_links"} for k in fields):
+            if any(_VISIBILITY_COUNT.fullmatch(k) or k.casefold() in _DISPLAY_COUNTS for k in fields):
                 return None  # An explicit displayed margin needs its own independent check.
             ledgers.append((sector, rows))
         edge = [_one(fields, keys) for keys in (
@@ -414,9 +434,12 @@ def signed_input(folder: Path, labels=None, *, rays=None, preview=None, pdf=None
                 return {}
             if long_counts:
                 corroborated = _matrix_agreement(tables, set(names), set(keys), observed)
-                if corroborated is False:
+                patterns = _pattern_agreement(tables, names, signs, keys)
+                if corroborated is False or patterns is False:
                     return {}
-                diagnostics["directions_cross_checked"] = bool(corroborated)
+                diagnostics["directions_cross_checked"] = bool(corroborated or patterns)
+                if patterns:
+                    diagnostics["pattern_rows_checked"] = len(names)
         if labels is not None:
             identifiers = {k.replace("\u2212", "-") for k in names}
             if len(identifiers) != len(names):
@@ -481,6 +504,10 @@ def layout_options(report: dict, *, trial_only=False) -> str:
     if report.get("display_counts_from_matrix"):
         basis = ("The sector IDs and displayed signs agree between the edge table and the item matrix. "
                  "The supplied sector totals bound these counts. Verify the totals against the selection rule. ")
+    if report.get("pattern_rows_checked"):
+        basis = ("The per-item direction vectors match every edge in the order of first appearance in "
+                 "the totals table, including absent links. Preserve that track order, not the edge sort. "
+                 "Keep the long inputs in _work, then prepare the two literal TSVs for the renderer. ")
     first = ("Keep the current implementation. For comparison use only "
              "configure_membership_chords(settings=..., trial_only=true) in the separate trial. "
              if trial_only else

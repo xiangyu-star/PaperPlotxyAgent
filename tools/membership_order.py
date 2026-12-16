@@ -12,6 +12,7 @@ from hashlib import sha256
 import io
 import json
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
@@ -51,16 +52,22 @@ def schema():
                            "link_order together. Never infers a method or changes a sign, count or mark."}
 
 
-def _table(text, columns):
-    # These tables use literal TSV, matching the standalone R reader (quote="").
-    rows = csv.reader(io.StringIO(text.lstrip("\ufeff"), newline=""), delimiter="\t", quoting=csv.QUOTE_NONE)
+def _table(text, columns, *, source=False):
+    # Package tables are literal TSV, matching the standalone R reader (quote="").
+    # A separate source table may use a consistently quoted header (e.g. R fwrite).
+    text = text.lstrip("\ufeff")
+    quoted = source and all(re.fullmatch(r'"[^"\r\n]+"', token)
+                            for token in text.partition("\n")[0].rstrip("\r").split("\t"))
+    rows = csv.reader(io.StringIO(text, newline=""), delimiter="\t", strict=True,
+                      quoting=csv.QUOTE_MINIMAL if quoted else csv.QUOTE_NONE)
     fields = next(rows, [])
     if (not set(columns) <= set(fields) or not 1 <= len(fields) <= 64 or len(set(fields)) != len(fields)
             or any(not x or "\0" in x for x in fields)):
         raise ValueError("Check the ordered TSV column names and the two active input headers.")
     data = []
     for r in rows:
-        if len(r) != len(fields) or len(data) >= 60000 or any("\0" in a for a in r):
+        if (len(r) != len(fields) or len(data) >= 60000
+                or any(any(c in a for c in "\0\r\n\t") for a in r)):
             raise ValueError("Invalid or oversized literal TSV.")
         data.append(dict(zip(fields, r)))
     if not data:
@@ -235,7 +242,10 @@ def apply_order(work, skill, args, rscript, env, *, trial=False, review_order=No
     totals = _table(originals[files[4]], ["source", "positive", "negative"])
     digest = sha256(source.read_bytes()).hexdigest() if source.stat().st_size <= 8 << 20 else ""
     text = backend._read(source, 8 << 20)
-    ordered = _table(text, [args[k] for k in ("item", "source", "direction")])
+    try:
+        ordered = _table(text, [args[k] for k in ("item", "source", "direction")], source=True)
+    except csv.Error as exc:
+        raise ValueError("Malformed quoting in the source edge TSV.") from exc
     edges, native, order = _encode(members, totals, ordered, spec, args)
     blocks = _source_blocks(edges, len(keys))
     choice = args.get("source_row_order")

@@ -88,6 +88,27 @@ class NativeOrderTests(unittest.TestCase):
             run.assert_not_called()
         self.assertEqual(self.snapshot(), before)
 
+    def test_source_only_allows_quoted_header_after_an_exact_signed_join(self):
+        quoted = "\n".join("\t".join(f'"{cell}"' for cell in row.split("\t"))
+                           for row in EDGES.splitlines()) + "\n"
+        with self.assertRaises(ValueError):
+            order._table(quoted, ["group", "entity", "status"])
+        original = self.snapshot()
+        with patch("tools.membership_order._compute", side_effect=ValueError("reached layout")) as compute:
+            for bad in (quoted.replace('"right"', '"left"', 1),
+                        quoted.replace('"Zulu"', '"Zulu\tX"', 1),
+                        quoted.replace('"low"', '"low"x', 1),
+                        quoted.replace('"status"', 'status', 1)):
+                self.src.write_text(bad)
+                with self.assertRaises(ValueError):
+                    self.call()
+                compute.assert_not_called()
+            self.src.write_text(quoted)
+            with self.assertRaisesRegex(ValueError, "reached layout"):
+                self.call()
+            compute.assert_called_once()
+        self.assertEqual(original, self.snapshot())
+
     def test_only_surrogate_ids_and_numeric_widths_reach_native_command(self):
         before = self.snapshot()
         def inspect(cmd, **kwargs):

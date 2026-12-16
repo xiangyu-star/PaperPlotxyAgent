@@ -57,6 +57,32 @@ class SignedLongInputTests(unittest.TestCase):
         self.counts.write_text(source.replace("shared_item_links", "all_links"))
         self.assertFalse(signed_input(self.data))
 
+    def test_quoted_overlap_counts_and_symbolic_patterns_reconcile_item_by_item(self):
+        ledger = self.counts.read_text().replace("selected,n_visible", "total,overlap")
+        quoted = "\n".join("\t".join(f'"{cell}"' for cell in line.split(",")) for line in ledger.splitlines())
+        self.counts.unlink()
+        totals = self.data / "directional.tsv"
+        totals.write_text(quoted)
+        matrix = self.data / "signatures.tsv"
+        original = '"feature"\t"pattern"\n' + "".join(
+            f'"{label}"\t"' + ("up_up_up" if i < 6 else "down_down_NA") + '"\n'
+            for i, label in enumerate(self.labels))
+        matrix.write_text(original)
+        info = signed_input(self.data)
+        self.assertTrue(info["directions_cross_checked"])
+        self.assertEqual(info["pattern_rows_checked"], 12)
+        self.assertNotIn("Private", repr(info))
+        self.assertIn("first appearance", layout_options(info))
+        for variant in (original.replace("up_up_up", "up_down_up", 1),
+                        original.replace("down_down_NA", "down_NA_down", 1),
+                        original.replace("Private0", "Private6", 1),
+                        original.replace("up_up_up", "up_up_missing", 1)):
+            matrix.write_text(variant)
+            self.assertFalse(signed_input(self.data))
+        matrix.write_text(original)
+        totals.write_text(quoted.replace('"10"\t"6"', '"10"\t"5"'))
+        self.assertFalse(signed_input(self.data))
+
     def test_unknown_units_and_variable_widths_do_not_generate_a_shared_scale(self):
         for variant in (self.content.replace("2,18", "2,20"), self.content.replace("2,12", "2,6", 1),
                         self.content.replace("2,18", "3,27")):
