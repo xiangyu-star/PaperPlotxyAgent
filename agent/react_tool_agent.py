@@ -2564,7 +2564,8 @@ def build_default_registry(
         name="compare_label_layouts",
         description="Compare 1 to 12 locally rendered PDF candidates against the existing generated "
                     "PDF. Use the same data and canvas, vary local typography and spacing together. "
-                    "Reports clipping, collisions and possible missing labels. Does not approve release.",
+                    "Reports clipping, collisions and possible missing labels. For compatible unchanged "
+                    "vector rings it can also compare name-to-cell distances. Does not approve release.",
         parameters={"type": "object", "properties": {
             "baseline": {"type": "string", "description": "Current generated PDF, not the paper."},
             "candidates": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 12}},

@@ -138,6 +138,7 @@ def measure_single_row(rows, probe, scale, contacts):
         return {"names": len(slots), "hypothetical_contact_pairs": count,
                 "hypothetical_names_in_contact": groups.get("contacted_spans", 0),
                 "current_names_within_1pt_of_baseline": sum(abs(v) <= 1 for v in offsets),
+                "current_outward_max_pt": round(max(0., max(offsets)), 2),
                 **local,
                 "current_outward_p90_pt": round(float(np.percentile(offsets, 90)), 2)}
     except (ValueError, IndexError, KeyError, TypeError, ArithmeticError, RuntimeError):

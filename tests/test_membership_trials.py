@@ -215,6 +215,53 @@ class LayoutProofs(unittest.TestCase):
                     self.assertFalse(_clean(None, 288, False))
 
     @unittest.skipUnless(shutil.which("Rscript") and importlib.util.find_spec("pymupdf"), "R and PDF required")
+    def test_clean_pdfs_can_show_a_spacing_gain_only_at_fixed_type_and_geometry(self):
+        from tools.pdf_text_audit import compare_label_layouts
+        import pymupdf
+        self.change_layout_for_comparison()
+        commands = """
+source("plot.R")
+if (!all(vapply(c("pdftools","jsonlite"), requireNamespace, TRUE, quietly=TRUE))) quit(status=77L)
+proof <- function(name, patch) {
+  render_membership(".", patch)
+  stopifnot(file.copy("example_output/preview.pdf", file.path("../_work", paste0(name, ".pdf"))))
+}
+proof("compact", list(item_row_gap_pt=1))
+proof("changed", list(item_row_gap_pt=1, item_color="#202020"))
+proof("redrawn", list(item_row_gap_pt=1, grid_color="#232323"))
+render_membership(".")
+"""
+        result = subprocess.run(["Rscript", "--vanilla", "-"], cwd=self.pkg, input=commands, text=True,
+                                capture_output=True, encoding="utf8", timeout=50)
+        if result.returncode == 77:
+            self.skipTest("pdftools/jsonlite unavailable")
+        self.assertEqual(result.returncode, 0, result.stderr[:500])
+        base = self.pkg / "example_output/preview.pdf"
+        good = self.work / "compact.pdf"
+        with pymupdf.open(good) as doc:
+            # An extra line must invalidate the placement-only comparison.
+            doc[0].draw_line((8, 8), (18, 28))
+            doc.save(self.work / "extra.pdf")
+        files = [self.work / (key + ".pdf") for key in ("compact", "changed", "redrawn", "extra")]
+        before = self.snapshot()
+        res = compare_label_layouts(base, files)
+        self.assertEqual(res["baseline_issues"], 0)
+        self.assertEqual(res["best_index"], 0, res["results"][0])
+        accepted, recolored, redrawn, extra = res["results"]
+        self.assertTrue(accepted["closer_at_same_style"])
+        self.assertEqual(accepted["names_in_own_slot"], 288)
+        self.assertGreater(accepted["baseline_outward_p90_pt"] - accepted["outward_p90_pt"], 3.)
+        self.assertFalse(recolored["closer_at_same_style"])
+        self.assertNotIn("outward_p90_pt", redrawn)
+        self.assertNotIn("outward_p90_pt", extra)
+        self.assertEqual(before, self.snapshot())
+        self.assertNotIn("Name27", json.dumps(res))
+
+    def change_layout_for_comparison(self):
+        profile.prepare(self.pkg, LIB, changes={"body_radius": .322, "item_layout": "paired",
+                                               "item_pt": 4.5, "item_row_gap_pt": 7})
+
+    @unittest.skipUnless(shutil.which("Rscript") and importlib.util.find_spec("pymupdf"), "R and PDF required")
     def test_offline_trials_measure_all_names_and_leave_no_files_or_verdict(self):
         # The renderer uses named columns. The temporary proof must bind
         # the same matrix even if the caller keeps extra descriptions.

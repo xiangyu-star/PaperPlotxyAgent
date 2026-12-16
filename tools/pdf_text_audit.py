@@ -826,6 +826,7 @@ def compare_label_layouts(baseline: Path, candidates: list[Path]) -> dict:
     from statistics import median
     import pymupdf
     from tools.vector_ring import occupancy_summary
+    from tools.radial_trial_compare import baseline_context, placement_comparison
     from tools.signed_input import signed_input
 
     def profile(path):
@@ -862,6 +863,7 @@ def compare_label_layouts(baseline: Path, candidates: list[Path]) -> dict:
 
     original = warnings(base_audit)
     active = baseline.absolute()
+    spacing = baseline_context(active, base_audit)
     package = active.parent.parent
     grid = occupancy_summary(base_audit.get("membership_coverage"))
     if (not grid or active != package / "example_output/preview.pdf" or package.name != "package"
@@ -918,6 +920,7 @@ def compare_label_layouts(baseline: Path, candidates: list[Path]) -> dict:
                 "candidate": index, "file": path.name, "collisions": collisions, "clipped": clipped,
                 **warnings(audit),
                 **(same_grid(path) if not missing and extent == page else {}),
+                **(placement_comparison(spacing, path, audit) if not missing and not added and extent == page else {}),
                 "missing_glyphs": missing, "extra_glyphs": sum(added.values()),
                 "removed_characters": dict(removed.most_common(12)),
                 "added_characters": dict(added.most_common(12)),
@@ -955,6 +958,7 @@ def compare_label_layouts(baseline: Path, candidates: list[Path]) -> dict:
                 and not row["internal_clip_check_complete"]):
             return False
         return (row["collisions"] + row["clipped"] < base_total
+                or row.get("closer_at_same_style") is True
                 or (old_ink is not None and new_ink < old_ink and measured >= expected)
                 or (row["internal_clip_check_complete"]
                     and row["internal_clip_warnings"] < original["internal_clip_warnings"]))
@@ -965,6 +969,7 @@ def compare_label_layouts(baseline: Path, candidates: list[Path]) -> dict:
     best = min(eligible, key=lambda r: (r["collisions"] + r["clipped"], r["clipped"],
                                         r["internal_clip_warnings"], r["radial_ink_contacts"] is None,
                                         r["radial_ink_contacts"] or 0,
+                                        r.get("outward_p90_pt", math.inf),
                                         abs(r["median_pt"] - size)), default=None)
     return {"ok": True, "best_index": best["candidate"] if best else None, "results": results,
             "baseline_warnings": original,
@@ -976,7 +981,9 @@ def compare_label_layouts(baseline: Path, candidates: list[Path]) -> dict:
                     "Fewer occupied cells are not recommended. Inspect leaders and mark associations. "
                     "Glyph counts alone cannot establish label identity. "
                     "Reduced measurement coverage is not evidence of better spacing. "
-                    "Check label identity, order, plot size and readability against the original. "
+                    + ("Where measured, outward_p90_pt is extra ink distance from each cell on unchanged vector "
+                       "geometry. Compare type separately. " if spacing else "")
+                    + "Check label identity, order, plot size and readability against the original. "
                     + ("Apply the improved settings to source, redraw and run visual_critique_figures."
                        if best else "No strict improvement without regressions. Keep the baseline and inspect "
                        "local glyph bounds, spacing and rotation before another trial.")}
