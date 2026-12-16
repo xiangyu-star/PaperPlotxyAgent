@@ -60,6 +60,28 @@ class ProviderProgressTests(unittest.TestCase):
         self.assertTrue(provider.strict_model)
         self.assertEqual(provider.usage["verified_responses"], 1)
 
+    def test_denial_preserves_status_without_echoing_or_replaying_a_request(self):
+        for status, body, reason in [
+                (401, b"private-host", "authentication_required"),
+                (403, b"<!DOCTYPE html><title>private-host</title>", "http_403_html"),
+                (403, b'{"error":{"type":"permission_denied","message":"private-input"}}', "insufficient_permissions"),
+                (403, b'{"error":{"code":"request_too_large"}}', "request_size"),
+                (403, b'{"error":{"code":"content_policy_violation"}}', "request_policy"),
+                (403, b'{"error":{"type":"rate_limit_error"}}', "rate_limit"),
+                (403, b'{"error":{"code":"private-secret"}}', "http_403_json"),
+                (403, b'{"error":["private-key"]}', "access_denied"),
+                (403, b"\xff", "access_denied")]:
+            r = reply(status)
+            r._content = body
+            with self.subTest(status=status, reason=reason), pipeline_session(self.work) as record, \
+                    patch("providers.openai_provider.requests.post", return_value=r) as post:
+                record(stage="stage2_reconstruction", step=1, tool=None)
+                observed = _post_with_rate_limit("https://private-host", json={"input": []},
+                                                 planner_preview={"content": "private-image"})
+                self.assertIs(observed, r)
+                self.assertEqual(post.call_count, 1)
+                self.assertEqual(self.read()["provider_stats"]["last_issue"], reason)
+
     def test_real_wait_boundaries_are_timed_without_publishing_content_or_new_steps(self):
         responses = iter((requests.ReadTimeout("private-read"), requests.ConnectionError("private-host"),
                           reply(429), reply(200)))

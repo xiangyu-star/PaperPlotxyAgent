@@ -9,8 +9,8 @@ _ASSIGN = re.compile(rf"^({_ID})\s*(?:<-|=(?!=))\s*(.+)$")
 # Only operations for which a row subset can affect estimates on other rows.
 _OPERATION = re.compile(
     rf"^(?:{_ID}::)?(scale|normalizeBetweenArrays|normalizeQuantiles|"
-    rf"calcNormFactors|estimateSizeFactors|DESeq|vst)\(\s*(?:{_ID}\s*=\s*)?"
-    rf"({_ID})\s*[,)]")
+    rf"calcNormFactors|estimateSizeFactors|DESeq|vst)\(\s*(?:{_ID}\s*=\s*)?")
+_ARG = re.compile(rf"({_ID})\s*[,)]")
 _CONSTRUCT = re.compile(
     rf"^(?:{_ID}::)?(?:DESeqDataSetFromMatrix|DGEList|as\.matrix)\(\s*"
     rf"(?:(?:countData|counts|x)\s*=\s*)?({_ID})\s*[,)]")
@@ -18,6 +18,36 @@ _SUBSET = re.compile(rf"^({_ID})\s*\[\s*([^,\]]+?)\s*,\s*(?:,\s*drop\s*=\s*FALSE
 _PREDICATE = re.compile(
     rf"^(rowSums|rowMeans)\(\s*(?:({_ID})|counts\(\s*({_ID})\s*\))\s*\)"
     rf"\s*(?:>=?|<=?|!=|==)\s*(?:{_ID}|\d+(?:\.\d+)?L?)$")
+
+
+def _call_end(expr: str, pos: int) -> int:
+    """Return the end of a single call after literals and comments were masked."""
+    stack = []
+    for i in range(expr.find("(", pos), len(expr)):
+        ch = expr[i]
+        if ch in "([":
+            stack.append(")" if ch == "(" else "]")
+        elif ch in ")]":
+            if not stack or stack.pop() != ch:
+                return -1
+            if not stack:
+                return i + 1
+        elif ch in ";{}":
+            return -1
+    return -1
+
+
+def _input(expr: str, start: int) -> str | None:
+    """Recognize a direct first argument or one transparent container around it."""
+    if _call_end(expr, 0) != len(expr):
+        return None
+    if arg := _ARG.match(expr, start):
+        return arg[1]
+    if wrapper := _CONSTRUCT.match(expr[start:]):
+        end = _call_end(expr, start)
+        if end > start and expr[end:].lstrip().startswith((",", ")")):
+            return wrapper[1]
+    return None
 
 
 def filter_order(code: str, token_pattern, start: int = 1) -> dict:
@@ -48,9 +78,9 @@ def filter_order(code: str, token_pattern, start: int = 1) -> dict:
         lhs, rhs = match.groups()
         rows.append((lhs, rhs))
         if op := _OPERATION.match(rhs):
-            if not rhs.endswith(")") or ";" in rhs:
+            if not (arg := _input(rhs, op.end())):
                 return {}
-            operations.append((i, lhs, op[1], op[2]))
+            operations.append((i, lhs, op[1], arg))
             if len(operations) > 1:
                 return {}
     if not operations:
@@ -72,7 +102,8 @@ def filter_order(code: str, token_pattern, start: int = 1) -> dict:
             feeds_fit = i == at-1 and target == arg
             if i == at-2 and rows[i+1] and rows[i+1][0] == arg:
                 wrapper = _CONSTRUCT.match(rows[i+1][1])
-                feeds_fit = bool(wrapper and wrapper[1] == target)
+                feeds_fit = bool(wrapper and wrapper[1] == target
+                                 and _call_end(rows[i+1][1], 0) == len(rows[i+1][1]))
             if not feeds_fit:
                 continue
         elif first != at+1 or obj != output:

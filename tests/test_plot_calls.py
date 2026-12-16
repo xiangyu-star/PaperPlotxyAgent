@@ -230,6 +230,27 @@ chordDiagram(tab, group=g, flag = list(secret=z), x==1, link.visible=ok)'''
         author.write_text("no_longer_current <- TRUE\n")
         self.assertFalse(write(script))
 
+    def test_row_order_tracks_inline_containers_without_guessing_transformed_inputs(self):
+        author = self.repo / "analysis.R"
+        author.write_text("fit <- DESeq(obj)\nmask <- rowSums(counts(fit)) >= minimum\nfit <- fit[mask, ]\n")
+        self.read(author)
+        def note(rhs):
+            source = "d <- d[rowSums(d)>=10,,drop=FALSE]\nf <- " + rhs + "\n"
+            return self.registry.plot_calls.method_order(self.work, self.work / "script.R", source)
+        for call in ("DESeq(DESeqDataSetFromMatrix(d, meta, ~group))",
+                     "pkg::DESeq(object = lib::DESeqDataSetFromMatrix(countData = d, meta, ~batch), quiet = TRUE)"):
+            msg = note(call)["calculation_order_check"]
+            self.assertEqual(msg["current"]["filter_order"], "before")
+            self.assertEqual(msg["current"]["method_line"], 2)
+            self.assertEqual(msg["observed"]["filter_order"], "after")
+        for call in ("DESeq(f(d))", "DESeq(DESeqDataSetFromMatrix(other, meta, ~group))",
+                     "DESeq(DESeqDataSetFromMatrix(d[keep,], meta, ~group))",
+                     "DESeq(DESeqDataSetFromMatrix(d, meta, ~group) + delta)",
+                     "DESeq(d) + adjust(d)", "DESeq(d) |> subset(ok)",
+                     "DESeq(DESeqDataSetFromMatrix(d, meta, ~group)", "DESeq(counts = d * 2)"):
+            with self.subTest(rhs=call):
+                self.assertFalse(note(call))
+
     def test_row_order_requires_one_direct_chain_and_same_live_method(self):
         author = self.repo / "matrix.R"
         original = "sub <- x[rowMeans(x) > 2,]\nx <- scale(sub)\n"

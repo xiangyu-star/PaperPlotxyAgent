@@ -142,6 +142,40 @@ def _transport_label(exc):
     return _connection_interruption(exc) or "connection_error"
 
 
+def _denial_category(response):
+    """Record only a fixed category. Never copy a provider message or retry a denial."""
+    if response.status_code == 401:
+        return "authentication_required"
+    body = getattr(response, "content", None)
+    if not isinstance(body, bytes):
+        return "access_denied"
+    body = body[:4096]
+    if re.search(br"^\s*(?:<!doctype\s+html\b|<html\b)", body, re.I):
+        return "http_403_html"
+    try:
+        obj = json.loads(body)
+    except (UnicodeError, ValueError, RecursionError):
+        return "access_denied"
+    error = obj.get("error", obj) if isinstance(obj, dict) else None
+    if not isinstance(error, dict):
+        return "access_denied"
+    groups = {
+        "authentication_required": {"invalid_api_key", "authentication_error", "token_expired"},
+        "insufficient_permissions": {"permission_denied", "insufficient_permissions", "model_not_allowed"},
+        "billing_restriction": {"insufficient_quota", "quota_exceeded", "billing_hard_limit_reached"},
+        "request_policy": {"content_policy_violation", "policy_violation", "content_filter"},
+        "request_size": {"payload_too_large", "request_too_large", "context_length_exceeded"},
+        "rate_limit": {"rate_limit_exceeded", "rate_limit_error"},
+    }
+    for field in ("code", "type"):
+        value = error.get(field)
+        if isinstance(value, str):
+            for category, codes in groups.items():
+                if value.lower() in codes:
+                    return category
+    return "http_403_json"
+
+
 def _observed_post(endpoint, request):
     """Only report actual transport boundaries and fixed categories, never request data."""
     provider_event("request")
@@ -150,6 +184,8 @@ def _observed_post(endpoint, request):
         response = requests.post(endpoint, allow_redirects=False, **request)
         if response.status_code == 429:
             reason = "rate_limit"
+        elif response.status_code in (401, 403):
+            reason = _denial_category(response)
         elif response.status_code in (500, 502, 503, 504):
             reason = "server_error"
         return response
