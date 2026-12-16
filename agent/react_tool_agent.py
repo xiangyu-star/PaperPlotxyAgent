@@ -98,7 +98,10 @@ DEFAULT_SYSTEM_PROMPT = (
     "     (b) Priority 2: If an author plotting script exists and some author private intermediate objects (e.g. `.RData`/private CSV) "
     "were NOT published, AUTOMATICALLY explore public upstream GEO/Zenodo/supplementary tables, independently reconstruct the "
     "missing contrasts transparently, proceed end-to-end without pausing for human approval, declare `status='APPROXIMATE_PUBLIC_RECONSTRUCTION'`, "
-    "and label EVERY input's exact provenance class (`AUTHOR_DERIVED` vs `PUBLIC_RECONSTRUCTION`). Never claim `COMPLETE` or `AUTHOR_EXACT`.\n"
+    "and label EVERY input's exact provenance class (`AUTHOR_DERIVED` vs `PUBLIC_RECONSTRUCTION`). Never claim `COMPLETE` or `AUTHOR_EXACT`. "
+    "A non-equivalent public measurement can support an explicitly approximate plotting example when its "
+    "population, scale and method are defensible. Validate these, preserve its real units and separate "
+    "proxy-derived results from published findings. Do not infer missing transformations.\n"
     "     (c) If the task explicitly permits PUBLISHED_GEOMETRY, evaluate measured published marks as a separate approximate drawing input after checking better data. "
     "This permits only supported display quantities, never simulated subjects, inferred raw observations or invented tests. Otherwise use data-backed inputs only. "
     "Distinguish retrieval/access failures, panel mismatch, and missing scientific evidence.\n"
@@ -4433,6 +4436,10 @@ class ReActToolAgent:
                     "4) **自主决定数据路径（严禁停下来让用户选方案）**：\n"
                     "   - 若官方 Source Data / 附表齐全，直接整理并输出 `STATUS: SOURCE_READY`；\n"
                     "   - 若作者官方绘图脚本存在，但部分私有中间结果未公开、而上游 GEO/公开附表可用，请直接下载公开数据完成透明独立重建，在第一行写出 `STATUS: APPROXIMATE_PUBLIC_RECONSTRUCTION` 并列出每组数据的对象级溯源（`AUTHOR_DERIVED` vs `PUBLIC_RECONSTRUCTION`）；\n"
+                    "   - 分开回答原始结果能否精确复算、绘图示例能否用同研究的公开观测重建。核实分组、尺度、处理方法和总体覆盖。"
+                    "若差异在于处理尺度且可在已知尺度上独立计算，记录代理输入的真实单位、适用范围和影响，继续复现。"
+                    "无需证明两表数值等价。不能用归一化读数冒充原始计数，不能猜测逆变换或从图片补统计。"
+                    "数据路径已核实时可交接给绘图阶段计算，勿因缺原文件而无止境搜索。\n"
                     "   - 从 article_pdf_links、supplementary_candidates、supplementary_indexes 中挑选相关的 PDF、作者预印本和附件。"
                     "若 JATS 仅给相对文件名，检查同版 article_archive_metadata 和已解析的 PDF、图件链接。"
                     "未自动匹配时可用 fetch_url 读取 article_archive_indexes 与 article_archive_records，核对 DOI 和版本后下载。"
@@ -4744,8 +4751,8 @@ class ReActToolAgent:
                     if status in {"BLOCKED", "stalled"} or not self._budget.remaining:
                         break
                     if status == "RECOVERABLE":
-                        task = (f"{goal}\n{issue}\n只做一次针对性补查。取得实证后按原要求交接，"
-                                "若无新证据则保留 BLOCKED 并说明具体原因。")
+                        task = (f"{goal}\n{issue}\n只做一次针对性补查。对已下载材料的新核验也可作为证据。"
+                                "核验后按原要求交接，仍无可验证路径则保留 BLOCKED 并说明具体原因。")
                         continue
                     if attempt == 2:
                         break

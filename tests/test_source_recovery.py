@@ -1,4 +1,5 @@
 import csv
+import gzip
 from contextlib import nullcontext
 import hashlib
 from io import BytesIO
@@ -43,6 +44,98 @@ class SourceRecoveryTests(unittest.TestCase):
         self.assertEqual(info["unit"], "px")
         with self.assertRaises(ValueError):
             measure_panel(self.work, source, clip=[0, 0, 13, 8])
+
+    def _table_receipt(self, state, name, text, **override):
+        path = self.work / name
+        data = text.encode("utf8")
+        if name.endswith(".gz"):
+            data = gzip.compress(data)
+        path.write_bytes(data)
+        record = {"ok": True, "file_path": str(path.resolve()), "size_bytes": len(data),
+                  "sha256": hashlib.sha256(data).hexdigest()}
+        state.observe("download_to_job", {"url": "https://example.org/" + name},
+                      json.dumps({**record, **override}))
+        return path
+
+    def test_recheck_pairs_existing_verified_downloads_without_claiming_equivalence(self):
+        state = SourceRecovery()
+        ids = ["lib_11", "lib_21", "lib_12", "lib_22"]
+        table = "\t" + "\t".join(ids) + "\n" + "".join(f"Feature{i}\t1\t2\t3.5\t4e-3\n" for i in range(13))
+        matrix = self._table_receipt(state, "measurements.txt.gz", table)
+        titles = "".join(f"!Sample_title = {k} group{i%2}\n" for i, k in enumerate(ids))
+        info = self._table_receipt(state, "study_family.soft.gz", titles)
+        answer = "STATUS: BLOCKED\nBLOCKER: MISSING_EVIDENCE"
+        message = state.hint(self.work.resolve(), False, answer)
+        self.assertIn("APPROXIMATE_PUBLIC_RECONSTRUCTION", message)
+        self.assertIn("仅缺少", message)
+        self.assertIn('"matched_columns": 4', message)
+        self.assertIn('"numeric_rows": 13', message)
+        self.assertIn(matrix.name, message)
+        self.assertIn(info.name, message)
+        self.assertNotIn("Feature", message)
+        self.assertNotIn("lib_11", message)
+        self.assertNotIn("AUTHOR_EXACT", message)
+        self.assertNotIn("measure_published_panel", message)
+        for reason in ("PANEL_MISMATCH", "ACCESS", ""):
+            self.assertFalse(state.hint(self.work.resolve(), False, "BLOCKER: " + reason))
+        initial = info.read_bytes()
+        info.write_bytes(initial[:-1] + bytes([initial[-1] ^ 1]))
+        self.assertFalse(state.hint(self.work.resolve(), False, answer))
+        info.write_bytes(initial)
+        self.assertTrue(state.hint(self.work.resolve(), False, answer))
+        matrix.unlink()
+        self.assertFalse(state.hint(self.work.resolve(), False, answer))
+
+    def test_untrusted_ambiguous_and_unmatched_matrices_do_not_create_a_route(self):
+        answer = "BLOCKER: MISSING_EVIDENCE"
+        ids = ["sA", "sB", "sC", "sD"]
+        table = "gene," + ",".join(ids) + "\n" + "".join(f"feature{i},2,3,4,5\n" for i in range(12))
+        sheet = "sample_id\tcohort\n" + "".join(f"{k}\t{i%2}\n" for i, k in enumerate(ids))
+
+        def hint(raw=table, meta=sheet, **patches):
+            state = SourceRecovery()
+            self._table_receipt(state, "matrix.csv", raw, **patches)
+            self._table_receipt(state, "groups.tsv", meta)
+            return state.hint(self.work.resolve(), False, answer)
+
+        self.assertIn("paired_downloads", hint())
+        self.assertFalse(hint(meta=sheet.replace("sB", "sBB")))
+        self.assertFalse(hint(meta=sheet + "sB\t0\n"))
+        self.assertFalse(hint(meta=sheet.replace("sample_id", "remarks")))
+        self.assertFalse(hint(raw=table.replace("sA", "sD")))
+        self.assertFalse(hint(raw=table.replace(",3,", ",NaN,")))
+        self.assertFalse(hint(raw=table + "partial\t1\n"))
+        self.assertFalse(hint(raw=table.replace("feature4,2,3,4,5\n", "")))
+        self.assertFalse(hint(sha256="0"*64))
+        self.assertFalse(hint(ok=False))
+        self.assertFalse(hint(file_path=str((self.work / "matrix.csv").relative_to(self.work))))
+        self.assertFalse(hint(size_bytes=True))
+        self.assertFalse(hint(size_bytes=(16 << 20) + 1))
+        outside = self.root / "outside.csv"
+        outside.write_text(table, encoding="utf8", newline="")
+        self.assertFalse(hint(file_path=str(outside.resolve())))
+
+    def test_local_measurements_can_earn_only_one_recheck_and_never_force_a_pass(self):
+        agent = ReActToolAgent(project_root=self.root, provider=Mock())
+        calls = []
+
+        def decide(task, **kwargs):
+            calls.append(task)
+            if len(calls) == 1:
+                matrix = "feature,S1,S2,S3,S4\n" + "".join(f"f{i},1,2,3,4\n" for i in range(20))
+                self._table_receipt(agent._recovery, "matrix.csv", matrix)
+                self._table_receipt(agent._recovery, "samples.csv", "sample_id,group\nS1,A\nS2,A\nS3,B\nS4,B\n")
+            return {"status": "completed", "steps_used": 1,
+                    "final_answer": "STATUS: BLOCKED\nBLOCKER: MISSING_EVIDENCE"}
+
+        agent.chat_turn = decide
+        report = agent.run_staged_reproduction("paper", "Fig. 4f", "demo", verbose=False)
+        self.assertEqual(len(calls), 2)
+        self.assertIn("paired_downloads", calls[1])
+        self.assertIn("已下载材料", calls[1])
+        self.assertEqual(report["overall_status"], "BLOCKED")
+        self.assertEqual(report["stages"]["stage1_discovery"]["issue"], "MISSING_EVIDENCE")
+        self.assertEqual(sum(r["event"] == "source_recovery" for r in report["budget"]["events"]), 1)
 
     def test_pdf_coordinates_and_measurements_are_local_and_opt_in(self):
         pdf = self.work / "paper.pdf"
