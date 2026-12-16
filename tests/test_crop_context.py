@@ -364,6 +364,29 @@ class CropChecks(unittest.TestCase):
             if extent != "complete":
                 self.assertEqual(result["blocking_defects"][0]["id"], "V_REFERENCE_EXTENT")
 
+    def test_readable_style_variation_can_pass_first_review_but_never_override_blockers(self):
+        mock = Mock()
+        style = ("labels_and_typography", "color_palette_and_opacity", "axes_ticks_and_line_weights")
+        dims = {**SCORE_FLOORS, **dict.fromkeys(style, 80)}
+        for i, (score, changes, blockers, passed) in enumerate([
+            (85, {}, [], True), (84, {}, [], False),
+            (93, {"global_orientation_and_geometry": 87}, [], False),
+            (93, {"tracks_and_layers_hierarchy": 87}, [], False),
+            (93, {"annotations_and_significance": 85}, [], False),
+            (93, {"cleanliness_and_no_corner_tag": 94}, [], False),
+            (96, {}, [{"id": "wrong_sum", "category": "tracks_and_layers_hierarchy"}], False),
+            *((96, {k: 79}, [], False) for k in style),
+        ], 1):
+            mock.analyze_images_prompt.return_value = json.dumps({
+                "verdict": "PASS", "overall_score": score,
+                "dimension_scores": {**dims, **changes}, "blocking_defects": blockers,
+                "minor_polish": ["slightly different tint"]})
+            result = critique_figure_pair(provider=mock, generated_image=self.reference,
+                reference_image=self.reference, output_dir=self.work / "visual_audit", round_index=i)
+            self.assertEqual(result["convergence_status"] == "PASSED", passed)
+            self.assertEqual(result["acceptance_thresholds"], {"overall": 85, "dimensions": SCORE_FLOORS})
+            self.assertEqual(result["minor_polish"], ["slightly different tint"])
+
     def test_low_or_missing_dimension_cannot_hide_behind_overall(self):
         mock = Mock()
         for i, (key, value) in enumerate([("labels_and_typography", 52),

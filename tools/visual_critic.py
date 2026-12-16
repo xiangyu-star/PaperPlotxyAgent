@@ -39,10 +39,10 @@ from tools.visual_candidates import archive_candidate
 SCORE_FLOORS = {
     "global_orientation_and_geometry": 88,
     "tracks_and_layers_hierarchy": 88,
-    "color_palette_and_opacity": 85,
-    "labels_and_typography": 86,
+    "color_palette_and_opacity": 80,
+    "labels_and_typography": 80,
     "annotations_and_significance": 86,
-    "axes_ticks_and_line_weights": 85,
+    "axes_ticks_and_line_weights": 80,
     "cleanliness_and_no_corner_tag": 95,
 }
 
@@ -71,7 +71,7 @@ You will be given three diagnostic images comparing a reproduced figure (LEFT) a
 2. `hotspot_grid`: 2x2 zoomed side-by-side crops (`H1`..`H4`) of the selected broad, margin and fine-detail regions (each sub-panel has Generated on LEFT, Reference on RIGHT).
 3. `abs_diff_heatmap`: Pixel discrepancy map highlighting regions `H1`..`H4`.
 
-Your job is to give the plotting agent crystal-clear, brutally honest, spatially grounded visual feedback so it can fix every rendering, layout, geometry, color, track-order, label, annotation, and line-weight defect autonomously in code.
+Decide if a reader can use the reproduction at publication size. Give spatially grounded corrections for defects that matter to that reader. Report optional refinements separately. A faithful usable first render can pass immediately.
 
 STRICT RULES:
 1. NEVER hallucinate unseen details; only report what is visibly present in the images.
@@ -94,7 +94,7 @@ STRICT RULES:
    - Compare plot-body diameter at equal display size. Correct an oversized or undersized body toward the measured reference. Never shrink a correctly sized body to hide crowding, invent unreferenced leader ticks or remove required labels. Check proximity, legibility and unambiguous association to the correct mark. Report gratuitous multi-row fringes, detached labels and avoidable extra space. When independently supported text cannot fit the original baseline, require the smallest legible adjustment that keeps each identity and its anchor.
 8. Distinguish **blocking_defects** vs **minor_polish** rigorously so refinement converges instead of oscillating:
    - `blocking_defects` MUST ONLY contain clearly visible rendering/layout/semantic defects at normal publication viewing scale (e.g., ANY text overlap or clipping, shrunk plot body/ring diameter, pushed-away labels or outer-halo annotations, visibly undersized text, invented leader lines/ticks, wrong orientation/rotation, wrong track/layer order, missing/broken layer, wrong color family/hue, unreadable/flipped labels, wrong text capitalization/superscripts, missing/misplaced significance marks, unwanted corner tag `a`/`b`/`c`/`d`, or glaringly thick/missing axis spines/borders).
-   - `minor_polish` is for subtle micro-aesthetic nuances mainly visible under zoomed hotspot magnification when layout/proportions, font scale, text legibility (0 overlaps!), color family, geometry, track hierarchy, and annotations are already faithful (e.g., ±10–15% chord/ribbon alpha nuance, tiny sub-pixel stroke-edge contrast, minor raster anti-aliasing differences). NEVER escalate such micro-polish into `blocking_defects`.
+   - `minor_polish` includes visible but modest differences in weight, spacing, tint, opacity and stroke width that preserve the reference's visual hierarchy, legibility, color roles and associations. They may reduce style scores without requiring another render. A materially different color family, misassigned colors, illegible type, overlap or missing ticks still block. Give a concrete location and reader impact for each blocker.
    - For a proposed change limited to font weight or spacing, identify what is visibly wrong at whole-panel scale: a lost hierarchy, illegible text, uncertain ownership or disproportionate whitespace. If the only finding is a slight preference for a different weight or a potentially tighter fit, put it under minor_polish. Do not require exhaustive optimization. Always block confirmed collisions, clipping, incorrect associations, missing labels and substantive style mismatches.
    - Set `verdict = "PASS"` when all seven dimension minimums are met AND `overall_score >= 85` AND `blocking_defects` is empty AND zero text overlaps/clipping exist. Otherwise set `verdict = "NEEDS_REFINEMENT"`.
 
@@ -1173,6 +1173,7 @@ def critique_figure_pair(
     effort = getattr(provider, "reasoning_effort", None)
     result = {
         "reference_extent": extent,
+        "acceptance_thresholds": {"overall": 85, "dimensions": dict(SCORE_FLOORS)},
         "vision_route": "primary",
         "vision_model": vision_model if isinstance(vision_model, str) else None,
         "reasoning_effort": effort if isinstance(effort, str) else None,

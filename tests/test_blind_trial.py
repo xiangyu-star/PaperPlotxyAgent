@@ -379,6 +379,25 @@ class BlindTrialTests(unittest.TestCase):
             self.assertEqual(set(manifest), set(approved + [blind.STYLE]))
             self.assertEqual(set(manifest), {p.relative_to(dest).as_posix() for p in dest.rglob("*") if p.is_file()})
 
+    def test_optional_model_proxy_is_passed_via_stdin_only(self):
+        proxy = "http://proxy.invalid:1234"
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp)/"check"
+            with patch.dict(os.environ, {"OPENAI_HTTPS_PROXY": proxy, "OPENAI_API_KEY": "private-key"}, clear=True), \
+                    patch.object(blind, "git", return_value=b"abc"), \
+                    patch.object(blind.subprocess, "check_output", return_value=b"image"), \
+                    patch.object(blind, "snapshot", return_value={}), \
+                    patch.object(blind.subprocess, "run") as run, \
+                    patch.object(blind, "finish_trial", return_value="ERROR"):
+                run.return_value.returncode = 0
+                blind.trial("paper", "Fig. 2", None, dest)
+            record = json.loads((dest/"inputs.json").read_bytes())
+            self.assertTrue(record["model_https_proxy"])
+            self.assertEqual(json.loads(run.call_args.kwargs["input"])["OPENAI_HTTPS_PROXY"], proxy)
+            for private in (proxy, "private-key"):
+                self.assertNotIn(private, str(record))
+                self.assertNotIn(private, str(run.call_args.args[0]))
+
     def test_failed_image_or_style_preflight_leaves_the_slot_free(self):
         from subprocess import CalledProcessError
         with tempfile.TemporaryDirectory() as tmp:

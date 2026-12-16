@@ -5,6 +5,7 @@ import re
 import random
 import ssl
 import time
+from urllib.parse import urlsplit
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 
@@ -264,6 +265,26 @@ class OpenAIProvider(LLMProvider):
             "true",
             "yes",
         )
+        self._model_proxy = os.environ.get("OPENAI_HTTPS_PROXY", "").strip()
+        if self._model_proxy and not self.disable_proxy:
+            try:
+                addr = urlsplit(self._model_proxy)
+                valid = (addr.scheme in {"http", "https"} and addr.hostname and addr.port
+                         and addr.username is None and addr.password is None
+                         and addr.path in ("", "/") and not addr.query and not addr.fragment
+                         and not any(c.isspace() for c in self._model_proxy))
+            except ValueError:
+                valid = False
+            if not valid or not self.base_url.lower().startswith("https://"):
+                raise ConfigurationError("Use an HTTPS model endpoint and a proxy URL with host and port only.")
+
+    def _routing(self):
+        """Route only model calls. Leave source discovery and job scripts alone."""
+        if self.disable_proxy:
+            return {"proxies": {"http": "", "https": ""}}
+        if self._model_proxy:
+            return {"proxies": {"https": self._model_proxy}}
+        return {}
 
     def start_usage_window(self, token_limit=0):
         if token_limit < 0:
@@ -414,8 +435,7 @@ class OpenAIProvider(LLMProvider):
             "json": payload,
             "timeout": timeout,
         }
-        if self.disable_proxy:
-            req_kwargs["proxies"] = {"http": "", "https": ""}
+        req_kwargs.update(self._routing())
 
         last_exc: Exception | None = None
         data: dict | None = None
@@ -642,8 +662,7 @@ class OpenAIProvider(LLMProvider):
             "Content-Type": "application/json",
         }
         req_base: dict = {"headers": headers, "timeout": timeout}
-        if self.disable_proxy:
-            req_base["proxies"] = {"http": "", "https": ""}
+        req_base.update(self._routing())
 
         if use_responses:
             content_parts: list[dict] = []
@@ -790,8 +809,7 @@ class OpenAIProvider(LLMProvider):
             "json": payload,
             "timeout": timeout,
         }
-        if self.disable_proxy:
-            req_kwargs["proxies"] = {"http": "", "https": ""}
+        req_kwargs.update(self._routing())
 
         try:
             self._before_request()
@@ -845,8 +863,7 @@ class OpenAIProvider(LLMProvider):
             "json": payload,
             "timeout": timeout,
         }
-        if self.disable_proxy:
-            req_kwargs["proxies"] = {"http": "", "https": ""}
+        req_kwargs.update(self._routing())
 
         try:
             self._before_request()

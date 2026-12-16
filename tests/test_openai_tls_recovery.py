@@ -15,7 +15,7 @@ from urllib3.exceptions import MaxRetryError, ProtocolError, ProxyError, SSLErro
 
 from agent.react_tool_agent import ReActToolAgent
 from agent.step_budget import StepBudget
-from providers.llm_provider import APIError
+from providers.llm_provider import APIError, ConfigurationError
 from providers.openai_provider import OpenAIProvider, request_failure
 
 
@@ -55,6 +55,37 @@ class OpenAITLSRecoveryTests(unittest.TestCase):
     def provider(self, model):
         return OpenAIProvider(api_key="fixture", model=model, base_url="https://provider.invalid/v1",
                               reasoning_effort="high")
+
+    def test_explicit_https_proxy_reaches_only_model_requests_on_both_routes(self):
+        proxy = "http://host.docker.internal:8888"
+        with patch("providers.openai_provider.os.environ", {"OPENAI_HTTPS_PROXY": proxy}):
+            from tools.notebook_report_renderer import analysis_environment
+            self.assertNotIn("OPENAI_HTTPS_PROXY", analysis_environment())
+            for model in ("gpt-5", "gpt-4o"):
+                provider = self.provider(model)
+                self.post.return_value = provider_reply(model)
+                provider.chat(self.messages)
+                provider.chat_with_tools(self.messages, self.tools)
+                provider.analyze_images_prompt([("sample", self.image)], "inspect")
+        self.assertEqual(self.post.call_count, 6)
+        for request in self.post.call_args_list:
+            self.assertEqual(request.kwargs["proxies"], {"https": proxy})
+            self.assertNotIn(proxy, repr(request.kwargs["json"]))
+            self.assertTrue(request.args[0].startswith("https://provider.invalid/"))
+            self.assertIsNot(request.kwargs.get("verify"), False)
+        self.assertEqual(self.provider("gpt-5")._routing(), {})
+        with patch("providers.openai_provider.os.environ", {"OPENAI_HTTPS_PROXY": proxy,
+                                                            "OPENAI_DISABLE_PROXY": "1"}):
+            self.assertEqual(self.provider("gpt-5")._routing()["proxies"], {"http": "", "https": ""})
+
+    def test_model_proxy_rejects_embedded_credentials_and_malformed_urls(self):
+        for value in ("http://private:token@host:80", "http://host:80/?token=private",
+                      "https://host:x", "http://host:70000", "ftp://host:123", "https://host:443/path"):
+            with patch("providers.openai_provider.os.environ", {"OPENAI_HTTPS_PROXY": value}):
+                with self.assertRaises(ConfigurationError) as error:
+                    self.provider("gpt-5")
+                self.assertNotIn("private", str(error.exception))
+        self.post.assert_not_called()
 
     def test_eof_recovers_text_and_vision_on_both_api_routes(self):
         routes = [

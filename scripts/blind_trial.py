@@ -257,7 +257,7 @@ def trial(paper, figure, style, target, preflight=False, *, allow_published_geom
         task.append("--allow-published-geometry")
     credentials = {} if preflight else {k: os.environ[k] for k in (
         "OPENAI_API_KEY", "OPENAI_MODEL", "OPENAI_BASE_URL", "OPENAI_REASONING_EFFORT",
-        "OPENAI_STRICT_MODEL") if k in os.environ}
+        "OPENAI_STRICT_MODEL", "OPENAI_HTTPS_PROXY", "OPENAI_DISABLE_PROXY") if k in os.environ}
     if not preflight and not credentials.get("OPENAI_API_KEY"):
         raise ValueError("OPENAI_API_KEY is required")
     with tempfile.TemporaryDirectory() as tmp:
@@ -269,6 +269,9 @@ def trial(paper, figure, style, target, preflight=False, *, allow_published_geom
         record = dict(commit=commit, image_id=image_id, task=task, files=files,
                       mounts={"/app":"read-only", "/app/jobs":"empty"}, resume=False)
         if not preflight:
+            if (credentials.get("OPENAI_HTTPS_PROXY", "").strip()
+                    and credentials.get("OPENAI_DISABLE_PROXY", "").strip().lower() not in ("1", "true", "yes")):
+                record["model_https_proxy"] = True
             record["provider"] = {
                 "model": credentials.get("OPENAI_MODEL", "gpt-6.2-sol").strip(),
                 "reasoning_effort": credentials.get("OPENAI_REASONING_EFFORT", "high").strip(),

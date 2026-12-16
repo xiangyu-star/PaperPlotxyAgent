@@ -316,7 +316,8 @@ def ensure_rmd_has_omicsforge_theme(rmd_path: Path, skill_dir: Path, locale: str
 def analysis_environment(*, r: bool = False) -> dict[str, str]:
     """Avoid passing model and source-control credentials to analysis subprocesses."""
     env = {k: v for k, v in os.environ.items()
-            if not re.search(r"(?i)(?:API_?KEY|TOKEN|PASSWORD|SECRET|GIT_ASKPASS)$", k)}
+            if k.upper() != "OPENAI_HTTPS_PROXY"
+            and not re.search(r"(?i)(?:API_?KEY|TOKEN|PASSWORD|SECRET|GIT_ASKPASS)$", k)}
     env.update(PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
     # Windows R uses UCRT locale names. POSIX C.UTF-8 can silently fall
     # back to C and serialize Chinese characters as <U+....> in knitr.
