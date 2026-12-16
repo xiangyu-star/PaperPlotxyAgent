@@ -202,6 +202,54 @@ def _opening_adjustment(defaults, geometry, issues):
     return {"factor": min(1.22, b["tangential_px"] / a["tangential_px"]), "title_face": face + 4}
 
 
+def _mark_inset(defaults, geometry, coverage, patch):
+    """Keep the space between two measured rows when fitting denser text.
+
+    A larger sheet or smaller names can bring a previously separate symbol
+    band inward. Offer a floor in layout points on a temporary proof only.
+    Never infer any annotation, ordering or membership from pixels.
+    """
+    if not all(isinstance(x, dict) for x in (defaults, geometry, coverage, patch)):
+        return None
+    try:
+        if (not defaults["show_marks"] or defaults["mark_min_offset_pt"] or defaults["mark_shift_deg"]
+                or coverage.get("mark_counts_agree") is not True):
+            return None
+        trial = {**defaults, **patch}
+        shrink = (trial["item_pt"] / defaults["item_pt"]
+                  * defaults["figure_width"] / trial["figure_width"])
+        if (not 0 < shrink < .95 or not isinstance(trial["item_layout"], str)
+                or not trial["item_layout"].startswith("aligned")):
+            return None
+        bands = geometry.get("label_bands", {})
+        count = coverage["input_marked_patterns"]
+        if (type(count) is not int or count < 12
+                or coverage["angular_alignment"]["marked_groups_in_place"] != count
+                or bands["marks"]["generated"]["sampled"] != count):
+            return None
+        for role in ("names", "marks"):
+            row = bands[role]
+            if row["reference_compact"] is not True:
+                return None
+            for side in ("reference", "generated"):
+                evidence = row[side]
+                if not (12 <= evidence["measured"] <= evidence["sampled"]
+                        and evidence["measured"] >= .7 * evidence["sampled"]):
+                    return None
+        gap = bands["marks"]["reference"]["start_p10_pct"] - bands["names"]["reference"]["start_median_pct"]
+        if not 3 <= gap <= 18:
+            return None
+        n = len(trial["positive_colors"])
+        outer = (1 + trial["grid_gap"] + trial["grid_width"] + trial["track_inset"]
+                 + n * trial["track_width"] + (n - 1) * trial["track_gap"])
+        short = 72 * min(trial["figure_width"], trial["figure_height"])
+        radius = short * trial["body_radius"] * outer / math.sqrt(trial["body_aspect"])
+        value = round(radius * gap / 100 - trial["mark_pad_pt"], 2)
+        return value if 0 < value <= 50 else None
+    except (KeyError, TypeError, ValueError, ArithmeticError):
+        return None
+
+
 def _title_variants(defaults, audit):
     """Probe only proven edge clips. Keep the page, physical sizes and sectors fixed."""
     if not defaults["show_titles"] or not audit.get("clipped_count"):
@@ -450,6 +498,13 @@ def blocked_layout_trials(work: Path, skill: Path, review: dict, rscript: str, e
             return {}
         adjusted = set()
         if single and not repeated and not title_proofs and len(variants) >= 4:
+            # Leave the first full-size and resized alternatives unchanged.
+            # The renderer still decides clearance from the actual strings.
+            if extent == "complete":
+                for variant in variants[-3:]:
+                    inset = _mark_inset(defaults, geometry, audit["membership_coverage"], variant)
+                    if inset:
+                        variant["mark_min_offset_pt"] = inset
             heading = _opening_adjustment(defaults, geometry, review["blocking_defects"])
             if heading:
                 # Use the last two slots of the existing budget. Keep

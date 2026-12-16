@@ -3277,7 +3277,8 @@ def _layout_proof_action(row: dict) -> str:
             or not isinstance(proofs, dict) or not isinstance(proofs.get("options"), list)):
         return ""
     allowed = {"item_pt", "accent_pt", "body_radius", "body_aspect", "item_pad_pt", "item_space_pt",
-               "item_row_gap_pt", "figure_width", "figure_height", "title_pt", "mark_pt", "tick_pt", "title_face"}
+               "item_row_gap_pt", "figure_width", "figure_height", "title_pt", "mark_pt", "tick_pt", "title_face",
+               "mark_min_offset_pt"}
     for option in proofs["options"][:2]:
         patch = option.get("changes") if isinstance(option, dict) else None
         if not isinstance(patch, dict) or not patch or not all(

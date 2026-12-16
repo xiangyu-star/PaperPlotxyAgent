@@ -15,7 +15,7 @@ from agent.react_tool_agent import _layout_proof_action, _review_excerpt
 from scripts.blind_trial import SKILL
 from tools import membership_plot as profile
 from tools.membership_trials import (blocked_layout_trials, _variants, _aligned_variants, _clean, _shortlist, _title_variants,
-                                     _same_renderer, _display_marks, _opening_adjustment)
+                                     _same_renderer, _display_marks, _opening_adjustment, _mark_inset)
 
 
 LIB = Path(__file__).resolve().parents[1] / SKILL
@@ -203,6 +203,39 @@ class LayoutProofs(unittest.TestCase):
         original = dict(changes={"item_pt": 4.3}, outward_p90_pt=.24)
         wider = dict(changes={"item_pt": 4.5, "figure_width": 8.5}, outward_p90_pt=.23)
         self.assertIs(_shortlist([wider, original], self.defaults)[0], original)
+
+    def test_reflow_can_preserve_a_measured_secondary_row_without_changing_text_or_data(self):
+        def band(n, k, at):
+            return {"reference_compact": True, "reference": {"sampled": n, "measured": n - 1,
+                    "start_p10_pct": at - .5, "start_median_pct": at},
+                    "generated": {"sampled": k, "measured": k - 1}}
+        metric = {"label_bands": {"names": band(150, 215, 4), "marks": band(19, 27, 16)}}
+        coverage = {"mark_counts_agree": True, "input_marked_patterns": 27,
+                    "angular_alignment": {"marked_groups_in_place": 27}}
+        current = dict(self.defaults, item_layout="aligned_fit", show_marks=True)
+        patch = {"figure_width": 8.6, "figure_height": 8.6, "item_pt": 4.}
+        def inset(p=patch, c=coverage, m=metric, initial=current):
+            return _mark_inset(initial, m, c, p)
+        value = inset()
+        self.assertTrue(10 <= value <= 40)
+        self.assertIsNone(inset(p={}))
+        self.assertIsNone(inset(p=dict(patch, item_layout="packed")))
+        self.assertIsNone(inset(initial=dict(current, mark_min_offset_pt=8)))
+        self.assertIsNone(inset(initial=dict(current, show_marks=False)))
+        self.assertIsNone(inset(c=dict(coverage, mark_counts_agree=False)))
+        self.assertIsNone(inset(c=dict(coverage, input_marked_patterns=29)))
+        self.assertIsNone(inset(c=None))
+        self.assertIsNone(inset(initial={}))
+        self.assertIsNone(inset(p={"item_layout": None}))
+        self.assertIsNone(inset(p={"figure_width": 0}))
+        self.assertIsNone(inset(c=dict(coverage, mark_counts_agree="false")))
+        self.assertIsNone(inset(m={}))
+        self.assertIsNone(inset(m={"label_bands": None}))
+        metric["label_bands"]["marks"]["reference_compact"] = False
+        self.assertIsNone(inset())
+        self.assertNotIn("mark_min_offset_pt", patch)
+        proof = {"options": [{"changes": {**patch, "mark_min_offset_pt": value}}], "reference_single_row": True}
+        self.assertIn("mark_min_offset_pt", _layout_proof_action(dict(self.review, layout_proofs=proof)))
 
     def test_opening_scale_changes_need_a_role_match_and_keep_unsized_proofs(self):
         issues = [{"category": "labels_and_typography",

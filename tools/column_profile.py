@@ -13,10 +13,10 @@ import zlib
 _MAX_BYTES = 24 << 20
 _MAX_ROWS = 100_000
 _NUMERIC = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?", re.ASCII)
-_KEY_NAME = re.compile(r"(?:(?:gene|protein|item|feature|entity|sample|subject|member|target)[._ -]?)?"
+_KEY_NAME = re.compile(r"(?:(?:gene|protein|item|feature|entity|sample|subject|member|target|tracking|transcript)[._ -]?)?"
                        r"(?:id|identifier|symbol|name|key|label)|gene|feature|member|item", re.I)
 _WORK_TABLES = re.compile(r"(?:stage|step|phase)[0-9]{1,2}|(?:(?:stage|step|phase)[0-9]+[-_])?"
-                          r"(?:analysis|data|derived|prepared|processed|reconstructed|results|statistics|layers|"
+                          r"(?:analysis|data|derived|prepared|preparation|processed|reconstructed|reconstruction|results|statistics|layers|"
                           r"tables|intermediate|inputs|normalized)(?:[-_](?:data|tables|inputs|layers))?", re.I)
 _PANEL_TABLES = re.compile(r"(?:figure|fig|panel|part|plot|block|group|table|layer)[-_]?"
                            r"(?:[0-9]{1,5}[a-z]{0,3}|[a-z]{1,2}[0-9]{0,5})", re.I | re.ASCII)
@@ -141,7 +141,7 @@ def table_stamps(work: Path, *, panel_folders=False) -> dict:
 
 
 def changed_key_profiles(work: Path, before: dict) -> list:
-    """Report potential row-index substitution, never table values or a pass/fail."""
+    """Flag misleading ID prefixes or possible row indices. Never disclose values."""
     remaining = _MAX_BYTES
     findings = []
     after = table_stamps(work)
@@ -158,10 +158,18 @@ def changed_key_profiles(work: Path, before: dict) -> list:
             reader = csv.reader(io.StringIO(head), delimiter="\t" if "\t" in head.split("\n", 1)[0] else ",")
             header, first = next(reader, []), next(reader, [])
             if (not header or not _KEY_NAME.fullmatch(header[0].strip())
-                    or not first or first[0].strip() not in {"0", "1"}):
+                    or not first or not _NUMERIC.fullmatch(first[0].strip())):
                 continue
+            # The first screen can look entirely numeric in a table of
+            # mostly text identifiers. Do not guess their namespace.
+            if first[0].strip() not in {"0", "1"}:
+                prefix = (next(reader, []) for _ in range(9))
+                if not all(row and _NUMERIC.fullmatch(row[0].strip()) for row in prefix):
+                    continue
             data = first_column_profile(path).get("first_column_profile", {})
-            if data.get("resembles_row_index"):
+            misleading = (data.get("numeric_like_in_first_ten_nonblank") == 10
+                          and data.get("text_like", 0) >= max(50, .8 * data.get("rows_after_header", 0)))
+            if data.get("resembles_row_index") or misleading:
                 findings.append({"table": path.relative_to(work.parent).as_posix(), **data})
         except (csv.Error, UnicodeError, OSError, ValueError):
             continue

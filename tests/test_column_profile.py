@@ -83,6 +83,27 @@ class KeyProfileTests(unittest.TestCase):
         self.assertEqual(changed_key_profiles(work, table_stamps(work)), [])
         self.assertEqual(changed_key_profiles(work.parent, {}), [])
 
+    def test_numeric_preview_of_mostly_text_identifiers_in_a_preparation_directory(self):
+        work = self.path.parent / "jobs/demo/_work"
+        work.mkdir(parents=True)
+        before = table_stamps(work)
+        data = "tracking_id\tvalue\n" + "".join(f"{40810-i}\t0.07\n" for i in range(10))
+        data += "".join(f"hidden-name-{i}\t2\n" for i in range(110))
+        for folder in ("reconstruction", "repo", "public", "archive", "stage2_preparation"):
+            target = work / folder
+            target.mkdir()
+            (target / "case.tsv").write_text(data)
+        target = work / "reconstruction"
+        (target / "values.tsv").write_text(data.replace("tracking_id", "measure"))
+        (target / "numeric.tsv").write_text("gene_id\tx\n" + "".join(f"{3000+i}\t3\n" for i in range(120)))
+        (target / "mixed_visible.tsv").write_text(data.replace("40810", "visible"))
+        found = changed_key_profiles(work, before)
+        self.assertEqual({x["table"] for x in found},
+                         {"_work/reconstruction/case.tsv", "_work/stage2_preparation/case.tsv"})
+        self.assertTrue(all(r["numeric_like"] == 10 and r["text_like"] == 110 for r in found))
+        self.assertNotIn("hidden-name", repr(found))
+        self.assertEqual(changed_key_profiles(work, table_stamps(work)), [])
+
     def test_script_receipt_warns_on_a_new_counter_without_mutating_or_blocking(self):
         from agent.react_tool_agent import build_default_registry
 
