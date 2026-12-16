@@ -791,6 +791,14 @@ def critique_figure_pair(
                 "Many hypothetical contacts can explain a stagger when this input is denser than the paper. "
                 "Judge excess radial travel, uneven spacing, legibility and attachment to the correct cell. "
                 "Do not require a single row in spite of measured contacts. No particular arrangement is proven optimal.")
+            if "quarter_inset_contact_pairs" in capacity["one_row_probe"]:
+                user_prompt += (
+                    "\nquarter_inset_contact_pairs tests a second hypothetical layout, moving each name toward "
+                    "its cell by one quarter of its excess beyond 1 pt at unchanged size and angle. "
+                    "These are not observed defects. Nonzero pairs identify a trade-off under uniform compression, "
+                    "not a limit on local reflow. Separate unavoidable density from visually demonstrable "
+                    "misalignment, avoidable whitespace or lost readability. Support any spacing defect with "
+                    "a specific visible example and a feasible local correction.")
         elif capacity.get("tight_neighbors_if_one_row"):
             user_prompt += (
                 "\nThe one-row capacity estimate tests the current text on a shared baseline. "

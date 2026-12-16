@@ -82,6 +82,30 @@ def compare_calls(inspected: dict, current: dict) -> dict:
     return {}
 
 
+def _has_filtered_membership(code: str) -> bool:
+    """Recognize a candidate list with a further exclusion in a single R if condition.
+
+    Tokenize, ignore comments and treat strings as opaque. Only record the
+    presence of a guard, never a name, any pattern, or a proposed class.
+    """
+    tokens = [t[0] for t in _R_TOKEN.finditer(code) if not t[0].startswith("#")]
+    for j, token in enumerate(tokens):
+        if token != "if" or tokens[j+1:j+2] != ["("]:
+            continue
+        depth = 1
+        for i in range(j + 2, min(j + 100, len(tokens))):
+            depth += (tokens[i] == "(") - (tokens[i] == ")")
+            if depth == 0:
+                parts = tokens[j+2:i]
+                if ("&" in parts and "!" in parts and any(
+                        parts[k:k+3] == ["%", "in", "%"] for k in range(len(parts)-2))
+                        and any(parts[k:k+3] in (["!", "str_detect", "("], ["!", "grepl", "("],
+                                                  ["!", "any", "("]) for k in range(len(parts)-2))):
+                    return True
+                break
+    return False
+
+
 class PlotCallHistory:
     """Keep call names from bounded, explicitly read same-task repository excerpts only."""
 
@@ -103,14 +127,16 @@ class PlotCallHistory:
         except OSError:
             return {}
         self._seen.pop((path, start), None)
-        self._seen[path, start] = (stat.st_mtime_ns, stat.st_size, calls)
+        guarded = (path.suffix.lower() == ".r" and {"chordDiagram", "circos.text"} <= calls.keys()
+                   and _has_filtered_membership(excerpt))
+        self._seen[path, start] = (stat.st_mtime_ns, stat.st_size, calls, guarded)
         if len(self._seen) > 8:
             self._seen.pop(next(iter(self._seen)))
         target = root.parent / "package" / ("plot.R" if path.suffix.lower() == ".r" else "plot.py")
         return self.check(root, target)
 
     def _current_sources(self, root, extension):
-        for (path, line), (mtime, size, calls) in reversed(self._seen.items()):
+        for (path, line), (mtime, size, calls, _) in reversed(self._seen.items()):
             if path.suffix.lower() != extension or not path.is_relative_to(root):
                 continue
             try:
@@ -137,6 +163,23 @@ class PlotCallHistory:
                           "仅为试排时加 trial_only=true。手工核验可在 _work 的 R 脚本用单行 "
                           "# @plotxy-include chord-endpoints，再调用 native_chord_order。"
                           "特殊叠绘或不能共用优先级时保留原生布局。"}}
+        return {}
+
+    def emphasis_advice(self, work: Path, facts: dict) -> dict:
+        """Compare candidate versus effective emphasis without imposing a sign rule."""
+        styles = facts.get("membership_coverage", {}).get("pdf_label_styles", {})
+        mixed = styles.get("checked_by_class", {}).get("mixed")
+        if type(mixed) is not int or mixed <= 0:
+            return {}
+        root = work.resolve()
+        for path, line, _ in self._current_sources(root, ".r"):
+            if self._seen[path, line][3]:
+                return {"emphasis_review": {
+                    "inspected": path.relative_to(root).as_posix()[:240], "excerpt_start_line": line,
+                    "mixed_sign_emphasis": mixed,
+                    "advice": "已读代码中有候选名单与额外排除条件。核实它们是否控制本图的标签样式。"
+                              "请逐行核对最终生效的强调标记、字形和颜色。输入中有正负方向并存的强调项，"
+                              "这可能符合作者规则。仅凭名单、方向和或渲染颜色无法判断，不改动方向与统计。"}}
         return {}
 
     def endpoint_advice(self, work: Path, facts: dict) -> dict:

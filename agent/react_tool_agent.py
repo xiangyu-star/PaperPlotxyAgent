@@ -1399,6 +1399,7 @@ def build_default_registry(
                 feedback = _label_feedback(current_trial[0])
                 if work:
                     diagnostics.update(registry.plot_calls.endpoint_advice(work, feedback))
+                    diagnostics.update(registry.plot_calls.emphasis_advice(work, feedback))
                 diagnostics["trial_pdf_preflight"] = feedback
                 diagnostics["trial_next"] = (
                     "Trial only. Compare with the active reference using the actual input. "
@@ -1441,6 +1442,7 @@ def build_default_registry(
                 feedback = _label_feedback(pdf)
                 if work:
                     diagnostics.update(registry.plot_calls.endpoint_advice(work, feedback))
+                    diagnostics.update(registry.plot_calls.emphasis_advice(work, feedback))
                 diagnostics["pdf_preflight"] = feedback
                 # Advise on the same render, before time is spent composing manuals.
                 # An unfinished or invalid contract must not turn a valid run into a tool error.
@@ -2461,7 +2463,8 @@ def build_default_registry(
                      "examples defaults.item_weight > 0 shares a scale with sources, 0 fixes opposite banks. "
                      "On a blank scaffold apply settings directly. Use trial_only for alternatives beside "
                      "existing code. Input members.tsv has item, signed columns "
-                     "(-1,0,1), optional emphasis (0/1), verified pattern mark and rank.<key> columns for "
+                     "(-1,0,1), optional final emphasis (0/1 after all source conditions, including direction "
+                     "filters), literal display mark for each tested pattern and rank.<key> columns for "
                      "known connection order at both ends. Optional totals.tsv supplies "
                      "source,positive,negative counts and optional leading offsets. For documented circlize "
                      "sorting, call with native_order alone after preparing the two TSVs and before rendering. "
@@ -3132,8 +3135,11 @@ def _review_excerpt(content: str) -> str:
     if isinstance(trials, dict) and isinstance(trials.get("options"), list) and trials["options"]:
         choices = [{k: o[k] for k in ("changes", "outward_p90_pt") if k in o}
                    for o in trials["options"][:2] if isinstance(o, dict)]
-        lines.append("Local type proofs, no links or approval. Rerender and review. "
-                     "Compare p90 extra name distance and letter width: " + _short_review_text(choices, 400))
+        current = trials.get("reviewed_outward_p90_pt")
+        before = f" (current {current:g} pt)" if type(current) in (int, float) else ""
+        note = " Custom type edits excluded." if trials.get("local_typography_excluded") else ""
+        lines.append(f"Local type proofs, no links or approval.{note} Rerender and review. "
+                     f"Compare p90 extra name distance{before} and letter width: " + _short_review_text(choices, 400))
     allowance = min(1100, 1400 - len("\n".join(lines)))
     lines.extend(_review_fix_lines(issues, allowance))
     if row.get("expected_data_differences"):

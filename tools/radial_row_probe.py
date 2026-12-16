@@ -91,6 +91,7 @@ def measure_single_row(rows, probe, scale, contacts):
         cx, cy = probe["center"]
         slots = probe["slots"]
         shifted = {}
+        closer = []
         offsets = []
         remaining = 65_000_000
         for x, y, mask, text in rows:
@@ -117,15 +118,27 @@ def measure_single_row(rows, probe, scale, contacts):
             offsets.append(gap)
             dx, dy = round(-gap * ux * scale), round(-gap * uy * scale)
             shifted[key] = (*_shift(mask, x, y, dx, dy), "")
+            # Leave near-rim ink in place. Compress only excess distance
+            # along each actual ray, without reassigning rows or scaling type.
+            travel = max(0., gap - 1) / 4
+            closer.append((*_shift(mask, x, y, round(-travel * ux * scale),
+                                   round(-travel * uy * scale)), ""))
         if not slots or len(shifted) != len(slots) or sum(abs(v) <= 1.5 for v in offsets) * 10 < len(slots):
             return {}
         result = contacts(list(shifted.values()), deadline, (cx, cy))
         if result is None:
             return {}
         count, _, groups = result
+        local = {}
+        if max(offsets) > 2:
+            packed = contacts(closer, deadline, (cx, cy))
+            if packed is not None:
+                local = {"quarter_inset_contact_pairs": packed[0],
+                         "quarter_inset_names_in_contact": packed[2].get("contacted_spans", 0)}
         return {"names": len(slots), "hypothetical_contact_pairs": count,
                 "hypothetical_names_in_contact": groups.get("contacted_spans", 0),
                 "current_names_within_1pt_of_baseline": sum(abs(v) <= 1 for v in offsets),
+                **local,
                 "current_outward_p90_pt": round(float(np.percentile(offsets, 90)), 2)}
     except (ValueError, IndexError, KeyError, TypeError, ArithmeticError, RuntimeError):
         return {}

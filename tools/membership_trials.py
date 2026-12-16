@@ -74,8 +74,9 @@ def _variants(defaults, fidelity):
         for mode in ("packed", "paired", "paired_narrow"):
             proposed = {"body_radius": radius, "body_aspect": aspect, "item_layout": mode, "item_pt": pt,
                         "accent_pt": round(defaults["accent_pt"] + pt - size, 3)}
-            if mode != "packed":
-                proposed["item_row_gap_pt"] = round(min(defaults["item_row_gap_pt"], pt / 4), 2)
+            # Compare assignments with the same radial clearance. A large
+            # inherited gap can otherwise dominate a difference in packing.
+            proposed["item_row_gap_pt"] = round(min(defaults["item_row_gap_pt"], pt / 4), 2)
             patch = {key: v for key, v in proposed.items() if defaults.get(key, 1.) != v}
             if patch and patch not in choices:
                 choices.append(patch)
@@ -206,8 +207,13 @@ def blocked_layout_trials(work: Path, skill: Path, review: dict, rscript: str, e
             return {}
         active = work.parent / "package"
         profile = backend.profile_source(skill)
-        if backend._read(active / "plot.R") != profile:
+        active_plot = backend._read(active / "plot.R")
+        if not backend.same_chord_geometry(active_plot, profile):
             return {}
+        # Only the installed code is copied into the temporary process.
+        # Local label/mark edits may change the measured clearance. Expose
+        # that difference, and never reuse this result for the full page.
+        custom_type = active_plot != profile
         spec = json.loads(backend._read(active / "backend_contract.json"))
         keys = spec["source_keys"]
         defaults = {r["name"]: r["default"] for r in spec["parameters"]}
@@ -269,10 +275,14 @@ def blocked_layout_trials(work: Path, skill: Path, review: dict, rscript: str, e
                     options.append({"changes": patch, **evidence})
             if not options:
                 return {}
-            return {"tested": len(variants), "clean_layouts": len(options),
-                    "options": _shortlist(options, defaults),
+            distance = ring.get("one_row_probe", {}).get("current_outward_p90_pt")
+            measured = ({"reviewed_outward_p90_pt": distance}
+                        if type(distance) in (int, float) and math.isfinite(distance) and distance >= 0 else {})
+            return {"tested": len(variants), "clean_layouts": len(options), **measured,
+                    "options": _shortlist(options, defaults), "local_typography_excluded": custom_type,
                     "scope": "Temporary text proofs only, with links omitted. Fixed data, weights, layout angles and page "
-                             "size. No detected text overlap, clipping or glyph contact in these options. "
+                             "size. Installed renderer only. Local type edits are absent from these proofs. "
+                             "No detected text overlap, clipping or glyph contact in these options. "
                              "outward_p90_pt measures the 90th percentile of extra name distance from the intended "
                              "track inset. Compare with current_outward_p90_pt and judge letter width separately. "
                              "For a suitable option use configure_membership_chords(changes=...), then render "

@@ -422,6 +422,12 @@ stopifnot(identical(anchor, triangle))
 chain <- c(358, 359, 0, 1, 2)
 two <- pack_item_rays(chain, rep(.6,5), rep(8,5), 160, rep(210,5), 1, paired=TRUE)
 stopifnot(identical(two, c(160,169,160,169,160)))
+# Mixed widths can create unnecessary extra rows with sequential first-fit.
+# A compact assignment exists with the shortest alternate labels kept close.
+span <- c(13, 9, 7, 15, 12, 11, 18)
+travel <- pack_item_rays(1:7, rep(.6,7), span, 160, rep(210,7), 1) - 160
+stopifnot(max(travel) <= 16, min(travel) == 0,
+          all(diff(travel) >= head(span, -1) + 1 | -diff(travel) >= tail(span, -1) + 1))
 # If neither parity fits, the adaptive solution must be retained.
 limit <- c(169,169,190,190,190)
 stopifnot(identical(pack_item_rays(chain, rep(.6,5), rep(8,5), 160, limit, 2, paired=TRUE),

@@ -81,6 +81,34 @@ chordDiagram(tab, group=g, flag = list(secret=z), x==1, link.visible=ok)'''
         path.write_text("chordDiagram(m)")
         self.assertFalse(check(self.work))
 
+    def test_emphasis_advice_requires_observed_mixed_style_and_a_live_guard_in_the_read_excerpt(self):
+        path = self.repo / "plot.R"
+        cond = 'if (x %in% candidates & !str_detect(signs, "private")) col <- 2'
+        body = "chordDiagram(x)\ncircos.text(a, b, x)\n"
+        check = self.registry.plot_calls.emphasis_advice
+        counts = {"positive": 9}
+        facts = {"membership_coverage": {"pdf_label_styles": {"checked_by_class": counts}}}
+        path.write_text(body + cond)
+        self.read(path)
+        self.assertFalse(check(self.work, facts))
+        counts["mixed"] = 2
+        advice = check(self.work, facts)["emphasis_review"]
+        self.assertEqual(advice["mixed_sign_emphasis"], 2)
+        self.assertNotIn("private", str(advice))
+        self.assertFalse(check(self.root / "other", facts))
+        for code in (body + "# " + cond, body + "'" + cond + "'", body + "if (x %in% candidates) k <- 4",
+                     body + "if (!any(x)) q <- 2", "chordDiagram(x)\n" + cond):
+            path.write_text(code)
+            self.read(path)
+            self.assertFalse(check(self.work, facts))
+        path.write_text(body + cond)
+        self.read(path, end_line=2)
+        self.assertFalse(check(self.work, facts))
+        self.read(path)
+        self.assertTrue(check(self.work, facts))
+        path.write_text(body)
+        self.assertFalse(check(self.work, facts))
+
     def test_python_no_execution_and_no_cross_family_or_stale_hints(self):
         source = self.repo / "panels.py"
         source.write_text('raise RuntimeError()\nax.scatter(x,y, alpha=.5, s=4)\nax.set_yscale("log")\n')

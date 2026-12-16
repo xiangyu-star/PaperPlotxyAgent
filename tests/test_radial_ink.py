@@ -53,6 +53,8 @@ class RadialInkTests(unittest.TestCase):
         self.assertEqual(result["examples"], [])
         self.assertEqual(result["one_row_probe"]["hypothetical_contact_pairs"], 1)
         self.assertEqual(result["one_row_probe"]["hypothetical_names_in_contact"], 2)
+        self.assertEqual(result["one_row_probe"]["quarter_inset_contact_pairs"], 1)
+        self.assertEqual(result["one_row_probe"]["quarter_inset_names_in_contact"], 2)
         self.assertNotIn("WWW", str(result))
         self.assertEqual(self.measure(), {k: v for k, v in result.items() if k != "one_row_probe"})
         self.assertNotIn("one_row_probe", probe(dict(slots, absent=(1, 0, 125))))
@@ -62,6 +64,16 @@ class RadialInkTests(unittest.TestCase):
         result = probe(slots)
         self.assertGreater(result["contact_count"], 0)
         self.assertNotIn("one_row_probe", result)
+
+    def test_large_radial_gaps_can_tolerate_partial_but_not_complete_compression(self):
+        self.write("WWW", 240, 154)
+        self.write("MMM", 309, 154)
+        slots = {"WWW": (1, 0, 130.5), "MMM": (1, 0, 130.5)}
+        result = inspect_radial_ink(self.page, pymupdf, self.center,
+                                    row_probe={"slots": slots, "center": self.center})
+        self.assertEqual(result["contact_count"], 0)
+        self.assertEqual(result["one_row_probe"]["quarter_inset_contact_pairs"], 0)
+        self.assertEqual(result["one_row_probe"]["hypothetical_contact_pairs"], 1)
 
     def test_multiple_rotated_spans_in_one_text_paint_are_measured_separately(self):
         self.write("WW", 240, 150)

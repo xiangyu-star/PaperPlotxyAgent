@@ -92,6 +92,38 @@ class LayoutProofs(unittest.TestCase):
         self.assertIn("Local type proofs", brief)
         self.assertIn("Rerender", brief)
 
+    def test_typography_edits_keep_proofs_available_but_never_enter_the_process(self):
+        plot = self.pkg / "plot.R"
+        standard = profile.profile_source(LIB)
+        edited = standard.replace('      if (!nzchar(mark)) next',
+                                  '      if (!nzchar(mark)) next\n      mark <- toupper(mark)\n'
+                                  '      stop("local annotation must not run")')
+        self.assertNotEqual(edited, standard)
+        plot.write_text(edited, encoding="utf8")
+        audit = self.review["text_collision_audit"]
+        audit["radial_capacity"] = {"one_row_probe": {"current_outward_p90_pt": 24.5}}
+        before = self.snapshot()
+
+        def inspect(cmd, **kwargs):
+            p = Path(kwargs["cwd"])
+            self.assertEqual((p / "profile.R").read_text(encoding="utf8"), standard)
+            self.assertNotIn("local annotation", (p / "proof.R").read_text(encoding="utf8"))
+            (p / "valid-1.pdf").touch()
+            return subprocess.CompletedProcess(cmd, 0)
+
+        with patch("tools.membership_trials.run_script", side_effect=inspect) as run, \
+                patch("tools.membership_trials._clean", return_value={"outward_p90_pt": 14}):
+            proofs = self.check()
+            self.assertTrue(proofs["local_typography_excluded"])
+            self.assertEqual(proofs["reviewed_outward_p90_pt"], 24.5)
+            brief = _review_excerpt(json.dumps(dict(self.review, layout_proofs=proofs)))
+            self.assertIn("Custom type edits excluded", brief)
+            self.assertIn("current 24.5 pt", brief)
+            self.assertEqual(before, self.snapshot())
+            plot.write_text(edited.replace("  radius <- min(size)", "  radius <- .8 * min(size)"), encoding="utf8")
+            self.assertFalse(self.check())
+            run.assert_called_once()
+
     def test_projection_and_horizontal_radius_require_reliable_measurements(self):
         samples = {"reference": dict(RIM["reference"], rim_aspect_xy=1.08, horizontal_radius_pct_short_side=33.4),
                    "generated": dict(RIM["generated"], rim_aspect_xy=1., horizontal_radius_pct_short_side=39.5)}

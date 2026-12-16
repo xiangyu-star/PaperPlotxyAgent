@@ -331,6 +331,37 @@ def profile_source(skill: Path) -> str:
     return layout.rstrip() + "\n\n" + _read(ref/"signed-profile.R", 65536)
 
 
+def same_chord_geometry(plot, profile):
+    """Allow editable type helpers, label placement and annotation formatting.
+
+    This check never evaluates the R file. Require the original reader,
+    layout, ribbons, emitters and entry points, then leave the file untouched.
+    This is a compatibility check for local tools, not an execution boundary
+    or proof of the script's behaviour. The full PDF still requires review.
+    """
+    if plot == profile:
+        return True
+    def fixed_parts(text):
+        text = "\n".join(line for line in text.split("\n") if not line.startswith("  #"))
+        pieces = []
+        # The only omitted ranges implement typography. Require the same
+        # boundaries, in the same order, exactly once.
+        for start, stop in (
+                ("angle_pad <- function(", "plot_signed_layout <- function("),
+                ("  measured <- vapply(seq_along(item_size),", "  item_end <- anchors +"),
+                ("  if (p$show_marks) {\n", "  banks <- list(which(s$source > 0")):
+            if text.count(start) != 1 or text.count(stop) != 1:
+                return None
+            left, _, tail = text.partition(start)
+            if stop not in tail:
+                return None
+            pieces.append(left)
+            text = tail[tail.index(stop):]
+        return (*pieces, text)
+    expected = fixed_parts(profile)
+    return expected is not None and fixed_parts(plot) == expected
+
+
 def radial_label_source(skill: Path) -> str:
     """Share the tested packing code with independently written base-R backends."""
     ref = skill / "references"

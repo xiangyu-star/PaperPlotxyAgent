@@ -164,13 +164,19 @@ pack_item_rays <- function(a, half, width, base, limit, gap, paired = FALSE) {
         next
       }
     }
+    # When every second label can stay near the rim, a sequential first-fit
+    # pass may still create a third row. Try both alternations, using the
+    # actual local widths and the full conflict graph, including the seam.
+    odd <- along %% 2L == 1L
     plans <- lapply(list(along, rev(along), order(limit[ix] - width[ix]),
-                         order(-width[ix]), order(width[ix]), order(-half[ix])), fit)
+                         order(-width[ix]), order(width[ix]), order(-half[ix]),
+                         c(along[odd], along[!odd]), c(along[!odd], along[odd])), fit)
     score <- vapply(plans, function(r) {
       end <- r + width[ix]
-      c(max(0, end - limit[ix]), max(end), sum(r))
-    }, numeric(3))
-    best <- order(score[1L, ], score[2L, ], score[3L, ])[1L]
+      travel <- r - base[ix]
+      c(max(0, end - limit[ix]), max(travel), sum(travel), max(end))
+    }, numeric(4))
+    best <- order(score[1L, ], score[2L, ], score[3L, ], score[4L, ])[1L]
     result[ix] <- plans[[best]]
   }
   result
