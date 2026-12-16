@@ -125,6 +125,20 @@ class LayoutProofs(unittest.TestCase):
             self.assertFalse(self.check())
             run.assert_called_once()
 
+    def test_row_assignment_and_font_width_are_independent_at_fixed_point_size(self):
+        proof = {"clipped_count": 1, "clipped_ink_pt": [{"text": "Low B", "edges": {"bottom": .4}}]}
+        for layout in ("packed", "paired", "packed_narrow", "paired_narrow", "aligned"):
+            current = dict(self.defaults, item_layout=layout)
+            options = _variants(current, RIM)
+            self.assertLessEqual(len(options), 6)
+            same = {p.get("item_layout", layout) for p in options if "item_pt" not in p}
+            self.assertEqual(same, {"packed", "paired", "packed_narrow", "paired_narrow"})
+            headings = _title_variants(current, proof)
+            self.assertLessEqual(len(headings), 6)
+            tested = {p.get("item_layout", layout) for p in headings}
+            self.assertTrue({layout, "packed_narrow", "paired_narrow"} <= tested)
+            self.assertTrue(tested & {"packed", "paired", "aligned"})
+
     def test_projection_and_horizontal_radius_require_reliable_measurements(self):
         samples = {"reference": dict(RIM["reference"], rim_aspect_xy=1.08, horizontal_radius_pct_short_side=33.4),
                    "generated": dict(RIM["generated"], rim_aspect_xy=1., horizontal_radius_pct_short_side=39.5)}
@@ -148,6 +162,10 @@ class LayoutProofs(unittest.TestCase):
         self.assertIs(_shortlist([compact, tied], self.defaults)[0], tied)
         close = dict(regular, outward_p90_pt=15.0)
         self.assertIs(_shortlist([compact, close], self.defaults)[0], close)
+        packed = dict(compact, changes={"item_layout": "packed_narrow", "item_pt": 4.7})
+        self.assertIs(_shortlist([packed, close], self.defaults)[0], close)
+        closer = dict(packed, outward_p90_pt=12.8)
+        self.assertEqual(_shortlist([compact, closer, regular], self.defaults), [closer, regular])
         unknown = dict(missing, outward_p90_pt=float("nan"))
         self.assertIs(_shortlist([unknown, regular], self.defaults)[0], regular)
 
@@ -278,6 +296,22 @@ class LayoutProofs(unittest.TestCase):
             self.assertEqual(tried, {self.work})
             self.assertFalse(check("complete", 1))
             run.assert_called_once()
+
+    @unittest.skipUnless(importlib.util.find_spec("pymupdf"), "PDF required")
+    def test_an_embedded_narrow_heading_cannot_substitute_for_narrow_names(self):
+        path = self.pkg / "example_output/preview.pdf"
+        def trace(word, size):
+            return {"font": "LiberationSansNarrow", "size": size, "chars": [(ord(c),) for c in word]}
+        with patch("pymupdf.open") as reader, patch("tools.membership_trials.audit_pdf_text_collisions",
+                                                    return_value={}) as audit:
+            page = reader.return_value.__enter__.return_value[0]
+            runs = [trace("Low B", 9)] + [trace("Name" + str(i), 4.2) for i in range(287)]
+            page.get_texttrace.return_value = runs
+            self.assertFalse(_clean(path, 288, True, narrow_title_pt=9))
+            audit.assert_not_called()
+            runs.append(trace("Name287", 4.2))
+            self.assertFalse(_clean(path, 288, True, narrow_title_pt=9))
+            audit.assert_called_once_with(path)
 
     def test_incomplete_ink_coverage_or_a_single_displaced_name_disqualifies_a_proof(self):
         coverage = {"input_items": 288, "names_matched_in_pdf": 288, "angular_alignment": {

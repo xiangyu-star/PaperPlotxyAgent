@@ -192,9 +192,9 @@ def _parameters(settings):
     add("item_color", "#7F7F7F", "Ordinary item text color", "普通成员名称颜色")
     add("item_face", 3, "Font face, from 1 plain to 4 bold italic", "字体样式，1 至 4 依次为常规、粗体、斜体、粗斜体", face)
     add("item_space_pt", .12, "Additional tangential spacing for item labels in pt", "成员名称切向附加间距，单位为 pt", pt)
-    add("item_layout", "packed", "Fixed bearings with adaptive, aligned, paired or narrow paired rows",
-        "保持成员角度，选择自适应错排、同一基线、双排或窄体双排",
-        choices=("packed", "aligned", "paired", "paired_narrow"))
+    add("item_layout", "packed", "Keep bearings fixed. Align labels or use adaptive or paired rows in regular or narrow type",
+        "保持成员角度，选择同一基线、自适应错排或双排。后两种可选窄体",
+        choices=("packed", "aligned", "paired", "paired_narrow", "packed_narrow"))
     add("item_row_gap_pt", 2.4, "Minimum gap between staggered rows in pt", "错行排布时两行之间的最小径向间隔，单位为 pt", pt)
     add("item_pad_pt", 2.1, "Clearance outside the last track in pt", "成员名称与最外侧色带的间距，单位为 pt", pt)
     add("item_upright", True, "Turn left-side item text toward the reader", "自动翻转左侧成员名称的阅读方向")

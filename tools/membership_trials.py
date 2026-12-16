@@ -53,6 +53,9 @@ for (i in seq_along(patch)) try(draw(i), silent = TRUE)
 '''
 
 
+_NARROW_ROWS = ("paired_narrow", "packed_narrow")
+
+
 def _variants(defaults, fidelity):
     """Change presentation only. A measured rim can correct framing, never sector weights."""
     radius = defaults["body_radius"]
@@ -74,16 +77,23 @@ def _variants(defaults, fidelity):
     choices = []
     # Compare at the present size first. A larger proof is useful when the
     # nominal size looks small after equal-width scaling. Never reduce type.
-    for pt in dict.fromkeys((size, max(size, min(5.2, round(size * 1.12, 2))))):
-        for mode in ("packed", "paired", "paired_narrow"):
-            proposed = {"body_radius": radius, "body_aspect": aspect, "item_layout": mode, "item_pt": pt,
-                        "accent_pt": round(defaults["accent_pt"] + pt - size, 3)}
-            # Compare assignments with the same radial clearance. A large
-            # inherited gap can otherwise dominate a difference in packing.
-            proposed["item_row_gap_pt"] = round(min(defaults["item_row_gap_pt"], pt / 4), 2)
-            patch = {key: v for key, v in proposed.items() if defaults.get(key, 1.) != v}
-            if patch and patch not in choices:
-                choices.append(patch)
+    larger = max(size, min(5.2, round(size * 1.12, 2)))
+    # Compare both row assignments at the same width before changing size.
+    # Keep the existing six-proof budget and include a full-width alternative.
+    variants = [(size, mode) for mode in ("packed", "paired", *_NARROW_ROWS)]
+    if larger > size:
+        variants.extend((larger, mode) for mode in ("paired", "packed_narrow", "paired_narrow", "packed"))
+    for pt, mode in variants:
+        if len(choices) == 6:
+            break
+        proposed = {"body_radius": radius, "body_aspect": aspect, "item_layout": mode, "item_pt": pt,
+                    "accent_pt": round(defaults["accent_pt"] + pt - size, 3)}
+        # Compare assignments with the same radial clearance. A large
+        # inherited gap can otherwise dominate a difference in packing.
+        proposed["item_row_gap_pt"] = round(min(defaults["item_row_gap_pt"], pt / 4), 2)
+        patch = {key: v for key, v in proposed.items() if defaults.get(key, 1.) != v}
+        if patch and patch not in choices:
+            choices.append(patch)
     return choices
 
 
@@ -103,8 +113,9 @@ def _title_variants(defaults, audit):
     choices = []
     # Test the same weight first, then the other weight of that face.
     # A compact heading can coexist with regular-width member names.
+    modes = list(dict.fromkeys((defaults["item_layout"], *_NARROW_ROWS, "packed")))[:3]
     for face in (5 + style, 5 + (style ^ 1)):
-        for mode in dict.fromkeys((defaults["item_layout"], "paired_narrow", "packed")):
+        for mode in modes:
             proposed = {"item_layout": mode, "title_face": face}
             patch = {k: v for k, v in proposed.items() if v != defaults[k]}
             if patch:
@@ -187,12 +198,19 @@ def _clean(path: Path, expected: int, narrow: bool, *, narrow_title_pt=None):
     if narrow or narrow_title_pt:
         import pymupdf
         with pymupdf.open(path) as doc:
-            if not any("LiberationSansNarrow" in font[3] for font in doc[0].get_fonts()):
+            runs = [run for run in doc[0].get_texttrace() if "LiberationSansNarrow" in run["font"]]
+            if not runs:
                 return None
-            if narrow_title_pt and not any("LiberationSansNarrow" in run["font"]
-                                           and abs(run["size"] - narrow_title_pt) < .01
-                                           for run in doc[0].get_texttrace()):
+            if narrow_title_pt and not any(abs(run["size"] - narrow_title_pt) < .01 for run in runs):
                 return None
+            # A narrow title alone cannot establish that the device used
+            # the requested member font. Check the names actually painted.
+            if narrow:
+                members = backend._read(path.parent.parent / "example_input/members.tsv").splitlines()[1:]
+                names = {row.split("\t", 1)[0] for row in members}
+                painted = {"".join(chr(g[0]) for g in run["chars"]) for run in runs}
+                if len(names) != expected or not names.issubset(painted):
+                    return None
     audit = audit_pdf_text_collisions(path)
     match = audit.get("membership_coverage", {})
     rays = match.get("angular_alignment", {})
@@ -221,7 +239,7 @@ def _shortlist(options, defaults):
         return row["changes"].get("item_pt", defaults["item_pt"])
 
     def narrow(row):
-        return row["changes"].get("item_layout", defaults["item_layout"]) == "paired_narrow"
+        return row["changes"].get("item_layout", defaults["item_layout"]) in _NARROW_ROWS
 
     def distance(row):
         value = row.get("outward_p90_pt")
@@ -366,7 +384,7 @@ def blocked_layout_trials(work: Path, skill: Path, review: dict, rscript: str, e
                     json.dumps({**settings, "parameters": current}, allow_nan=False), encoding="utf8")
                 mode = patch.get("item_layout", defaults["item_layout"])
                 narrow_title = patch.get("title_face", defaults["title_face"]) > 4
-                evidence = _clean(proof, count, mode == "paired_narrow",
+                evidence = _clean(proof, count, mode in _NARROW_ROWS,
                                   narrow_title_pt=defaults["title_pt"] if narrow_title else None)
                 if evidence:
                     options.append({"changes": patch, **evidence})

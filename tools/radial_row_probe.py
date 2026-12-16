@@ -5,6 +5,7 @@ score or a claim that these are the only possible label positions.
 """
 from __future__ import annotations
 
+from collections import deque
 import math
 from pathlib import Path
 import time
@@ -125,6 +126,35 @@ def _local_clearance(rows, moves, deadline):
             "both_contacts": both}
 
 
+def _disjoint_pairs(pairs):
+    """Lower bound on how many distinct masks cannot stay at these exact positions.
+
+    A name can touch many neighbours. Count only pairs without any shared
+    endpoint. Take leaves first to avoid undercounting long runs of names.
+    This is a matching, not a claim of a globally optimal packing.
+    """
+    edges = {}
+    for i, j in pairs:
+        edges.setdefault(i, set()).add(j)
+        edges.setdefault(j, set()).add(i)
+    leaves = deque(i for i, adj in edges.items() if len(adj) == 1)
+    count = 0
+    while edges:
+        i = leaves.popleft() if leaves else next(iter(edges))
+        if i not in edges:
+            continue
+        j = min(edges[i])
+        for label in (i, j):
+            for other in edges.pop(label, ()):
+                edges[other].remove(label)
+                if not edges[other]:
+                    del edges[other]
+                elif len(edges[other]) == 1:
+                    leaves.append(other)
+        count += 1
+    return count
+
+
 def measure_single_row(rows, probe, scale, contacts):
     """Align inner ink edges, keeping the local baseline direction and the exact label mask."""
     if not probe:
@@ -174,16 +204,17 @@ def measure_single_row(rows, probe, scale, contacts):
             stationary.append((x, y, mask))
         if not slots or len(shifted) != len(slots) or sum(abs(v) <= 1.5 for v in offsets) * 10 < len(slots):
             return {}
-        result = contacts(list(shifted.values()), deadline, (cx, cy))
+        pairs = []
+        result = contacts(list(shifted.values()), deadline, (cx, cy), pairs=pairs)
         if result is None:
             return {}
         count, _, groups = result
-        local = {}
+        local = {"disjoint_baseline_pairs": _disjoint_pairs(pairs)} if len(pairs) == count else {}
         if max(offsets) > 2:
             packed = contacts(closer, deadline, (cx, cy))
             if packed is not None:
-                local = {"quarter_inset_contact_pairs": packed[0],
-                         "quarter_inset_names_in_contact": packed[2].get("contacted_spans", 0)}
+                local.update(quarter_inset_contact_pairs=packed[0],
+                             quarter_inset_names_in_contact=packed[2].get("contacted_spans", 0))
         if single := _local_clearance(stationary, moves, deadline):
             local["individual_insets_from_4pt"] = single
         if "declared_inset_pt" in probe:

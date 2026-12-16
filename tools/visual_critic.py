@@ -791,6 +791,11 @@ def critique_figure_pair(
                 "Many hypothetical contacts can explain a stagger when this input is denser than the paper. "
                 "Judge excess radial travel, uneven spacing, legibility and attachment to the correct cell. "
                 "Do not require a single row in spite of measured contacts. No particular arrangement is proven optimal.")
+            if capacity["one_row_probe"].get("disjoint_baseline_pairs"):
+                user_prompt += (
+                    " disjoint_baseline_pairs counts hypothetical contact pairs sharing no name. At least "
+                    "that many names must depart from that exact common baseline at these bearings and "
+                    "glyph shapes. This bound says nothing about how far, or which individual names.")
             if "quarter_inset_contact_pairs" in capacity["one_row_probe"]:
                 user_prompt += (
                     "\nquarter_inset_contact_pairs tests a second hypothetical layout, moving each name toward "

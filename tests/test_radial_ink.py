@@ -10,7 +10,7 @@ import numpy as np
 from PIL import Image
 
 from tools.pdf_text_audit import render_text_collision_grid
-from tools.radial_row_probe import _local_clearance, _shift
+from tools.radial_row_probe import _disjoint_pairs, _local_clearance, _shift
 from tools.text_clip import inspect_radial_ink
 
 
@@ -53,6 +53,8 @@ class RadialInkTests(unittest.TestCase):
         self.assertEqual(result["examples"], [])
         self.assertEqual(result["one_row_probe"]["hypothetical_contact_pairs"], 1)
         self.assertEqual(result["one_row_probe"]["hypothetical_names_in_contact"], 2)
+        self.assertEqual(result["one_row_probe"]["disjoint_baseline_pairs"], 1)
+        self.assertNotIn("disjoint_baseline_pairs", result)
         self.assertEqual(result["one_row_probe"]["quarter_inset_contact_pairs"], 1)
         self.assertEqual(result["one_row_probe"]["quarter_inset_names_in_contact"], 2)
         self.assertEqual(result["one_row_probe"]["individual_insets_from_4pt"],
@@ -66,6 +68,13 @@ class RadialInkTests(unittest.TestCase):
         result = probe(slots)
         self.assertGreater(result["contact_count"], 0)
         self.assertNotIn("one_row_probe", result)
+
+    def test_disjoint_contacts_bound_separate_moves_in_paths_cycles_and_stars(self):
+        self.assertEqual(_disjoint_pairs([]), 0)
+        self.assertEqual(_disjoint_pairs([(1, 2), (0, 1), (2, 3)]), 2)
+        self.assertEqual(_disjoint_pairs([(0, n) for n in range(1, 9)]), 1)
+        self.assertEqual(_disjoint_pairs([(0, 2), (1, 2), (3, 4), (0, 1)]), 2)
+        self.assertEqual(_disjoint_pairs([(i, (i + 1) % 48) for i in range(48)]), 24)
 
     def test_large_radial_gaps_can_tolerate_partial_but_not_complete_compression(self):
         self.write("WWW", 240, 154)

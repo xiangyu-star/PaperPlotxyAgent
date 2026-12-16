@@ -220,7 +220,7 @@ def _packed_ink(m, text, ctm, params, box, clip):
     return left, area.y0, np.packbits(mask, axis=1)
 
 
-def _contacts(rows, deadline, center):
+def _contacts(rows, deadline, center, *, pairs=None):
     """Sweep along x and compare only the common area of nearby masks."""
     count = 0
     examples = []
@@ -246,6 +246,8 @@ def _contacts(rows, deadline, center):
             if common.any():
                 pixels = int(_BIT_COUNTS[common].sum())
                 count += 1
+                if pairs is not None and len(pairs) < 8192:
+                    pairs.append((i, j))
                 # Locate only the common bytes (at most half a point of
                 # horizontal padding), without unpacking the entire mask.
                 cols = np.flatnonzero(common.any(axis=0))

@@ -368,7 +368,8 @@ plot_signed_layout <- function(layout, data, p, palette, titles) {
   item_col[item_high & plus & minus] <- p$mixed_accent
   # Measure and draw in the same device font. Cairo may substitute a local
   # face. Restore the document family for marks, axes and source titles.
-  if (p$item_layout == "paired_narrow") par(family = "Liberation Sans Narrow")
+  narrow_items <- p$item_layout %in% c("paired_narrow", "packed_narrow")
+  if (narrow_items) par(family = "Liberation Sans Narrow")
   measured <- vapply(seq_along(item_size), function(i) {
     label_metrics(rownames(data$x)[i], item_size[i], item_face[i])
   }, c(width = 0, height = 0))
@@ -444,7 +445,7 @@ plot_signed_layout <- function(layout, data, p, palette, titles) {
     label(item_angle[j], anchors[j], rownames(data$x)[j], item_size[j],
           item_col[j], item_face[j], p$item_upright)
   }
-  if (p$item_layout == "paired_narrow") par(family = p$font_family)
+  if (narrow_items) par(family = p$font_family)
   if (p$show_marks) {
     for (g in seq_along(layout$groups)) {
       rows <- layout$groups[[g]]
