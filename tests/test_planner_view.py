@@ -15,6 +15,8 @@ from agent.step_budget import StepBudget
 from providers.llm_provider import APIError, QuotaExhausted
 from providers.openai_provider import OpenAIProvider
 from tools.planner_view import checkpoint_overviews, downloaded_overview, prepare_source_panel, preview_message, unique_overview
+from tools.planner_view import review_detail
+from tools.visual_candidates import archive_candidate
 
 
 def reply(status=200, text=""):
@@ -47,6 +49,80 @@ class PlannerViewTests(unittest.TestCase):
     def plan(self, choice="auto"):
         return self.agent._request_plan(messages=self.messages, tool_choice=choice,
                                         tools=[{"type": "function", "function": {"name": "draw"}}])
+
+    def blocked_detail(self):
+        package = self.case / "package"
+        (package / "example_input").mkdir()
+        for name in ("example_input/file.tsv", "main.R", "plot.R", "backend_contract.json"):
+            (package / name).write_text(name)
+        pdf = self.gen.with_suffix(".pdf")
+        pdf.write_bytes(b"test pdf")
+        files = {p.relative_to(package).as_posix(): sha256(p.read_bytes()).hexdigest()
+                 for p in (self.gen, self.ref, pdf)}
+        review = {"ok": True, "round_index": 1, "reference_extent": "complete",
+                  "verdict": "NEEDS_REFINEMENT", "reviewed_files": files, "artifacts": {},
+                  "blocking_defects": [{"category": "labels_and_typography"}]}
+        folder = self.case / "_work/visual_audit/round_1"
+        folder.mkdir(parents=True)
+        review.update(archive_candidate(package, folder, review))
+        for name in ("perimeter_grid", "text_collision_grid", "hotspot_grid"):
+            path = folder / (name + ".png")
+            Image.new("RGB", (512, 280), "green").save(path)
+            review["artifacts"][name] = str(path)
+        return review
+
+    def test_blocked_pair_shows_original_detail_once_on_a_normal_planning_call(self):
+        review = self.blocked_detail()
+        self.agent._pending_detail = review_detail(self.case, review)
+        self.assertEqual(self.agent._pending_detail.kind, "perimeter_grid")
+        Image.new("RGB", (80, 80), "red").save(review["artifacts"]["perimeter_grid"])
+        with patch.object(self.agent.provider, "chat_with_tools") as plan:
+            self.plan()
+            self.assertIn("刚生成", str(plan.call_args.kwargs["planner_preview"]))
+            self.plan("none")
+            self.assertNotIn("planner_preview", plan.call_args.kwargs)
+            self.plan()
+            parts = plan.call_args.kwargs["planner_preview"]["content"]
+            self.assertIn("本稿评审局部", parts[0]["text"])
+            with Image.open(BytesIO(base64.b64decode(parts[1]["image_url"].split(",")[1]))) as im:
+                self.assertEqual(im.size, (512, 280))
+                self.assertGreater(im.getpixel((12, 14))[1], 108)
+            self.agent._pending_detail = review_detail(self.case, review)
+            self.plan()
+            self.assertNotIn("planner_preview", plan.call_args.kwargs)
+        self.assertEqual(len(self.agent._shown_details), 1)
+        self.assertEqual(len(self.agent._shown_pairs), 1)
+        self.assertEqual(self.agent._budget.events[-1]["event"], "review_detail_perimeter_grid")
+        self.assertNotIn("base64,", repr(self.agent._budget.events))
+
+    def test_detail_never_inherits_an_old_job_or_unverified_artifact(self):
+        review = self.blocked_detail()
+        for patch0 in ({"ok": False}, {"reused_review": True}, {"blocking_defects": []},
+                       {"verdict": "PASS"}, {"reference_extent": "uncertain"}, {"round_index": 9},
+                       {"artifacts": {"perimeter_grid": str(self.ref)}},
+                       {"reviewed_files": {**review["reviewed_files"], "example_output/preview.pdf": "other"}}):
+            self.assertIsNone(review_detail(self.case, {**review, **patch0}))
+        grid = review_detail(self.case, review)
+        shown, used = set(), set()
+        self.assertIsNone(grid.message(self.case, shown, used, responses=False))
+        preview_message(self.case, shown, responses=False)
+        self.assertIsNone(grid.message(self.case.parent, shown, used, responses=False))
+        self.assertIsNone(grid.message(self.case, shown, {1, 2, 3}, responses=False))
+        for name in ("main.R", "plot.R", "backend_contract.json", "example_input/file.tsv",
+                     "example_output/preview.png", "example_output/preview.pdf", "figure_ref/original_figure.png"):
+            path = self.case / "package" / name
+            original = path.read_bytes()
+            path.write_bytes(original + b"changed")
+            self.assertIsNone(grid.message(self.case, shown, used, responses=False))
+            path.write_bytes(original)
+        self.assertFalse(used)
+        self.assertEqual(grid.message(self.case, shown, used, responses=False)["content"][1]["type"], "image_url")
+        del review["artifacts"]["perimeter_grid"]
+        self.assertEqual(review_detail(self.case, review).kind, "text_collision_grid")
+        review["blocking_defects"] = [{"category": "color_palette_and_opacity"}]
+        self.assertEqual(review_detail(self.case, review).kind, "hotspot_grid")
+        review["blocking_defects"] = [{"category": "reference_extent"}]
+        self.assertIsNone(review_detail(self.case, review))
 
     def test_trial_preview_is_one_shot_and_never_uses_active_pair_quota(self):
         preview = self.case / "_work/membership_trial/package/example_output/preview.png"

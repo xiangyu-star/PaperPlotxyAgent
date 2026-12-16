@@ -59,8 +59,9 @@ from tools.notebook_report_renderer import (
 )
 from tools.repo_checkout import checkout, checkout_info
 from tools.repo_scanner import figure_filename_token, figure_key, find_figure, scan_repository
-from tools.planner_view import (checkpoint_overviews, downloaded_overview, drawing_overview, measurement_message, prepare_source_panel, preview_message,
-                                reference_message, source_panel_message, unique_overview)
+from tools.planner_view import (checkpoint_overviews, downloaded_overview, drawing_overview, measurement_message,
+                                prepare_source_panel, preview_message, reference_message, review_detail,
+                                source_panel_message, unique_overview)
 from tools.source_document import prepare_source_pdf
 from tools.published_panel import LABEL_FIELDS, measure_panel, pdf_labels
 from tools.parameter_bindings import r_lookup_hints
@@ -426,7 +427,6 @@ def build_default_registry(
     jobs_root = (root / "jobs").resolve()
     registry = ToolRegistry()
     bridge = BackendSkillBridge(root)
-    render_sources = registry.render_sources
     _vision_provider_holder: list[OpenAIProvider | None] = [provider]
 
     def _preview_disabled() -> bool:
@@ -1073,7 +1073,7 @@ def build_default_registry(
                 "Pass circlize angular coordinates unchanged. Convert clockwise bearings from top once with "
                 "(90 - bearing) %% 360. Radius is in plot units, sizes and clearances in points. "
                 "Supply one group and one mark per name, repeating a group's symbol.")
-        if registry.active_work and render_sources.changed(_active_case() / "package", edited=target):
+        if registry.active_work and registry.render_sources.changed(_active_case() / "package", edited=target):
             result["preview_notice"] = (
                 "This script differs from the last default render. Finish related edits together, "
                 "then run the default main entry before reviewing the revised PNG and PDF.")
@@ -1508,7 +1508,7 @@ def build_default_registry(
             snapshot = (table_stamps(work, panel_folders=bool(family))
                         if work and sp.is_relative_to(work) else None)
             duration = min(max(int(timeout_seconds), 5), 300)
-            render_sources.begin_script(sp)
+            registry.render_sources.begin_script(sp)
             started = time.monotonic()
             proc = run_script(
                 cmd,
@@ -1561,7 +1561,7 @@ def build_default_registry(
                             registry.pending_chord_layout = None
             if not proc.returncode and current_preview and current_preview != previous_preview:
                 pdf = current_preview[0]
-                render_sources.remember(pdf.parent.parent, default_entry=sp if wd == sp.parent and not args else None)
+                registry.render_sources.remember(pdf.parent.parent, default_entry=sp if wd == sp.parent and not args else None)
                 diagnostics["render_command_seconds"] = round(elapsed, 2)
                 if elapsed >= 60:
                     diagnostics["replay_hint"] = (
@@ -2141,7 +2141,7 @@ def build_default_registry(
                 pass
         assets = (gen_p, gen_p.with_suffix(".pdf"), ref_p)
         if (registry.active_work is not None and gen_p == _active_case() / "package" / PREVIEW_PNG
-                and (changed := render_sources.changed(gen_p.parent.parent))):
+                and (changed := registry.render_sources.changed(gen_p.parent.parent))):
             return {"ok": False, "failure_kind": "outdated_default_render", "changed": changed,
                     "next_action": "The saved PNG and PDF still belong to the earlier implementation. "
                                    "Run the current default main entry once, then review the resulting pair. "
@@ -3545,6 +3545,8 @@ class ReActToolAgent:
         self._budget = None
         self._case = None
         self._shown_pairs = set()
+        self._shown_details = set()
+        self._pending_detail = None
         self._shown_trials = set()
         self._trial_pending = False
         self._shown_references = set()
@@ -3579,6 +3581,11 @@ class ReActToolAgent:
             else:
                 preview = preview_message(Path(self._case), self._shown_pairs, responses=responses)
                 event = "planner_preview_attempt"
+                if not preview and self._pending_detail:
+                    detail, self._pending_detail = self._pending_detail, None
+                    preview = detail.message(Path(self._case), self._shown_pairs, self._shown_details,
+                                             responses=responses)
+                    event = "review_detail_" + detail.kind
                 if not preview and self._trial_pending:
                     self._trial_pending = False
                     preview = preview_message(Path(self._case), self._shown_trials, responses=responses, trial=True)
@@ -3770,6 +3777,8 @@ class ReActToolAgent:
             event["outcome"] = "review_unavailable"
             return
         fresh = budget.fresh_review(review)
+        if fresh:
+            self._pending_detail = review_detail(case, review)
         budget.observe_layout(review)
         event["round"] = review.get("round_index")
         event["outcome"] = review.get("convergence_status")
@@ -4073,6 +4082,7 @@ class ReActToolAgent:
                             guidance += ("视觉评审执行完毕，图仍未通过。优先解决 blocking_defects 后重画并复核。"
                                         "不要开始编写手册或交付审计。")
                         if fresh_review:
+                            self._pending_detail = review_detail(self._case, outcome)
                             budget.last_completed_check = budget.used
                             pending_revision = None
                             if outcome.get("blocking_defects"):
@@ -4406,6 +4416,8 @@ class ReActToolAgent:
         if isinstance(self.provider, OpenAIProvider):
             self.provider.start_usage_window(max_reported_tokens)
         self._shown_pairs.clear()
+        self._shown_details.clear()
+        self._pending_detail = None
         self._shown_trials.clear()
         self._trial_pending = False
         self._shown_references.clear()
@@ -4420,6 +4432,7 @@ class ReActToolAgent:
         outline = {}
         if isinstance(self.registry, ToolRegistry):
             self.registry._paper_evidence.clear()
+            self.registry.render_sources = RenderSources()
             self.registry.pending_chord_layout = None
             self.registry.resolved_citation.clear()
             self.registry.discovery_status = ""
@@ -4698,8 +4711,10 @@ class ReActToolAgent:
                 if last["status"] != "completed":
                     break
         finally:
+            self._pending_detail = None
             if isinstance(self.registry, ToolRegistry):
                 self.registry._paper_evidence.clear()
+                self.registry.render_sources = RenderSources()
                 self.registry.pending_chord_layout = None
                 self.registry.resolved_citation.clear()
                 self.registry.discovery_status = ""
