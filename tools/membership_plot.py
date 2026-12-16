@@ -19,6 +19,20 @@ _FIELDS = ("source_keys", "positive_titles", "negative_titles", "positive_colors
 _KEY = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,31}$")
 _COLOR = re.compile(r"^#[A-Fa-f0-9]{6}$")
 
+# Keep stable configuration identifiers separate from headings in the two manuals.
+_GROUP_TITLES = {
+    "canvas": ("画布与图形位置", "Canvas and Placement"),
+    "sources": ("来源扇区与配色", "Source Sectors and Colors"),
+    "links": ("弦带样式与叠放顺序", "Ribbon Style and Drawing Order"),
+    "item_grid": ("成员分格", "Member Cells"),
+    "tracks": ("分组轨道", "Group Tracks"),
+    "item_labels": ("成员名称与强调样式", "Member Labels and Emphasis"),
+    "pattern_marks": ("组合标记", "Group Annotations"),
+    "source_titles": ("来源标题", "Source Headings"),
+    "axis": ("计数轴与刻度线", "Count Axes and Tick Marks"),
+    "tick_labels": ("刻度文字", "Tick Labels"),
+}
+
 
 def schema():
     fields = {
@@ -695,6 +709,8 @@ def prepare(package: Path, skill: Path, settings=None, changes=None):
         contract.pop("plotxy_soft_palette", None)
         contract.update(
             source_keys=keys, parameters=params, bearing_anchor=settings.get("bearing_anchor", "center"),
+            parameter_group_titles={lang: {k: titles[i] for k, titles in _GROUP_TITLES.items()}
+                                    for i, lang in enumerate(("cn", "en"))},
             routine_input=[
                 {"path": "example_input/members.tsv", "role": "signed_membership", "required": True,
                  "columns": ["item", *keys], "optional_columns": ["emphasis", "mark", *("rank." + k for k in keys)]},

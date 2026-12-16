@@ -209,6 +209,50 @@ def only_table_content(node, table):
     )
 
 
+def parameter_heading_issues(doc, locale, contract):
+    """Check displayed group names and membership only when the contract declares them."""
+    if "parameter_group_titles" not in contract:
+        return []
+    prefix = f"{locale} chapter 6: "
+    try:
+        groups = {}
+        for param in contract["parameters"]:
+            groups.setdefault(param["group"], []).append(param["name"])
+        headings = contract["parameter_group_titles"][locale]
+        if not isinstance(headings, dict) or not groups or set(headings) != set(groups):
+            raise ValueError
+        names = {}
+        for key, value in headings.items():
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError
+            name = " ".join(value.split())
+            if name in names:
+                raise ValueError
+            names[name] = groups[key]
+    except (KeyError, TypeError, ValueError):
+        return [prefix + "supply one distinct plain-text title per group in parameter_group_titles." + locale]
+    chapters = doc.select(".section.level1")
+    if len(chapters) != 14:
+        return []  # The structure check explains incomplete reports.
+    issues = []
+    for index, section in enumerate(chapters[5].select(":scope > .section.level2"), 1):
+        heading = text(section.find("h2", recursive=False)).removeprefix(f"6.{index} ")
+        expected = names.pop(heading, None)
+        if expected is None:
+            issues.append(prefix + f"check the localized heading for 6.{index} against parameter_group_titles.{locale}")
+            continue
+        try:
+            panel = section.select_one("pre[data-parameter-rows]")
+            rows = json.loads(panel["data-parameter-rows"])
+            if sorted(r[0] for r in rows) != sorted(expected):
+                raise ValueError
+        except (TypeError, KeyError, IndexError, ValueError, RecursionError):
+            issues.append(prefix + f"parameter names under 6.{index} differ from its declared group")
+    if names:
+        issues.append(prefix + f"{len(names)} declared group heading(s) missing")
+    return issues
+
+
 def audit_structure(doc, locale, titles, language, nested=REFERENCE_NESTED, *, package=None):
     """Return report structure defects without loading JavaScript or running report sources."""
     issues = []
@@ -442,12 +486,21 @@ def audit_structure(doc, locale, titles, language, nested=REFERENCE_NESTED, *, p
     return issues
 
 
+def check_contents_titles(entries, headings, locale):
+    """Compare the actual numbered navigation text, including dynamically inserted R headings."""
+    require(len(entries) == len(headings), f"{locale}: contents navigation does not match the numbered sections")
+    for entry, heading in zip(entries, headings):
+        label = " ".join(entry.split())
+        target = " ".join(heading.split())
+        require(label == target, f"{locale}: contents entry {label!r} must match heading {target!r}")
+
+
 def audit_browser_layout(page, chapters, locale):
     contents = page.locator(".of-report-contents")
     require(contents.count() == 1, f"{locale}: missing contents navigation")
     toc_items = contents.locator(".tocify-item")
-    expected = chapters.count() + page.locator(".section.level1 > .section.level2").count()
-    require(toc_items.count() == expected, f"{locale}: contents navigation does not match the numbered sections")
+    headings = page.locator(".section.level1 > h1, .section.level1 > .section.level2 > h2")
+    check_contents_titles(toc_items.all_text_contents(), headings.all_text_contents(), locale)
 
     typography = (
         ("body", {"fontSize": "14px", "lineHeight": "24.5px"}),
@@ -521,7 +574,8 @@ def audit(package, reference=None, browser_path=None, static_only=False):
     outlines = {}
     language = "python" if (package / "main.py").is_file() else "r"
     contract_path = package / "backend_contract.json"
-    identity = json.loads(contract_path.read_bytes()).get("package_identity") if contract_path.is_file() else None
+    contract = json.loads(contract_path.read_bytes()) if contract_path.is_file() else {}
+    identity = contract.get("package_identity")
     stem = identity.get("manual_stem") if isinstance(identity, dict) else None
     for locale in ("cn", "en"):
         matches = list(package.glob(f"*_{locale}.html"))
@@ -543,6 +597,7 @@ def audit(package, reference=None, browser_path=None, static_only=False):
                       .replace("plot.R", "plot.py") for title in titles]
         issues.extend(audit_structure(doc, locale, titles, language,
                                       nested_by_locale.get(locale, REFERENCE_NESTED), package=package))
+        issues.extend(parameter_heading_issues(doc, locale, contract))
     if all(locale in outlines and len(outlines[locale]) == 14 for locale in ("cn", "en")):
         for number, (cn, en) in enumerate(zip(outlines["cn"], outlines["en"]), 1):
             if cn != en:
@@ -555,7 +610,6 @@ def audit(package, reference=None, browser_path=None, static_only=False):
 
     from playwright.sync_api import sync_playwright
 
-    contract = json.loads((package / "backend_contract.json").read_bytes())
     expected = {row["name"]: row for row in contract["parameters"]}
     require(len(expected) == len(contract["parameters"]), "Duplicate contract parameter")
     with sync_playwright() as playwright:

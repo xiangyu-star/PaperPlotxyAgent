@@ -27,6 +27,7 @@
 
 - 页首只展示图名和日期。标题用研究对象和图型，图号、作者和文献出处写入正文。去掉稿件状态、脚本方法名和“R 绘图示例”等附语。中文和英文分别采用 GSEA 成品的 14 个一级标题。Python 将 Rmd、main.R、plot.R 依次替换为 Notebook、main.py、plot.py。二级标题对应当前图的文件和参数组。
 - 在 1280 px 视口、默认缩放下，正文 14 px，行高 24.5 px。一级标题 21 px，字重 500，上下间距 30 和 12 px。二级标题 18 px，字重 500，上下间距 26 和 10 px。代码 12 px，行高 20.4 px。优先沿用主题样式。
+- 第 6 章的二级目录和正文小节使用同一个自然标题。新包在 `backend_contract.json` 的 `parameter_group_titles.cn` 和 `.en` 中按 `group` 键分别提供完整、互不重名的中文和英文标题。例如 `item_labels` 显示为“成员名称与强调样式”和“Member Labels and Emphasis”。只改展示文字，保留接口的组键、参数名、顺序和含义。旧契约未定义标题时仍可读取原分组。
 - 第 6 章分组输出 pre[data-parameter-rows]，属性值是经过 HTML 转义的 JSON 二维数组，每行三项字符串依次为参数名、显示默认值、对应语言的解释。pre 内保留可复制的原始文本。每组都要能切换表格和原始输出。对照实际契约逐项核对名称、默认值、说明，避免把长列表挤成一列。
 - 第 8 章使用 .figure-preview-inline，内含 .figure-preview-header 和 .figure-comparison。上下两个 figure 各有 figcaption 和 img。上图优先嵌入从本次 preview.pdf 首页导出的 SVG，文字转路径以保持外观。也可使用清晰的原始 preview.png。下图直接嵌入 figure_ref/original_figure.png。宽度随正文变化，保持纵横比，图间留 1.25rem。
 - 第 13 章只放一张接口表、读取 `backend_contract.json` 的短示例及其实际输出。第 14 章在标题下只显示一张实测结果表。沿用脚手架检查并补入本图的分组、配对或数值关系。R 用 `echo=FALSE`，Notebook 用 `hide-input`，保留可重新执行的源代码。去掉导语、检查代码、内部状态码、评审记录和表后附注。

@@ -87,6 +87,36 @@ class ReportStructureTests(unittest.TestCase):
     def check_report(self, doc=None, language="python", **kwargs):
         return AUDIT.audit_structure(doc or report(language), "en", TITLES, language, **kwargs)
 
+    def test_contents_entries_must_match_the_numbered_headings_in_order(self):
+        headings = ["6 参数区", "6.1 成员名称", "6.2 轨道"]
+        AUDIT.check_contents_titles(["6 参数区", "6.1\n 成员名称 ", "6.2\xa0轨道"], headings, "cn")
+        for stale in (headings[:2], [headings[0], headings[2], headings[1]],
+                      ["6 参数区", "6.1 item_labels", "6.2 轨道"]):
+            with self.assertRaisesRegex(ValueError, "cn: contents"):
+                AUDIT.check_contents_titles(stale, headings, "cn")
+
+    def test_group_titles_check_visible_words_and_their_own_parameters(self):
+        contract = {"parameters": [{"name": "width", "group": "page_extent"}],
+                    "parameter_group_titles": {"cn": {"page_extent": "画布尺寸"},
+                                               "en": {"page_extent": "Geometry"}}}
+        for language in ("r", "python"):
+            doc = report(language)
+            self.assertFalse(AUDIT.parameter_heading_issues(doc, "en", contract))
+            self.assertFalse(AUDIT.parameter_heading_issues(doc, "cn", {"parameters": []}))
+            self.assertTrue(AUDIT.parameter_heading_issues(doc, "cn", contract))
+            heading = doc.select(".section.level1")[5].select_one("h2")
+            heading.string = "6.1 画布尺寸"
+            self.assertFalse(AUDIT.parameter_heading_issues(doc, "cn", contract))
+            heading.string = "6.1 page_extent"
+            self.assertTrue(AUDIT.parameter_heading_issues(doc, "cn", contract))
+            heading.string = "6.1 Geometry"
+            panel = doc.select_one("pre[data-parameter-rows]")
+            panel["data-parameter-rows"] = '[["height","10","Height"]]'
+            self.assertIn("parameter names", AUDIT.parameter_heading_issues(doc, "en", contract)[0])
+            for malformed in (None, {}, {"en": {"page_extent": ""}}, {"en": {"other": "Geometry"}}):
+                bad = dict(contract, parameter_group_titles=malformed)
+                self.assertIn("distinct plain-text title", AUDIT.parameter_heading_issues(doc, "en", bad)[0])
+
     def test_python_rich_outputs_and_r_console_outputs_share_the_profile(self):
         for language in ("python", "r"):
             with self.subTest(language=language):

@@ -81,6 +81,16 @@ class MembershipTest(unittest.TestCase):
         report = self.create()
         self.assertTrue(report["ok"])
         self.assertTrue(80 <= report["parameter_count"] <= 100)
+        spec = json.loads(self.contract.read_bytes())
+        groups = {r["group"] for r in spec["parameters"]}
+        for lang in ("cn", "en"):
+            titles = spec["parameter_group_titles"][lang]
+            self.assertEqual(set(titles), groups)
+            self.assertEqual(len(set(titles.values())), len(groups))
+            for title in titles.values():
+                self.assertNotIn("_", title)
+                if lang == "cn":
+                    self.assertRegex(title, r"[\u3400-\u9fff]")
         original = self.plot.read_bytes()
         self.assertNotIn(b"@plotxy", original)
         self.assertNotIn(b"references/", original)

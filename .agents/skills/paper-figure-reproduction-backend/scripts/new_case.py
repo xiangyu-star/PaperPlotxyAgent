@@ -57,14 +57,16 @@ def raw_field(text):
     return text.replace("\r", r"\r").replace("\n", r"\n").replace("\t", r"\t")
 
 def show_parameter_groups():
-    params = json.loads(Path("backend_contract.json").read_bytes())["parameters"]
+    spec = json.loads(Path("backend_contract.json").read_bytes())
+    titles = spec.get("parameter_group_titles", {}).get("__LOCALE__", {})
     groups = {}
-    for p in params:
+    for p in spec["parameters"]:
         groups.setdefault(p["group"], []).append([p["name"], display_value(p["default"]), p["__MEANING__"]])
     for group, rows in groups.items():
+        heading = titles.get(group, group)
         data = escape(json.dumps(rows, ensure_ascii=False))
         raw = escape("\n".join("\t".join(map(raw_field, row)) for row in rows))
-        display(HTML(f'<h2>{escape(group)}</h2><pre data-parameter-rows="{data}"><code>{raw}</code></pre>'))
+        display(HTML(f'<h2>{escape(heading)}</h2><pre data-parameter-rows="{data}"><code>{raw}</code></pre>'))
 
 show_parameter_groups()
 """
@@ -121,7 +123,9 @@ def self_checks(locale: str, python: bool) -> str:
     return code
 
 
-R_PARAMETERS = r"""params <- jsonlite::read_json(p("backend_contract.json"), simplifyVector = FALSE)$parameters
+R_PARAMETERS = r"""spec <- jsonlite::read_json(p("backend_contract.json"), simplifyVector = FALSE)
+params <- spec$parameters
+titles <- spec[["parameter_group_titles"]][["__LOCALE__"]]
 display_value <- function(x) {
   if (is.logical(x) && length(x) == 1) return(as.character(x))
   if (is.character(x) && length(x) == 1) return(if (nzchar(x)) x else '""')
@@ -134,10 +138,14 @@ raw_row <- function(row) {
 }
 group <- vapply(params, function(x) x$group, character(1))
 for (label in unique(group)) {
+  heading <- titles[[label]]
+  if (is.null(heading)) heading <- label
+  heading <- htmltools::htmlEscape(gsub("[\r\n\t]+", " ", heading))
+  heading <- gsub("([\\\\[\\]_*~^$#{}|@!\\x60])", "\\\\\\1", heading, perl = TRUE)
   rows <- lapply(params[group == label], function(x) c(x$name, display_value(x$default), x$__MEANING__))
   data <- jsonlite::toJSON(rows, auto_unbox = FALSE)
   raw <- paste(vapply(rows, raw_row, character(1)), collapse = "\n")
-  cat("\n\n## ", label, "\n\n", '<pre data-parameter-rows="',
+  cat("\n\n## ", heading, "\n\n", '<pre data-parameter-rows="',
       htmltools::htmlEscape(data, attribute = TRUE), '"><code>',
       htmltools::htmlEscape(raw), "</code></pre>\n\n", sep = "")
 }
@@ -170,7 +178,7 @@ def manual_sections(locale: str, python: bool, replacements: dict[str, str]) -> 
             }
             body = "\n\n".join(f"## {subtitle}\n\n__CASE_CONTENT__" for subtitle in subtitles[chapter])
         elif chapter == 6 and not python:
-            code = R_PARAMETERS.replace("__MEANING__", "meaning_cn" if cn else "meaning")
+            code = R_PARAMETERS.replace("__MEANING__", "meaning_cn" if cn else "meaning").replace("__LOCALE__", locale)
             body += "\n\n\x60\x60\x60{r parameters, echo=FALSE, results='asis'}\n" + code + "\x60\x60\x60"
         elif chapter == 8:
             header, first, second = (("图形预览", "复现图", "论文原图") if cn else
@@ -200,7 +208,7 @@ def manual_sections(locale: str, python: bool, replacements: dict[str, str]) -> 
 def _build_python_notebook(locale: str, replacements: dict[str, str]) -> dict:
     plot_family = replacements["__PLOT_FAMILY__"]
     cells = [_md_cell(section) for section in manual_sections(locale, True, replacements)]
-    code = PY_PARAMETERS.replace("__MEANING__", "meaning_cn" if locale == "cn" else "meaning")
+    code = PY_PARAMETERS.replace("__MEANING__", "meaning_cn" if locale == "cn" else "meaning").replace("__LOCALE__", locale)
     cells.insert(6, {"cell_type": "code", "execution_count": None,
                      "metadata": {"tags": ["hide-input"], "jupyter": {"source_hidden": True}},
                      "source": _to_nb_lines(code), "outputs": []})

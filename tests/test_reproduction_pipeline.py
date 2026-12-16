@@ -1308,6 +1308,32 @@ class ReproductionTests(unittest.TestCase):
                     self.assertIn("echo=FALSE", chapters[13])
                     self.assertIn("stopifnot", chapters[13])
 
+    def test_manual_parameter_headings_are_localized_without_renaming_controls(self):
+        import runpy
+        import shutil
+        from bs4 import BeautifulSoup
+        template = runpy.run_path(str(SCRIPTS / "new_case.py"))
+        spec = {"parameters": [{"group": "item_labels", "name": "label_width", "default": 3,
+                                "meaning_cn": "标签宽度", "meaning": "Label width"}],
+                "parameter_group_titles": {"cn": {"item_labels": "成员名称与样式"},
+                                           "en": {"item_labels": "Labels & Style"}}}
+        (self.root / "backend_contract.json").write_text(json.dumps(spec), encoding="utf8")
+        for locale, field in (("cn", "meaning_cn"), ("en", "meaning")):
+            py = template["PY_PARAMETERS"].replace("from IPython.display import HTML, display",
+                                                  "HTML = str\ndisplay = print")
+            commands = [([sys.executable, "-X", "utf8"], "rows.py", py)]
+            if rscript := shutil.which("Rscript"):
+                commands.append(([rscript, "--vanilla"], "rows.R", "p <- identity\n" + template["R_PARAMETERS"]))
+            for command, name, code in commands:
+                script = code.replace("__MEANING__", field).replace("__LOCALE__", locale)
+                (self.root / name).write_text(script, encoding="utf8")
+                output = subprocess.check_output([*command, name], cwd=self.root).decode("utf8")
+                doc = BeautifulSoup(output, "html.parser")
+                heading = doc.h2.get_text(strip=True) if name.endswith(".py") else doc.get_text().split("## ")[1].splitlines()[0]
+                self.assertEqual(heading, spec["parameter_group_titles"][locale]["item_labels"])
+                self.assertEqual(json.loads(doc.pre["data-parameter-rows"]),
+                                 [["label_width", "3", spec["parameters"][0][field]]])
+
     def test_parameter_table_retains_controls_only_in_structured_rows(self):
         import runpy
         import shutil
