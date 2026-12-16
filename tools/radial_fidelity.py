@@ -103,6 +103,21 @@ def _measure(image: Image.Image, fit: dict, reference: dict) -> dict:
     return {}
 
 
+def reference_radii(image: Image.Image, fit: dict) -> dict:
+    """Fractions of the short side for two independently supported horizontal radii."""
+    if fit.get("available") is not True or fit.get("outer_edge_support", 0) < .55:
+        return {}
+    measured = _measure(image, fit, fit)
+    inner = measured.get("horizontal_radius_pct_short_side", 0) / 100.
+    outer = fit["radii_px_xy"][0] / min(image.size)
+    # A filled disc or two fits to the same band cannot distinguish an
+    # interior ribbon edge from the last track. Do not supply an anchor.
+    if not .22 <= inner <= .42 or not .55 <= inner / outer < .975:
+        return {}
+    return {"interior_horizontal_radius_fraction": round(inner, 4),
+            "outer_horizontal_radius_fraction": round(outer, 4)}
+
+
 def radial_fidelity(generated: Image.Image, reference: Image.Image, ring_geometry: dict) -> dict:
     """Compare measured interiors only. A missing measurement is never approval."""
     if not isinstance(ring_geometry, dict):

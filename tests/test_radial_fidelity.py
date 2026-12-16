@@ -7,7 +7,8 @@ from unittest.mock import Mock, patch
 
 from PIL import Image, ImageDraw, ImageOps
 
-from tools.radial_fidelity import radial_fidelity
+from tools.radial_fidelity import radial_fidelity, reference_radii
+from tools.membership_plot import rim_hint
 from tools.radial_layout import ring_comparison
 from tools.visual_critic import SCORE_FLOORS, _paired_openings, _perimeter_grid, critique_figure_pair
 
@@ -44,6 +45,26 @@ class RadialFidelityTests(unittest.TestCase):
         self.assertAlmostEqual(result["reference"]["body_radius_pct_short_side"], 32, delta=.6)
         self.assertEqual(result["warnings"], [])
         json.dumps(result, allow_nan=False)
+
+    def test_reference_hint_separates_projected_ribbon_edge_from_outer_stripe(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp).resolve()
+            (folder / "figure_ref").mkdir()
+            path = folder / "figure_ref/original_figure.png"
+            for t in (1., 1.036):
+                picture = chart(720, ellipse=t)
+                picture.save(path)
+                mark = rim_hint(folder)["reference_rim"]
+                self.assertAlmostEqual(mark["interior_horizontal_radius_fraction"], .32 * t, delta=.004)
+                self.assertAlmostEqual(mark["outer_horizontal_radius_fraction"], .40 * t, delta=.004)
+                self.assertIn("body_radius", mark["advice"])
+            hollow = chart()
+            ImageDraw.Draw(hollow).ellipse((60, 60, 340, 340), fill="white")
+            hollow.save(path)
+            self.assertNotIn("interior_horizontal_radius_fraction", rim_hint(folder)["reference_rim"])
+            self.assertEqual(reference_radii(picture, fitted()), {})
+            same = {**fitted(), "outer_edge_support": .8, "radii_px_xy": [129, 129]}
+            self.assertEqual(reference_radii(self.ref, same), {})
 
     def test_small_body_and_collapsed_palette_with_mixed_sides(self):
         generated = chart(radius=.175, colors=("orange", "green", "orange", "green"))

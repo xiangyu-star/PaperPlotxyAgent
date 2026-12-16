@@ -23,7 +23,8 @@ def schema():
     flags = {"type": "boolean"}
     string = {"type": "string", "minLength": 1, "maxLength": 256}
     props = {
-        "table": {**string, "description": "Ordered, displayed edges only. UTF-8 TSV under this case's _work."},
+        "table": {**string, "description": "Ordered displayed edges only. UTF-8 TSV in this case, e.g. "
+                  "_work/inputs/edges.tsv or jobs/<current case>/_work/inputs/edges.tsv."},
         "item": {**string, "description": "Item column name in that table."},
         "source": {**string, "description": "Source column name."},
         "direction": {**string, "description": "Sign column name."},
@@ -84,10 +85,16 @@ def _validated(work, args):
     if args["positive"] == args["negative"] or len({args[k] for k in ("item", "source", "direction")}) != 3:
         raise ValueError("Specify distinct direction values and three distinct fields.")
     rel = Path(args["table"].replace("\\", "/"))
-    if rel.parts[:1] == ("_work",):
+    if rel.parts[:1] == ("jobs",):
+        if (work.parent.parent.name != "jobs" or work.name != "_work"
+                or rel.parts[:3] != ("jobs", work.parent.name, "_work")):
+            raise ValueError("The edge table must belong to the current case's _work directory.")
+        rel = Path(*rel.parts[3:])
+    elif rel.parts[:1] == ("_work",):
         rel = Path(*rel.parts[1:])
     if (rel.anchor or not 1 <= len(rel.parts) <= 4 or ".." in rel.parts or rel.suffix.lower() != ".tsv"
-            or rel.parts[0] in {"visual_audit", "membership_trial"} or rel.parts[0].startswith("repo")):
+            or rel.parts[0].casefold() in {"jobs", "_work", "visual_audit", "membership_trial"}
+            or rel.parts[0].casefold().startswith("repo")):
         raise ValueError("Use a prepared edge TSV under _work, outside repositories and past renders.")
     path = work / rel
     if path.resolve() != path or not path.is_relative_to(work):

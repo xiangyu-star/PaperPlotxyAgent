@@ -54,6 +54,24 @@ class NativeOrderTests(unittest.TestCase):
     def call(self, **args):
         return order.apply_order(self.work, LIB, {**ARGS, **args}, "Rscript", os.environ.copy())
 
+    def test_workspace_and_work_paths_resolve_to_the_identical_prepared_table(self):
+        target = self.work / "inputs/edges.tsv"
+        target.parent.mkdir()
+        target.write_text(EDGES)
+        for name in ("inputs/edges.tsv", "_work/inputs/edges.tsv", "jobs/current/_work/inputs/edges.tsv",
+                     r"jobs\current\_work\inputs\edges.tsv"):
+            with self.subTest(name=name):
+                self.assertEqual(order._validated(self.work, dict(ARGS, table=name)), target)
+
+    def test_workspace_prefix_does_not_bypass_case_and_directory_checks(self):
+        for name in ("jobs/other/_work/a.tsv", "jobs/current/package/a.tsv", "jobs/current/_work",
+                     "_work/jobs/current/_work/a.tsv", "/jobs/current/_work/a.tsv",
+                     *(f"jobs/current/_work/{suffix}" for suffix in
+                       ("../a.tsv", "jobs/a.tsv", "_work/a.tsv", "repo/a.tsv", "REPO_copy/a.tsv",
+                        "visual_audit/a.tsv", "membership_trial/a.tsv", "a/b/c/d/e.tsv"))):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                order._validated(self.work, dict(ARGS, table=name))
+
     def test_input_failures_never_call_the_library_or_modify_observations(self):
         before = self.snapshot()
         with patch("tools.membership_order._compute") as run:

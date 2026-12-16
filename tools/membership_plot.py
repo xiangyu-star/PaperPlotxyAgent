@@ -494,6 +494,7 @@ def adopt_trial(work: Path, skill: Path) -> dict:
 def rim_hint(package: Path) -> dict:
     """Offer a measured frame only for a supported, near-centred reference rim."""
     from PIL import Image
+    from tools.radial_fidelity import reference_radii
     from tools.ring_geometry import inspect_ring
     image = package / "figure_ref/original_figure.png"
     try:
@@ -510,12 +511,18 @@ def rim_hint(package: Path) -> dict:
             rx, ry = fit["radii_px_xy"]
             if not .8 <= rx / ry <= 1.25 or not .25 < rx / f.width < .49 or not .25 < ry / f.height < .49:
                 return {}
+            radii = reference_radii(f, fit)
+            note = (" Both radius fractions use the shorter page side. If the interior edge is the "
+                    "ribbon boundary, compare body_radius to interior_horizontal_radius_fraction. "
+                    "Grid and tracks add to it. Using the outer radius for both can clip names."
+                    if radii else "")
             return {"reference_rim": {
+                **radii,
                 "panel_width_over_height": round(f.width / f.height, 4),
                 "horizontal_over_vertical_radius": round(rx / ry, 4),
                 "advice": "Verify the crop and fitted layer visually. Page shape and rim aspect are separate. "
                           "Use figure_width/figure_height for the page and body_aspect for a confirmed "
-                          "rim projection. Neither sets sector weights, their angles or ordering."}}
+                          "rim projection. Neither sets sector weights, their angles or ordering." + note}}
     except (OSError, ValueError, ArithmeticError, Image.DecompressionBombError, RuntimeError):
         return {}
 
