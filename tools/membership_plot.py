@@ -156,16 +156,16 @@ def _parameters(settings):
     add("origin_opacity", 1., "Opacity of source arcs", "来源弧段不透明度", unit)
     add("origin_border_pt", 0., "Source outline width in pt, zero hides the outline", "来源弧段描边宽度，0 表示隐藏，单位为 pt", weight)
     group = "links"
-    add("show_links", True, "Render membership ribbons", "绘制成员连带")
-    add("link_opacity", .95, "Ribbon opacity", "连带不透明度", unit)
+    add("show_links", True, "Render membership ribbons", "绘制成员与来源之间的弦线")
+    add("link_opacity", .95, "Ribbon opacity", "弦线不透明度", unit)
     add("link_order", "target", "Ribbon painting order. Rank modes require supplied endpoint priorities",
         "弦线绘制顺序。按优先级或逆优先级绘制时需提供端点次序列",
         choices=("target", "source", "reverse", "narrow_last", "rank", "reverse_rank"))
     add("link_tension", .5, "Bend of each quadratic curve toward the center", "弦线向圆心弯曲的程度", (0, 1))
     add("link_origin_fill", 1., "Fraction of each source slot occupied by its ribbon", "弦线在来源端占对应格宽的比例", (.05, 1))
     add("link_target_fill", 1., "Fraction of each item slot occupied by its ribbon", "弦线在成员端占对应格宽的比例", (.05, 1))
-    add("link_border_pt", 0., "Ribbon border width in pt, zero for none", "连带边框宽度，0 表示隐藏，单位为 pt", weight)
-    add("link_border_color", "#FFFFFF", "Ribbon border color when enabled", "启用连带边框时的描边颜色")
+    add("link_border_pt", 0., "Ribbon border width in pt, zero for none", "弦线描边宽度，0 表示隐藏，单位为 pt", weight)
+    add("link_border_color", "#FFFFFF", "Ribbon border color when enabled", "启用弦线描边时的颜色")
     group = "item_grid"
     add("show_grid", True, "Show one grid cell per item", "显示各成员对应的格子")
     add("grid_color", "#BEBEBE", "Item cell fill", "成员格填充色")
@@ -192,9 +192,11 @@ def _parameters(settings):
     add("item_color", "#7F7F7F", "Ordinary item text color", "普通成员名称颜色")
     add("item_face", 3, "Font face, from 1 plain to 4 bold italic", "字体样式，1 至 4 依次为常规、粗体、斜体、粗斜体", face)
     add("item_space_pt", .12, "Additional tangential spacing for item labels in pt", "成员名称切向附加间距，单位为 pt", pt)
-    add("item_layout", "packed", "Keep bearings fixed. Align labels or use adaptive or paired rows in regular or narrow type",
-        "保持成员角度，选择同一基线、自适应错排或双排。后两种可选窄体",
-        choices=("packed", "aligned", "paired", "paired_narrow", "packed_narrow"))
+    add("item_layout", "aligned_fit", "Align names on one rim with optical spacing (aligned_fit) or fixed centres "
+        "(aligned). Paired and packed are for multi-row designs. Suffix _narrow selects a narrow face.",
+        "单排可按笔画微调字距（aligned_fit）或固定格中心（aligned）。多排可选 paired、packed。后缀 _narrow 表示窄体",
+        choices=("aligned_fit", "aligned_fit_narrow", "aligned", "aligned_narrow",
+                 "packed", "paired", "paired_narrow", "packed_narrow"))
     add("item_row_gap_pt", 2.4, "Minimum gap between staggered rows in pt", "错行排布时两行之间的最小径向间隔，单位为 pt", pt)
     add("item_pad_pt", 2.1, "Clearance outside the last track in pt", "成员名称与最外侧色带的间距，单位为 pt", pt)
     add("item_upright", True, "Turn left-side item text toward the reader", "自动翻转左侧成员名称的阅读方向")
@@ -211,7 +213,9 @@ def _parameters(settings):
     add("mark_face", 2, "Pattern annotation font face", "方向组合标注字形样式", face)
     add("mark_upright", True, "Keep pattern annotations upright", "自动调整组合标注的阅读方向")
     add("mark_pad_pt", 3., "Clearance beyond nearby item names in pt", "与相邻成员名称的最小径向间距，单位为 pt", pt)
-    add("mark_min_offset_pt", 0., "Minimum offset from the item label anchor in pt", "相对成员名称起点的最小径向偏移，单位为 pt", (0, 50))
+    add("mark_min_offset_pt", 0., "Minimum annotation inset beyond name anchors in pt. Single-row layouts "
+        "share the smallest offset that clears nearby names.",
+        "组合标注相对名称起点的最小径向距离，单位为 pt。单排时按文字宽度统一对齐", (0, 50))
     add("mark_clearance_pt", .6, "Additional tangential clearance around a mark in pt", "标注切向避让的附加间距，单位为 pt", pt)
     add("mark_shift_deg", 0., "Clockwise rotation of pattern labels in degrees", "组合标注顺时针偏移角度", (-12, 12))
     group = "source_titles"
@@ -617,7 +621,8 @@ def rim_hint(package: Path) -> dict:
     """Offer a measured frame only for a supported, near-centred reference rim."""
     from PIL import Image
     from tools.radial_fidelity import reference_radii
-    from tools.ring_geometry import inspect_ring
+    from tools.radial_layout import ring_evidence
+    from tools.radial_bands import reference_bands
     image = package / "figure_ref/original_figure.png"
     try:
         if (image.resolve() != image or not image.is_file() or image.stat().st_nlink != 1
@@ -626,8 +631,8 @@ def rim_hint(package: Path) -> dict:
         with Image.open(image) as f:
             if min(f.size) < 200 or f.width * f.height > 12_000_000:
                 return {}
-            fit = inspect_ring(f)
-            if (not fit["available"] or fit["outer_edge_support"] < .55
+            fit = ring_evidence(f, include_positions=True)
+            if (not fit.get("available") or fit["outer_edge_support"] < .55
                     or max(map(abs, fit["center_offset_pct_xy"])) > 6.):
                 return {}
             rx, ry = fit["radii_px_xy"]
@@ -638,8 +643,14 @@ def rim_hint(package: Path) -> dict:
                     "ribbon boundary, compare body_radius to interior_horizontal_radius_fraction. "
                     "Grid and tracks add to it. Using the outer radius for both can clip names."
                     if radii else "")
+            bands = reference_bands(f, fit)
+            if bands.get("names", {}).get("reference_compact"):
+                note += (" The reference has compact name starts. Confirm the row count in the crop. "
+                         "Use aligned_fit for a shared baseline with optical spacing. Group marks have "
+                         "their own band. Preserve all names and verify actual strokes on the PDF.")
             return {"reference_rim": {
                 **radii,
+                **({"label_bands": bands} if bands else {}),
                 "panel_width_over_height": round(f.width / f.height, 4),
                 "horizontal_over_vertical_radius": round(rx / ry, 4),
                 "advice": "Verify the crop and fitted layer visually. Page shape and rim aspect are separate. "

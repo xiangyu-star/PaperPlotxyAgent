@@ -53,10 +53,10 @@ for (i in seq_along(patch)) try(draw(i), silent = TRUE)
 '''
 
 
-_NARROW_ROWS = ("paired_narrow", "packed_narrow")
+_NARROW_ROWS = ("paired_narrow", "packed_narrow", "aligned_narrow", "aligned_fit_narrow")
 
 
-def _variants(defaults, fidelity):
+def _frame(defaults, fidelity):
     """Change presentation only. A measured rim can correct framing, never sector weights."""
     radius = defaults["body_radius"]
     aspect = defaults.get("body_aspect", 1.)
@@ -73,6 +73,11 @@ def _variants(defaults, fidelity):
                     aspect = target
             if (projected or aspect == 1.) and abs(measured[0] - measured[1]) > .003:
                 radius = round(measured[1], 4)
+    return radius, aspect
+
+
+def _variants(defaults, fidelity):
+    radius, aspect = _frame(defaults, fidelity)
     size = defaults["item_pt"]
     choices = []
     # Compare at the present size first. A larger proof is useful when the
@@ -80,7 +85,8 @@ def _variants(defaults, fidelity):
     larger = max(size, min(5.2, round(size * 1.12, 2)))
     # Compare both row assignments at the same width before changing size.
     # Keep the existing six-proof budget and include a full-width alternative.
-    variants = [(size, mode) for mode in ("packed", "paired", *_NARROW_ROWS)]
+    variants = [(size, mode) for mode in ("aligned_fit", "aligned_fit_narrow", "packed", "paired",
+                                          "packed_narrow", "paired_narrow")]
     if larger > size:
         variants.extend((larger, mode) for mode in ("paired", "packed_narrow", "paired_narrow", "packed"))
     for pt, mode in variants:
@@ -90,8 +96,61 @@ def _variants(defaults, fidelity):
                     "accent_pt": round(defaults["accent_pt"] + pt - size, 3)}
         # Compare assignments with the same radial clearance. A large
         # inherited gap can otherwise dominate a difference in packing.
-        proposed["item_row_gap_pt"] = round(min(defaults["item_row_gap_pt"], pt / 4), 2)
+        if not mode.startswith("aligned"):
+            proposed["item_row_gap_pt"] = round(min(defaults["item_row_gap_pt"], pt / 4), 2)
         patch = {key: v for key, v in proposed.items() if defaults.get(key, 1.) != v}
+        if patch and patch not in choices:
+            choices.append(patch)
+    return choices
+
+
+def _aligned_variants(defaults, geometry, ring, *, title_clip=False):
+    """Measured one-row proofs only. Never change a slot to buy space for type."""
+    radius, aspect = _frame(defaults, geometry.get("fidelity"))
+    w, h = defaults["figure_width"], defaults["figure_height"]
+    short = min(w, h)
+    step = geometry.get("generated", {}).get("angular_allocation", {}).get("mean_cell_pitch_deg")
+    pitch = ring.get("median_neighbor_pitch_pt")
+    if type(step) in (int, float) and .18 <= step < 12:
+        k = len(defaults["positive_colors"])
+        rim = (1 + defaults["grid_gap"] + defaults["grid_width"] + defaults["track_inset"]
+               + k*defaults["track_width"] + (k-1)*defaults["track_gap"])
+        pitch = 72 * short * radius * rim * math.radians(step) / max(1., aspect)
+    measured = type(pitch) in (int, float) and .5 <= pitch <= 35
+    pt = defaults["item_pt"]
+    # Start at the actual size. If measured pitch is tight, compare readable
+    # type and modest changes to the source sheet, always rendering the PDF.
+    target = max(4., min(pt, round(pitch/.82, 2))) if measured else pt
+    factor = max(1., .83*target/pitch) if measured else 1.
+    # A near-square sheet may have extra top and bottom title space. A wider
+    # sheet at unchanged height can use it without stretching the trajectories.
+    square = max(w, h)/short <= 1.05 and max(w, h) <= 8.65
+    longest = short if square else max(w, h)
+    limit = max(1., min(1.24, 8.65/longest, 6900/(math.sqrt(w*h)*defaults["dpi"])))
+    scale = min(limit, factor)
+    tight = measured and pitch < .83*pt
+    choices = []
+    for mode, size, zoom, fill, spacing in [
+            ("aligned_fit", pt, 1., 1., defaults["item_space_pt"]),
+            ("aligned_fit", target, 1., 1., .12),
+            ("aligned_fit", target, scale, 1., .12),
+            ("aligned_fit", target, scale, 1.028 if tight else 1., .06),
+            ("aligned_fit", target, min(limit, scale*1.025), 1.02 if tight else 1., .09),
+            ("aligned_fit_narrow", target, scale, 1.02 if tight else 1., .1)]:
+        patch = dict(item_layout=mode, item_pt=size, item_space_pt=spacing,
+                     accent_pt=max(4., round(size*min(1. if tight else 1.1, defaults["accent_pt"]/pt), 2)),
+                     body_radius=round(min(.46, radius*fill), 4), body_aspect=aspect)
+        if zoom > 1:
+            def extent(value):
+                return round(max(value, short*zoom) if square else value*zoom, 3)
+            patch.update(figure_width=extent(w), figure_height=extent(h))
+        if tight:
+            # The same em-sized inset provides a little radial breathing room
+            # without changing the data-to-track mapping or the label order.
+            patch["item_pad_pt"] = round(max(defaults["item_pad_pt"], min(size, 5.)), 2)
+        if title_clip:
+            patch["title_face"] = 5 + (defaults["title_face"]-1) % 4
+        patch = {k: v for k, v in patch.items() if v != defaults[k]}
         if patch and patch not in choices:
             choices.append(patch)
     return choices
@@ -113,7 +172,7 @@ def _title_variants(defaults, audit):
     choices = []
     # Test the same weight first, then the other weight of that face.
     # A compact heading can coexist with regular-width member names.
-    modes = list(dict.fromkeys((defaults["item_layout"], *_NARROW_ROWS, "packed")))[:3]
+    modes = list(dict.fromkeys((defaults["item_layout"], "aligned_fit", "aligned_fit_narrow")))
     for face in (5 + style, 5 + (style ^ 1)):
         for mode in modes:
             proposed = {"item_layout": mode, "title_face": face}
@@ -289,8 +348,9 @@ def blocked_layout_trials(work: Path, skill: Path, review: dict, rscript: str, e
         type_finding = (extent == "complete" and type(score) in (int, float) and 0 <= score < 86
                         and any(d.get("category") == "labels_and_typography"
                                 for d in review["blocking_defects"] if isinstance(d, dict)))
+        split = any(d.get("id") == "V_RADIAL_BANDS" for d in review["blocking_defects"] if isinstance(d, dict))
         if (type(count) is not int or not 24 <= count <= 900 or not audit.get("available")
-                or not (type_finding or audit["clipped_count"] or audit["collision_count"]
+                or not (split or type_finding or audit["clipped_count"] or audit["collision_count"]
                         or ring.get("ink", {}).get("contact_count"))):
             return {}
         # A proof without the missing annotation layer cannot establish
@@ -326,7 +386,19 @@ def blocked_layout_trials(work: Path, skill: Path, review: dict, rscript: str, e
         title_proofs = _title_variants(defaults, audit) if extent == "complete" else []
         if repeated and not title_proofs:
             return {}
-        variants = title_proofs or _variants(defaults, fidelity)
+        geometry = review.get("metrics", {}).get("ring_geometry", {})
+        names = geometry.get("label_bands", {}).get("names", {})
+        single = split or (extent == "complete" and names.get("reference_compact") is True)
+        if single and not repeated:
+            variants = _aligned_variants(defaults, geometry if extent == "complete" else {}, ring,
+                                         title_clip=bool(title_proofs))
+        elif single:
+            variants = [p for p in title_proofs
+                        if p.get("item_layout", defaults["item_layout"]).startswith("aligned")]
+        else:
+            variants = title_proofs or _variants(defaults, fidelity)
+        if not variants:
+            return {}
         members = backend._read(active / "example_input/members.tsv")
         if (not primary_matrix(active, members.splitlines()[0].split("\t"))
                 or len(members.splitlines()) != count + 1):
@@ -394,11 +466,13 @@ def blocked_layout_trials(work: Path, skill: Path, review: dict, rscript: str, e
             measured = ({"reviewed_outward_p90_pt": distance}
                         if type(distance) in (int, float) and math.isfinite(distance) and distance >= 0 else {})
             return {"tested": len(variants), "clean_layouts": len(options), **measured,
+                    "reference_single_row": single,
                     "measured_title_clip": bool(title_proofs),
                     "reader_exports_reproduced": verify_exports,
                     "options": _shortlist(options, defaults), "local_typography_excluded": custom_type,
-                    "scope": "Temporary text proofs only, with links omitted. Fixed data, weights, layout angles and page "
-                             "size. Installed renderer only. Local type edits are absent from these proofs. "
+                    "scope": "Temporary text proofs only, with links omitted. Fixed data, weights and angles. "
+                             "Check physical dimensions before using any resized source sheet. Never override a "
+                             "required print size. Installed renderer only. Local type edits are absent from these proofs. "
                              "No detected text overlap, clipping or glyph contact in these options. "
                              "outward_p90_pt measures the 90th percentile of extra name distance from the intended "
                              "track inset. Compare with current_outward_p90_pt and judge letter width separately. "

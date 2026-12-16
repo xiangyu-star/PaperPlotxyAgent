@@ -174,7 +174,8 @@ class RadialFidelityTests(unittest.TestCase):
             self.assertEqual(conflict["verdict"], "NEEDS_REFINEMENT")
             prompt = reviewer.analyze_images_prompt.call_args.kwargs["user_prompt"]
             self.assertIn("disjoint_baseline_pairs counts hypothetical", prompt)
-            self.assertIn("concrete unoccupied interval", prompt)
+            self.assertIn("cannot justify adding a second", prompt)
+            self.assertNotIn("Do not require a single row", prompt)
             self.assertIn("V_TEXT_OVERLAP", [r["id"] for r in conflict["blocking_defects"]])
 
     def test_visual_gate_requires_combined_evidence_even_with_a_high_model_score(self):

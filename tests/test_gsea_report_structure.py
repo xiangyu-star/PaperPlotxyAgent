@@ -153,6 +153,20 @@ class ReportStructureTests(unittest.TestCase):
         self.assertTrue(any("chapter 6: parameter display must include structured rows" in issue
                             for issue in messages))
 
+    def test_title_is_the_chart_name_in_both_pipeline_and_standalone_audit(self):
+        from tools.reference_outline import report_title_issue
+        for name in ("扩展数据图 7b：细胞比例弦图", "Fig. 12c | Heat map", "Heatmap (EDFig. 10a)",
+                     "Supplementary Figure S5a: Heat map", "细胞图谱 · R 绘图示例",
+                     "Extended Data Figure 10B: Cell states", "Smith et al. · Nature 2022 · Heat map",
+                     "附图 4：表达分布", "Heat map · APPROXIMATE_PUBLIC_RECONSTRUCTION"):
+            doc = report("r")
+            doc.select_one(".title").string = name
+            self.assertTrue(report_title_issue(name), name)
+            self.assertTrue(any("header: Use the subject" in t for t in self.check_report(doc, "r")), name)
+        for name in ("WNT 相关性与富集图", "3D cell atlas", "M1/M2 评分分布", "Circos plot of gene sets",
+                     "Figure-ground contrast", "T cell states at 24 h", "Supplementary motor cortex"):
+            self.assertFalse(report_title_issue(name), name)
+
     def test_preamble_and_run_role_have_separate_diagnostics(self):
         doc = report("r")
         doc.select_one("#header").insert_after(BeautifulSoup("<p>Extra byline above chapters</p>", "html.parser"))

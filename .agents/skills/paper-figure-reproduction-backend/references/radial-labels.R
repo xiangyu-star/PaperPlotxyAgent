@@ -4,7 +4,7 @@
 # convert once to theta = (90 - bearing) %% 360 before calling this function.
 # The anchor radius is in plot coordinates. All clearances are in points.
 radial_labels <- function(theta, labels, radius, pt, face = 1L, col = "black",
-                          family = par("family"), upright = TRUE, paired = TRUE,
+                          family = par("family"), upright = TRUE, paired = NULL,
                           space_pt = .15, gap_pt = 1, inset_pt = 1.5,
                           group = NULL, mark = NULL, mark_pt = 6, mark_face = 1L,
                           mark_col = "black", mark_gap_pt = 2, mark_min_pt = 0,
@@ -50,17 +50,28 @@ radial_labels <- function(theta, labels, radius, pt, face = 1L, col = "black",
   heights <- metric["height", ]
   half <- angle_pad(heights + space_pt, base)
   limit <- page_limit(a, center, size, heights / 2 + inset_pt)
-  at <- pack_item_rays(a, half, width, base, limit, gap_pt, paired)
+  # NULL follows a single rim. Request paired or adaptive rows explicitly
+  # only for a source drawing that uses them (including separate tick axes).
+  shift <- numeric(n)
+  if (is.null(paired)) {
+    at <- rep(base, n)
+    if (all(vapply(labels, is.character, logical(1))) && requireNamespace("pdftools", quietly = TRUE)) {
+      shift <- fit_radial_names(unlist(labels), a, at, width, pt, face, upright, space_pt)
+    }
+  } else {
+    at <- pack_item_rays(a, half, width, base, limit, gap_pt, paired)
+  }
   ends <- at + width
-  paint <- function(value, angle, start, size, font, color) {
+  paint <- function(value, angle, start, size, font, color, tangent = 0) {
     if (!draw) return(invisible(NULL))
     if (is.language(value) && !is.expression(value)) value <- as.expression(list(value))
     z <- (start / scale[1]) * exp(1i * (90 - angle) * pi / 180)
     flip <- upright && Re(z) < 0
+    z <- z + (1i * tangent / scale[1]) * exp(1i * (90 - angle) * pi / 180)
     text(Re(z), Im(z), value, srt = (90 - angle + 180 * flip) %% 360,
          adj = c(as.integer(flip), .5), cex = size / par("ps"), font = font, col = color)
   }
-  for (i in order(at, a)) paint(labels[[i]], a[i], at[i], pt[i], face[i], col[i])
+  for (i in order(at, a)) paint(labels[[i]], a[i], at[i], pt[i], face[i], col[i], shift[i])
   symbols <- data.frame(group = character(), angle = numeric(), start = numeric(),
                         end = numeric(), half = numeric(), available = numeric())
   if (!is.null(mark)) {
@@ -88,6 +99,7 @@ radial_labels <- function(theta, labels, radius, pt, face = 1L, col = "black",
     }
     # A group may cross the seam but cannot occupy disconnected arcs.
     ring <- rle(group[order(a)])$values
+    if (is.null(paired)) mark_min_pt <- max(mark_min_pt, width)
     if (length(ring) > 1L && ring[1] == tail(ring, 1)) ring <- ring[-1]
     if (anyDuplicated(ring)) stop("Supply contiguous groups or draw their annotations separately.")
     for (id in ring) {
@@ -127,7 +139,7 @@ radial_labels <- function(theta, labels, radius, pt, face = 1L, col = "black",
     warning(sprintf("%d radial labels need more room. Maximum shortfall %.2f pt.",
                     sum(excess > 0), max(excess)))
   }
-  invisible(list(theta = theta, radius = at / scale[1], end = ends / scale[1],
+  invisible(list(theta = theta, radius = at / scale[1], end = ends / scale[1], tangent_pt = shift,
                  outer = max(ends, symbols$end) / scale[1], pt_per_unit = unname(scale[1]),
                  mark_theta = setNames((90 - symbols$angle) %% 360, symbols$group),
                  overflow_pt = pmax(0, excess)))

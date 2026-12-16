@@ -15,6 +15,10 @@ from zipfile import ZipFile
 from bs4 import BeautifulSoup, Comment, NavigableString, Tag
 
 
+TITLE_RULE = json.loads((Path(__file__).resolve().parents[1] /
+                         "assets/protected-template/report-title.json").read_bytes())
+
+
 def require(condition, message):
     if not condition:
         raise ValueError(message)
@@ -229,6 +233,8 @@ def audit_structure(doc, locale, titles, language, nested=REFERENCE_NESTED, *, p
                         if isinstance(child, NavigableString) and not isinstance(child, Comment)),
             "header", "only the figure title and date belong above chapter 1",
         )
+        for title in header[0].select("h1.title"):
+            check(not re.search(TITLE_RULE["reject"], text(title), re.I), "header", TITLE_RULE["message"])
     sections = doc.select(".section.level1")
     check(len(sections) == 14, "contents", f"expected 14 chapters, found {len(sections)}")
     if len(sections) != 14:
@@ -514,12 +520,20 @@ def audit(package, reference=None, browser_path=None, static_only=False):
     reports = {}
     outlines = {}
     language = "python" if (package / "main.py").is_file() else "r"
+    contract_path = package / "backend_contract.json"
+    identity = json.loads(contract_path.read_bytes()).get("package_identity") if contract_path.is_file() else None
+    stem = identity.get("manual_stem") if isinstance(identity, dict) else None
     for locale in ("cn", "en"):
         matches = list(package.glob(f"*_{locale}.html"))
         if len(matches) != 1:
             issues.append(f"{locale}: expected one report HTML, found {len(matches)}")
             continue
         report = reports[locale] = matches[0]
+        if stem:
+            wanted = f"{stem}_{locale}"
+            sources = list(package.glob(f"*_{locale}." + ("ipynb" if language == "python" else "Rmd")))
+            if report.stem != wanted or [p.stem for p in sources] != [wanted]:
+                issues.append(f"{locale}: keep exactly one {wanted} source and its matching HTML")
         doc = BeautifulSoup(report.read_bytes(), "html.parser")
         outlines[locale] = tuple(len(section.select(":scope > .section.level2"))
                                  for section in doc.select(".section.level1"))

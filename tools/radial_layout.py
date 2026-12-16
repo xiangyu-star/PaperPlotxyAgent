@@ -8,6 +8,7 @@ from tools.ring_geometry import inspect_ring
 from tools.ring_sectors import allocation_profile, inspect_sectors
 from tools.radial_fidelity import radial_fidelity
 from tools.radial_typography import compare_radial_ink
+from tools.radial_bands import band_comparison
 from tools.arc_swatches import opening_swatches
 
 
@@ -65,10 +66,10 @@ def _interior_coverage(image: Image.Image, fit: dict) -> float | None:
 
 def ring_comparison(generated: Image.Image, reference: Image.Image) -> dict:
     """Both fits use native rasters and report positions relative to their own canvas."""
-    ref = ring_evidence(reference)
+    ref = ring_evidence(reference, include_positions=True)
     if not ref:
         return {}
-    gen = ring_evidence(generated)
+    gen = ring_evidence(generated, include_positions=True)
     a = _interior_coverage(reference, ref)
     b = _interior_coverage(generated, gen or ref)
     detail = {}
@@ -80,6 +81,13 @@ def ring_comparison(generated: Image.Image, reference: Image.Image) -> dict:
             "scope": "Foreground fraction within 40% radius. A projected location may miss a shifted ring. "
                      "Verify alignment, visible links, transparency units, clipping and layer order."}
     fits = {"reference": ref, "generated": gen or {"available": False}}
+    if bands := band_comparison(generated, reference, fits):
+        detail["label_bands"] = bands
+    # Do not send individual coordinates to the reviewer or retain them in
+    # receipts. Coordinates from one population cannot position the other.
+    for fit in fits.values():
+        fit.pop("positions", None)
+        fit.pop("division_evidence", None)
     fidelity = radial_fidelity(generated, reference, fits)
     if fidelity:
         detail["fidelity"] = fidelity

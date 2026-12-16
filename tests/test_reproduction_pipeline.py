@@ -2560,6 +2560,37 @@ class ReproductionTests(unittest.TestCase):
         style.write_bytes(b"invalid")
         self.assertEqual(reference_outline(str(style)), {})
 
+    def test_public_names_are_independent_of_internal_layout_terms(self):
+        from tools.reference_outline import compact_names
+        from agent.react_tool_agent import _derive_canonical_package_name, manual_contract_notes
+        for name in ("signed_membership_chord", "Circos", "signedOverlapChords", "circlize", "chord_diagram"):
+            self.assertEqual(compact_names(name), ("circos", "Circos"))
+        self.assertEqual(compact_names("upset_chord"), ("upset_chord", "UpsetChord"))
+        self.assertEqual(compact_names("mirror_violin"), ("mirror_violin", "MirrorViolin"))
+        self.assertEqual(compact_names("wnt_enrichment"), ("wnt_enrichment", "WNTEnrichment"))
+        self.package.mkdir(parents=True, exist_ok=True)
+        identity = {"paper": "A study, Nature (2023)", "plot_family": "signed_membership_chord",
+                    "manual_stem": "Circos", "figure_panel": "Extended Data Figure 11g", "language": "R"}
+        (self.package / "backend_contract.json").write_text(json.dumps({"package_identity": identity}))
+        self.assertEqual(_derive_canonical_package_name(self.package, "other"), "circos_2023_Nature_EDFig11g_R")
+        self.assertFalse(manual_contract_notes(self.package, ["Circos_cn.html", "Circos_en.Rmd"]))
+        self.assertIn("Circos_cn", manual_contract_notes(self.package, ["signed_membership_chord_cn.html"]))
+
+    def test_zip_token_single_prefix_preserves_published_panel_case(self):
+        from agent.react_tool_agent import _derive_canonical_package_name
+        from tools.repo_scanner import figure_filename_token
+        self.package.mkdir(parents=True, exist_ok=True)
+        identity = dict(journal="Cell", year=2024, plot_family="density", language="R")
+        for raw, expected in (("EDFig8b", "EDFig8b"), ("ED Fig. 8B", "EDFig8B"),
+                              ("Supplementary Figure 4E", "FigS4E"), ("Fig.S4E", "FigS4E"),
+                              ("S4E", "FigS4E"), ("Figure 2 H", "Fig2H"), ("11g", "Fig11g")):
+            with self.subTest(raw=raw):
+                identity["figure_panel"] = raw
+                (self.package / "backend_contract.json").write_text(json.dumps({"package_identity": identity}))
+                self.assertEqual(_derive_canonical_package_name(self.package, "other"),
+                                 f"density_2024_Cell_{expected}_R")
+        self.assertFalse(figure_filename_token("Figure 7a-c"))
+
     def test_release_name_uses_citation_only_for_the_same_doi(self):
         from agent.react_tool_agent import _derive_canonical_package_name
         self.package.mkdir(parents=True, exist_ok=True)

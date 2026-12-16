@@ -23,6 +23,9 @@ _LABELS = {
 
 
 _ADVICE = {
+    "restore_label_bands": ("对照局部图核实名字与组标记各自的起排线，分别重排。原图单排时先用 aligned_fit "
+                            "在格内微调字距，保留名称、方位和图层。若有实测候选，选择可读的版式重绘全部图层。"
+                            "单排平移试算中的接触不能证明多排符合原图。"),
     "verify_annotation_basis": ("连续复核均指出缺少标注。逐层追查计算所需的原始总体、作者结果和显示映射。"
                                 "若有可核验的完整公开上游，按同一分析定义独立重算并说明差异；"
                                 "只有筛选子集时不得代算，保留缺项说明。勿用改字体替代这一检查。"),
@@ -226,6 +229,8 @@ def _next_action(row: dict, previous: dict, review: dict, repeated: set, persist
             and previous.get("next_action") != "verify_annotation_basis"
             and "randomization" not in row["actions"]):
         return "verify_annotation_basis"
+    if any(d.get("id") == "V_RADIAL_BANDS" for d in defects):
+        return "restore_label_bands"
     fidelity = ring.get("fidelity") if isinstance(ring, dict) else None
     if (isinstance(fidelity, dict) and fidelity.get("warnings")
             and set(row["reported"]).intersection({"global_orientation_and_geometry",
@@ -385,7 +390,7 @@ class RevisionMemory:
                 if (type(measured) is int and type(inside) is int and 12 <= measured <= 8000
                         and 0 <= inside < measured):
                     return (f"本稿 {measured} 个可测名称中，{measured-inside} 个基线未指向自己的导出格。"
-                            "先核实表、图及名称键是否一致。若要求逐格对应，保留格中心角，沿半径错排，"
+                            "先核实表、图及名称键是否一致。保留格中心角与原图的行数和起排线，"
                             "同时检查组合标注。不要通过移动文字到隔壁格子来消除相交。")
             vector = coverage.get("pdf_cell_allocation")
             vector = vector if isinstance(vector, dict) else {}
@@ -405,7 +410,7 @@ class RevisionMemory:
                                 "修正代码后重绘并核对名称和标注。")
                     return (f"同一份 PDF 的 {cells} 个格子中，至少 {cells-seen} 个没有任何名称基线指向。"
                             "这只说明排布需核查，不能据此判断缺数据。检查是否有引线、共享标签或非径向标注。"
-                            "若名称应逐格对应，固定格中心角，只调整径向排布，比较时不要只看碰撞总数。")
+                            "若名称应逐格对应，固定格中心角，按原图比较起排位置和实际笔画间距。")
             inferred = vector.get("conditional_name_alignment") or coverage.get("conditional_grid_alignment")
             if isinstance(inferred, dict):
                 n, fits, aligned = (inferred.get(k) for k in (
@@ -418,7 +423,7 @@ class RevisionMemory:
                             f"在所有符合分组的排法中最多 {aligned}/{n} 个文字方向对准格子。"
                             f"偏移中位数约 {drift:g}°，相邻格距约 {pitch:g}°。"
                             "先核实本稿实际格中心、组序与文字角度，排除引线或其他标注规则。"
-                            "若错位，固定格中心角，沿半径分行避让。不要按原图增删数据。"
+                            "若错位，固定格中心角，保留原图的行数和对齐方式。不要按原图增删数据。"
                             "有可兼容的等权双向成员结构时可在独立目录试排 configure_membership_chords。")
         if previous and count == previous[0] and overlap + clipped >= max(20, 4 * previous[1], count // 4):
             return (f"两稿检测到的文字段数量相同，文字相交和裁切合计从 {previous[1]} 增至 {overlap+clipped}。"
@@ -428,7 +433,7 @@ class RevisionMemory:
                 and coverage.get("link_coordinates_checked") is False and overlap >= 20
                 and type(capacity.get("tight_neighbors_if_one_row")) is int
                 and capacity["tight_neighbors_if_one_row"] >= 20):
-            return ("当前 PDF 有较多文字相交，估算的单排空间也紧张。先正式评审，再比较固定方位的多排布局。"
+            return ("当前 PDF 有较多文字相交，估算的单排空间也紧张。先正式评审，按原图行数试排并核对字距。"
                     "若为双向成员弦图且符合等权条件，可用 configure_membership_chords(trial_only=true) "
                     "在相同输入上对照排版。核实名称是否仍在各自角度内，不要把输入数量当成已绘数量。")
         layers = result.get("layer_evidence")

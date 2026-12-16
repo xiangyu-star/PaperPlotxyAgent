@@ -57,7 +57,7 @@ from tools.notebook_report_renderer import (
     sync_package_report_style_css,
 )
 from tools.repo_checkout import checkout, checkout_info
-from tools.repo_scanner import figure_key, find_figure, scan_repository
+from tools.repo_scanner import figure_filename_token, figure_key, find_figure, scan_repository
 from tools.planner_view import (checkpoint_overviews, downloaded_overview, drawing_overview, measurement_message, prepare_source_panel, preview_message,
                                 reference_message, source_panel_message, unique_overview)
 from tools.source_document import prepare_source_pdf
@@ -67,7 +67,8 @@ from tools.plot_calls import PlotCallHistory
 from tools.mark_granularity import geometry_hint
 from tools.layer_evidence import layer_evidence
 from tools.reference_resolution import resolution_choices
-from tools.reference_outline import outline_issues, parameter_table_issues, reference_outline
+from tools.reference_outline import (compact_names, outline_issues, parameter_table_issues,
+                                     reference_outline, report_title_issue)
 from tools.visual_critic import critique_figure_pair, orientation_check
 from tools.visual_candidates import RenderSources, matches_review_inputs
 from tools.column_profile import changed_key_profiles, first_column_profile, table_stamps
@@ -296,7 +297,7 @@ def _derive_canonical_package_name(pkg: Path, fallback: str, citation=None) -> s
     try:
         contract = json.loads(contract_path.read_text(encoding="utf-8"))
         ident = contract.get("package_identity") or {}
-        plot_family = _safe_slug(str(ident.get("plot_family") or ""))
+        plot_family = compact_names(_safe_slug(str(ident.get("plot_family") or "")))[0]
         language = _safe_slug(str(ident.get("language") or ""))
         paper_str = str(ident.get("paper") or "")
         panel_raw = str(ident.get("figure_panel") or "")
@@ -343,7 +344,9 @@ def _derive_canonical_package_name(pkg: Path, fallback: str, citation=None) -> s
 
         panel_clean = re.sub(r"(?i)^\s*(?:extended\s+data\s+)?fig(?:ure)?\.?\s*", "", panel_raw).strip()
         is_ed = bool(re.search(r"(?i)extended\s+data", panel_raw))
-        panel_tok = f"EDFig{_safe_slug(panel_clean)}" if is_ed and panel_clean else (f"Fig{_safe_slug(panel_clean)}" if panel_clean else "")
+        panel_tok = figure_filename_token(panel_raw)
+        if not panel_tok and panel_clean:
+            panel_tok = ("EDFig" if is_ed else "Fig") + _safe_slug(panel_clean)
 
         parts = [p for p in (plot_family, year, journal, panel_tok, language) if p]
         if len(parts) == 5 and "unnamed_job" not in parts:
@@ -1652,6 +1655,8 @@ def build_default_registry(
                 and surname.casefold() not in lead[1].casefold()):
             return {"passed": False, "error": "Check the first author against the article byline for this DOI. "
                     "Correct the attribution or supply the verified title alone.", "first_surname": surname}
+        if delivery_profile == "compact":
+            plot_family, stem = compact_names(plot_family)
         args = [
             str(dest),
             "--paper", paper,
@@ -1661,6 +1666,8 @@ def build_default_registry(
             "--language", language,
             "--delivery-profile", delivery_profile,
         ]
+        if delivery_profile == "compact":
+            args.extend(["--manual-stem", stem])
         if registry.active_work is not None and registry.discovery_status:
             args.extend(["--status", registry.discovery_status])
         if registry.active_work is not None and dest.is_dir():
@@ -1672,6 +1679,10 @@ def build_default_registry(
         notes = {}
         registry.pending_chord_layout = None
         if res.get("returncode") == 0:
+            if delivery_profile == "compact":
+                notes.update(plot_family=plot_family, manual_stem=stem,
+                             report_sources=[f"{stem}_{loc}." + ("Rmd" if language == "R" else "ipynb")
+                                             for loc in ("cn", "en")])
             registry.scaffold_citations[dest] = (doi, paper)
             if layout_plan is not None and registry.active_work is not None:
                 notes = drawing_plan.save(registry.active_work, layout_plan)
@@ -2536,7 +2547,9 @@ def build_default_registry(
                 "paper": {"type": "string", "description": "Paper identity including first author, journal and year."},
                 "doi": {"type": "string", "description": "Paper DOI."},
                 "panel": {"type": "string", "description": "Figure identifier and panel from the task."},
-                "plot_family": {"type": "string", "description": "Concise plot family slug in snake_case."},
+                "plot_family": {"type": "string", "description": "Short chart name in snake_case, e.g. circos, "
+                                "mirror_violin. Omit implementation details, paper metadata and versions. "
+                                "Use the returned report_sources filenames."},
                 "layout_plan": drawing_plan.schema(),
                 "signed_membership": {"description": "Optional compact R renderer for a two-bank signed membership chord diagram. "
                                       "Builds editable main, plot functions and contract. Expects members.tsv. See radial_layout.",
@@ -2985,12 +2998,12 @@ def manual_contract_notes(package: Path, reports: list[str]) -> str:
     if not isinstance(contract, dict):
         return ""
     identity = contract.get("package_identity")
-    family = identity.get("plot_family") if isinstance(identity, dict) else None
+    family = (identity.get("manual_stem") or identity.get("plot_family")) if isinstance(identity, dict) else None
     notes = []
     if isinstance(family, str) and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,99}", family):
         if any(re.search(r"_(?:cn|en)\.", name) and not name.startswith((family+"_cn.", family+"_en."))
                for name in reports):
-            notes.append(f"手册文件名前缀与当前 plot_family 不一致。统一使用 {family}_cn 和 {family}_en，"
+            notes.append(f"手册文件名前缀与契约不一致。统一使用 {family}_cn 和 {family}_en，"
                          "同步手册源文件、HTML、目录树与 README 引用，不留旧前缀副本。")
     params = contract.get("parameters")
     if isinstance(params, list) and any(
@@ -3235,10 +3248,12 @@ def _review_excerpt(content: str) -> str:
         current = trials.get("reviewed_outward_p90_pt")
         before = f" (current {current:g} pt)" if type(current) in (int, float) else ""
         note = " Custom type edits excluded." if trials.get("local_typography_excluded") else ""
-        if trials.get("measured_title_clip"):
+        if trials.get("reference_single_row"):
+            note += " Reference uses shared starts. Keep one row. Check the native size of any changed sheet."
+        elif trials.get("measured_title_clip"):
             note += " Narrow titles at unchanged size and canvas."
         lines.append(f"Local type proofs, no links or approval.{note} Rerender and review. "
-                     f"Compare p90 extra name distance{before} and letter width: " + _short_review_text(choices, 400))
+                     f"Compare p90 extra name distance{before} and letter width: " + _short_review_text(choices, 670))
     allowance = min(1100, 1400 - len("\n".join(lines)))
     lines.extend(_review_fix_lines(issues, allowance))
     if row.get("expected_data_differences"):
@@ -3357,6 +3372,9 @@ def report_preview_issue(html: Path, outline: dict | None = None) -> str:
     soup = BeautifulSoup(html.read_bytes(), "html.parser", from_encoding="utf-8")
     if soup.select_one("#header .author, #header .subtitle"):
         return "Render again with only title and date above chapter 1."
+    if title := soup.select_one("#header h1.title"):
+        if issue := report_title_issue(title.get_text(" ", strip=True)):
+            return issue
     sections = soup.select(".section.level1")
     problems = outline_issues(sections, outline or {}, html.stem[-2:], (html.parent / "main.py").is_file())
     if len(sections) == 14:
@@ -4257,7 +4275,7 @@ class ReActToolAgent:
                 (
                     f"【Stage 3 GSEA 对齐 14 章双语手册编写与离线 OmicsForge HTML 渲染】针对 jobs/{slug}/package：\n"
                     "1) 先读 get_skill_guidance(stage='manuals')，如有 next_offset 继续读取。按后端语言编写严格对齐 PlotXY GSEA 14 章蓝图的双语手册：Python 包编写 `*_cn.ipynb`/`*_en.ipynb`（禁留 `.Rmd`），R 包编写 `*_cn.Rmd`/`*_en.Rmd`。页首只放简短图名与日期，研究对象和图形类型用于命名，图号、作者及期刊放在正文。保留脚手架的预览标题 h2.toc-ignore 及双图结构，勿用 strong 替换标题。第 13 章用调用约定表与契约摘要，第 14 章用实际检查结果表。预览和来源不添加外链；\n"
-                    "2) 页首只有图名和日期，第 1 章含一个 `.hero-note` 和四张 `.summary-card`。保留脚手架 14 章标题与层级，第 4 章分输入总览和字段示例，第 6 章按参数组，第 7 章分参数、路径和调用示例三节，第 9 章分结果表和统计摘要。第 3 章 `├──`/`└──` 目录树逐项对应交付文件。第 6 章保留动态参数表，与契约中 80–100 项默认值及 meaning_cn、meaning 逐项匹配。第 8 章输出清单在先，沿用脚手架无框预览，复现图在上，论文原图在下。正文用简洁语言说明数据来源、可解释范围与读数精度。内部状态码、分数、评审过程留在工作记录。\n"
+                    "2) 使用脚手架现有手册文件名，前缀见 package_identity.manual_stem。第 1 章含一个 `.hero-note` 和四张 `.summary-card`。保留脚手架 14 章标题与层级，第 4 章分输入总览和字段示例，第 6 章按参数组，第 7 章分参数、路径和调用示例三节，第 9 章分结果表和统计摘要。第 3 章 `├──`/`└──` 目录树逐项对应交付文件。第 6 章保留动态参数表，与契约中 80–100 项默认值及 meaning_cn、meaning 逐项匹配。第 8 章输出清单在先，沿用脚手架无框预览，复现图在上，论文原图在下。正文用简洁语言说明数据来源、可解释范围与读数精度。内部状态码、分数、评审过程留在工作记录。\n"
                     "3) 第 3、4、5、8、9、11、13 章各保留可运行代码及实际输出。第 10 章放运行和重编命令。第 13 章只保留一张接口表、读契约的简短示例及摘要输出。第 14 章只显示一张实测结果表，沿用脚手架并加入当前图的科学检查，隐藏生成代码（R echo=FALSE，Notebook hide-input），删去导语和附注。调用 render_bilingual_reports 执行双语离线渲染，按 manual_issues 逐项修复后重编。"
                 ),
             ),

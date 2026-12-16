@@ -31,6 +31,7 @@ from tools.crop_context import equal_width_typography, source_context
 from tools.pdf_text_audit import audit_pdf_text_collisions, render_text_collision_grid
 from tools.rule_geometry import rule_geometry
 from tools.radial_layout import ring_comparison
+from tools.radial_bands import band_defect
 from tools.visual_candidates import archive_candidate
 
 
@@ -88,7 +89,7 @@ STRICT RULES:
    - Compare the Generated figure's **global geometry, plot-body-to-canvas fill ratio, label attachment distance, annotation placement, and font visual scale** directly against the Published Reference at equal display width!
    - Flag ALL of the following as `priority: "high"` `blocking_defects` (`verdict = "NEEDS_REFINEMENT"`):
      (a) Main plot body / circle / data ring shrunk noticeably smaller relative to the canvas than the Reference (e.g., excess outer dead margin reducing plot diameter by >4–5%).
-     (b) Labels visibly detached from their marks, ambiguous associations, excessive empty gaps or annotations pushed into a distant halo. Compare local clearance against the intervening labels in this input. A change in the number of rows needed for additional observations does not by itself establish detachment.
+     (b) Labels visibly detached from their marks, ambiguous associations, excessive empty gaps or annotations pushed into a distant halo. Inspect the reference's alignment before looking at collision totals. A second tier introduced across a single-row band changes the published layout. Evaluate name starts and group symbols separately, irrespective of word lengths or the number of observations.
      (c) A clear mismatch in readable text scale, weight or contrast at equal display width, such as tiny labels, a lost heading hierarchy or a missing emphasis style. Judge ink height, glyph width and contrast separately.
      (d) Invented visual elements NOT present in the Reference (e.g., added grey leader lines/radial connector ticks, extra divider boxes, or new concentric tracks that imply another variable).
    - Compare plot-body diameter at equal display size. Correct an oversized or undersized body toward the measured reference. Never shrink a correctly sized body to hide crowding, invent unreferenced leader ticks or remove required labels. Check proximity, legibility and unambiguous association to the correct mark. Report gratuitous multi-row fringes, detached labels and avoidable extra space. When independently supported text cannot fit the original baseline, require the smallest legible adjustment that keeps each identity and its anchor.
@@ -784,14 +785,21 @@ def critique_figure_pair(
                 "source instead fixes both anchors or uses different weights, check the layout code. "
                 "Never force sectors to opposite positions just to copy a reference or change the data.")
         capacity = text_audit.get("radial_capacity") or {}
+        user_prompt += (
+            "\nCompare the inner edges of short and long names around the rim, then the group symbols "
+            "as a separate band. A clean single row and an alternating fringe are different layouts even "
+            "when neither overlaps. Preserve the reference's row structure, alignment and legibility. "
+            "Different dataset sizes can change angular pitch, not the reference's typographic convention. "
+            "Where label_bands is available it samples the first neutral strokes on each page's own rays. "
+            "Spread is the P90–P10 distance as a percent of local rim radius, not word length. "
+            "Confirm the measured roles in the crops. Do not infer alignment from the absence of contacts.")
         if capacity.get("one_row_probe"):
             user_prompt += (
                 "\none_row_probe is a counterfactual, never an observed collision. It translates the current "
                 "individual name masks at fixed bearings to align their inner ink edges at the declared rim "
                 "inset. It excludes titles and annotations. Compare hypothetical pairs with actual contact_count. "
-                "Many hypothetical contacts can explain a stagger when this input is denser than the paper. "
-                "Judge excess radial travel, uneven spacing, legibility and attachment to the correct cell. "
-                "Do not require a single row in spite of measured contacts. No particular arrangement is proven optimal.")
+                "A failed translation tests one font and spacing only. It cannot justify adding a second "
+                "row when the published design has one. Check real glyph spacing and the correct cell.")
             if capacity["one_row_probe"].get("disjoint_baseline_pairs"):
                 user_prompt += (
                     " disjoint_baseline_pairs counts hypothetical contact pairs sharing no name. At least "
@@ -814,12 +822,8 @@ def critique_figure_pair(
                     "These are separate hypothetical moves, not collisions on the page, proof of optimality "
                     "or instructions to move all clear names together. Check the chosen inset itself, "
                     "readability, non-name layers and whether the extra spacing is visibly avoidable. "
-                    "Distinguish a larger input requiring staggered rows from an actual alignment defect. "
-                    "If the near tier occupies the apparent gap, measure from the neighboring ink, "
-                    "not from the bare track. Rows with matching cell bearings and little free space "
-                    "may be necessary. Identify a concrete unoccupied interval, an incorrect or ambiguous "
-                    "reading, or an avoidably large offset before blocking. A suggestion to try to find "
-                    "a better packing does not establish that the current one is defective.")
+                    "If the reference itself has several rows, judge their spacing within each row. "
+                    "Otherwise inspect shared starts, fit within each cell and independent symbol placement.")
         elif capacity.get("tight_neighbors_if_one_row"):
             user_prompt += (
                 "\nThe one-row capacity estimate tests the current text on a shared baseline. "
@@ -1109,7 +1113,9 @@ def critique_figure_pair(
         })
     col_cnt = int(text_audit.get("collision_count", 0) or 0)
     clip_cnt = int(text_audit.get("clipped_count", 0) or 0)
-    has_text_fail = bool(text_audit.get("available")) and (col_cnt > 0 or clip_cnt > 0)
+    ink = text_audit.get("radial_capacity", {}).get("ink", {})
+    contact = int(ink.get("contact_count", 0) or 0) if ink.get("available") else 0
+    has_text_fail = bool(text_audit.get("available")) and (col_cnt > 0 or clip_cnt > 0 or contact > 0)
     if has_text_fail:
         already_flagged = any(
             d.get("category") in {"labels_and_typography", "annotations_and_significance"}
@@ -1126,13 +1132,20 @@ def critique_figure_pair(
                     "region": "Zoomed T1–T4 text collision regions (see text_collision_grid.png)",
                     "category": "labels_and_typography",
                     "reference_observation": "Text labels, ticks, and significance annotations remain clearly separated with zero overlapping letters or page clipping.",
-                    "generated_observation": f"Deterministic PDF OBB audit detected {col_cnt} overlapping text-label pairs and {clip_cnt} clipped labels: {text_audit_summary['top_collisions'][:6]}",
-                    "fix_instruction": label_hint,
+                    "generated_observation": f"PDF audit found {col_cnt} overlapping boxes, {clip_cnt} clipped labels "
+                                             f"and {contact} radial ink contacts. {text_audit_summary['top_collisions'][:6]}",
+                    "fix_instruction": ("Inspect the actual touching glyphs in radial_capacity.ink and the zoomed "
+                                        "regions. Preserve the reference rows and every required label."
+                                        if contact and not (col_cnt or clip_cnt) else label_hint),
                 },
             )
         critique["verdict"] = "NEEDS_REFINEMENT"
 
-    fidelity = diff_info["metrics"].get("ring_geometry", {}).get("fidelity", {})
+    geometry = diff_info["metrics"].get("ring_geometry", {})
+    if extent in ("complete", "unavailable"):
+        if defect := band_defect(geometry.get("label_bands"), text_audit):
+            blocking.insert(0, defect)
+    fidelity = geometry.get("fidelity", {})
     # One colour shift alone can be caused by different data. Require both
     # severe body shrinkage and an independent palette/position warning.
     if (fidelity.get("radius_ratio", 1) < .75 and len(fidelity.get("warnings", [])) >= 2

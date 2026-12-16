@@ -274,6 +274,91 @@ heading_distances <- function(angle, width, height, center, size, preferred,
   position
 }
 
+# Resolve only tangential conflicts inside each original slot. The name
+# anchor stays on the same track; no identifier or link changes position.
+fit_radial_names <- function(words, angle, radius, width, pt, face, upright, gap) {
+  n <- length(angle)
+  shift <- numeric(n)
+  if (n < 2L || n > 1000L || !capabilities("cairo")) return(shift)
+  ix <- order(angle %% 360)
+  jx <- c(ix[-1L], ix[1L])
+  pitch <- (angle[jx] - angle[ix]) %% 360 * pi / 180
+  d <- pitch * pmin(radius[ix], radius[jx])
+  close <- d < 1.36 * pmax(pt[ix], pt[jx]) + gap
+  if (!any(close)) return(shift)
+  # Measure local ascenders and descenders with the current face and Cairo
+  # metrics. Only the small working sheet is rasterized, never the artwork.
+  path <- tempfile(fileext = ".pdf")
+  on.exit(unlink(path), add = TRUE)
+  scale <- 10L
+  band <- 2 * ceiling(max(pt) * 1.1)
+  span <- ceiling(min(max(width) + 6, max(pt) * 10 + 6))
+  chunk <- min(n, max(1, floor(3200000 / (scale^2 * band * span))))
+  batches <- split(seq_len(n), ceiling(seq_len(n) / chunk))
+  left <- upright & sin(angle * pi / 180) < 0
+  font <- par("family")
+  if (!nzchar(font)) font <- "sans"
+  grDevices::cairo_pdf(path, width = span / 72, height = band * chunk / 72,
+                       family = font, pointsize = 10, onefile = TRUE)
+  tryCatch({
+    par(mar = rep(0, 4), xaxs = "i", yaxs = "i", xpd = NA, family = font)
+    for (batch in batches) {
+      plot.new()
+      plot.window(c(-3, span - 3), c(0, band * chunk))
+      for (k in seq_along(batch)) {
+        i <- batch[k]
+        text(0, band * (chunk - k + .5), words[i], srt = 180 * left[i],
+             adj = c(as.integer(left[i]), .5), cex = pt[i] / 10, font = face[i])
+      }
+    }
+  }, finally = grDevices::dev.off())
+  top <- bottom <- vector("list", n)
+  for (page in seq_along(batches)) {
+    bitmap <- pdftools::pdf_render_page(path, page = page, dpi = 72 * scale)[1,,]
+    batch <- batches[[page]]
+    for (k in seq_along(batch)) {
+      j <- batch[k]
+      idx <- seq_len(band * scale)
+      mask <- bitmap[, idx + (k - 1L) * band * scale] < as.raw(172)
+      visible <- rowSums(mask) > 0
+      extent <- function(z) {
+        h <- (ncol(z) / 2 + 1 - max.col(z, ties.method = "first")) / scale
+        h[!visible] <- -Inf
+        pmax(h, c(-Inf, head(h, -1)), c(tail(h, -1), -Inf))
+      }
+      top[[j]] <- extent(mask)
+      bottom[[j]] <- extent(mask[,rev(idx)])
+    }
+  }
+  # Compare the two facing edges at matching distances from the centre.
+  # A descender only needs space where the next label actually has ink.
+  need <- rep(-Inf, n)
+  for (k in which(close)) {
+    i <- ix[k]
+    j <- jx[k]
+    pos <- seq_along(bottom[[i]])
+    alt <- pos + round((radius[i] - radius[j]) * scale)
+    ok <- alt >= 1 & alt <= length(top[[j]])
+    if (!any(ok)) next
+    space <- 2 * (radius[i] - 3 + pos[ok] / scale) * tan(pitch[k] / 2)
+    need[k] <- max(bottom[[i]][pos[ok]] + top[[j]][alt[ok]] + gap - space)
+  }
+  # Adjacent pairs share any shortage. Displacements have opposite signs
+  # in page coordinates and stay below one fifth of the local cell pitch.
+  bound <- numeric(n)
+  bound[ix] <- pmin(.2 * pmin(d, c(tail(d, 1), head(d, -1))), .18 * pt[ix])
+  for (iter in 1:80) {
+    excess <- pmax(0, need - shift[ix] + shift[jx])
+    if (max(excess) < .001) break
+    shift[ix] <- shift[ix] + .45 * (excess - c(tail(excess, 1), head(excess, -1)))
+    shift <- pmin(bound, pmax(-bound, shift))
+  }
+  if (any(need - shift[ix] + shift[jx] > .05)) {
+    warning("Single-row layout: inspect the remaining tight pairs on the exported PDF.")
+  }
+  shift
+}
+
 plot_signed_layout <- function(layout, data, p, palette, titles) {
   s <- layout$sectors
   k <- ncol(data$x)
@@ -312,9 +397,10 @@ plot_signed_layout <- function(layout, data, p, palette, titles) {
   rule <- function(a, b, width, col) {
     segments(Re(a), Im(a), Re(b), Im(b), col = col, lend = "butt", lwd = width * 4 / 3)
   }
-  label <- function(a, r, value, pt, col, face, upright) {
+  label <- function(a, r, value, pt, col, face, upright, tangent = 0) {
     z <- point(a, r)
     flip <- upright && Re(z) < 0
+    z <- z + 1i * tangent * point(a)
     rotation <- (90 - a + 180 * flip) %% 360
     text(Re(z), Im(z), value, srt = rotation, adj = c(as.integer(flip), .5),
          cex = pt / par("ps"), col = col, font = face)
@@ -368,7 +454,7 @@ plot_signed_layout <- function(layout, data, p, palette, titles) {
   item_col[item_high & plus & minus] <- p$mixed_accent
   # Measure and draw in the same device font. Cairo may substitute a local
   # face. Restore the document family for marks, axes and source titles.
-  narrow_items <- p$item_layout %in% c("paired_narrow", "packed_narrow")
+  narrow_items <- endsWith(p$item_layout, "_narrow")
   if (narrow_items) par(family = "Liberation Sans Narrow")
   measured <- vapply(seq_along(item_size), function(i) {
     label_metrics(rownames(data$x)[i], item_size[i], item_face[i])
@@ -388,8 +474,14 @@ plot_signed_layout <- function(layout, data, p, palette, titles) {
     }
   }
   anchors <- label_r
+  tangent <- numeric(length(anchors))
+  aligned <- startsWith(p$item_layout, "aligned")
   bounds <- page_limit(item_angle, center, size, .5 * measured["height", ] + 1)
-  if (p$item_layout != "aligned" && any(drawn)) {
+  if (startsWith(p$item_layout, "aligned_fit") && sum(drawn) > 1L) {
+    tangent[drawn] <- fit_radial_names(rownames(data$x)[drawn], item_angle[drawn],
+      label_r[drawn], measured["width", drawn], item_size[drawn], item_face[drawn],
+      p$item_upright, p$item_space_pt)
+  } else if (!aligned && any(drawn)) {
     anchors[drawn] <- pack_item_rays(item_angle[drawn], item_half[drawn], measured["width", drawn],
                                    label_r[drawn], bounds[drawn], p$item_row_gap_pt,
                                    paired = p$item_layout %in% c("paired", "paired_narrow"))
@@ -403,7 +495,7 @@ plot_signed_layout <- function(layout, data, p, palette, titles) {
     tight <- sum(pitch + 1e-8 < item_half[indices] + item_half[following])
     if (tight > 0L) {
       warning(sprintf(paste0("Single-row layout: %d gaps below the requested text clearance. ",
-                             "Use item_layout='packed' or increase both page dimensions."), tight))
+                             "Check the reference rows and try aligned_fit for optical spacing."), tight))
     }
   }
   item_end <- anchors + measured["width", ]
@@ -443,10 +535,13 @@ plot_signed_layout <- function(layout, data, p, palette, titles) {
   ordered <- ordered[order(anchors[ordered], seq_along(ordered))]
   for (j in ordered) {
     label(item_angle[j], anchors[j], rownames(data$x)[j], item_size[j],
-          item_col[j], item_face[j], p$item_upright)
+          item_col[j], item_face[j], p$item_upright, tangent[j])
   }
   if (narrow_items) par(family = p$font_family)
   if (p$show_marks) {
+    # A common annotation track has one inset from the projected rim.
+    # A long name in another sector does not need clearance under this mark.
+    annotations <- list()
     for (g in seq_along(layout$groups)) {
       rows <- layout$groups[[g]]
       mark <- data$mark[rows[1L]]
@@ -455,20 +550,34 @@ plot_signed_layout <- function(layout, data, p, palette, titles) {
       extent <- angle_pad(p$mark_pt + p$mark_clearance_pt, min(label_r[rows]))
       candidates <- unique(c(mid, item_angle[rows])) + p$mark_shift_deg
       mark_width <- label_metrics(mark, p$mark_pt, p$mark_face)["width"]
-      offsets <- vapply(candidates, function(angle) {
+      rays <- point(candidates)
+      start_r <- outer / sqrt(Re(rays)^2 + (aspect * Im(rays))^2) + p$item_pad_pt
+      offsets <- vapply(seq_along(candidates), function(index) {
+        angle <- candidates[index]
         sep <- abs(item_angle - angle) %% 360
         near <- drawn & pmin(sep, 360 - sep) < extent + item_half
-        ray <- point(angle)
-        base_r <- outer / sqrt(Re(ray)^2 + (aspect * Im(ray))^2) + p$item_pad_pt
-        max(base_r + p$mark_min_offset_pt, item_end[near]) + p$mark_pad_pt
+        max(start_r[index] + p$mark_min_offset_pt, item_end[near]) + p$mark_pad_pt
       }, numeric(1))
       limits <- page_limit(candidates, center, size, .5 * p$mark_pt + 1)
       overflow <- pmax(0, offsets + mark_width - limits)
       best <- order(overflow, abs(candidates - candidates[1]), offsets)[1]
-      angle <- candidates[best]
-      mark_r <- offsets[best]
-      if (overflow[best] > 0) warning(sprintf("Annotation near edge. Allow another %.1f pt.", overflow[best]))
-      label(angle, mark_r, mark, p$mark_pt, p$mark_color, p$mark_face, p$mark_upright)
+      annotations[[length(annotations) + 1L]] <- list(
+        text = mark, angle = candidates[best], start = start_r[best],
+        need = offsets[best] - start_r[best], room = limits[best] - start_r[best] - mark_width)
+    }
+    if (length(annotations)) {
+      need <- vapply(annotations, function(x) x$need, numeric(1))
+      room <- vapply(annotations, function(x) x$room, numeric(1))
+      shared <- min(max(need), min(room))
+      if (aligned && shared < max(need)) {
+        warning("Insufficient room for a shared annotation band. Check the page edges and label widths.")
+      }
+      for (entry in annotations) {
+        delta <- if (aligned) max(shared, entry$need) else entry$need
+        if (delta > entry$room) warning(sprintf("Annotation near edge. Allow another %.1f pt.", delta - entry$room))
+        label(entry$angle, entry$start + delta, entry$text, p$mark_pt,
+              p$mark_color, p$mark_face, p$mark_upright)
+      }
     }
   }
   banks <- list(which(s$source > 0 & s$source <= k), which(s$source > k))

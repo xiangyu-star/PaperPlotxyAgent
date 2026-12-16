@@ -1,0 +1,4 @@
+{
+  "reject": "(?:^|[\\s:：·|—–(（\\[\\-])(?:extended\\s+data\\s+|supp(?:lementary|lemental)?\\.?\\s*)?(?:ed\\s*)?fig(?:ure)?\\.?\\s*(?:s|ed)?\\s*\\d+(?:\\s*[\\(\\[]?[a-z][\\)\\]]?)?(?=\\W|$)|(?:扩展数据|扩展|补充|附|主)?图\\s*[sＳ]?\\s*[0-9０-９]+[a-z]?(?:\\s*[:：·—–|）\\)]|$)|\\bet\\s+al\\.?(?=\\s|[,·:：]|$)|(?:^|[\\s·|—–-])(?:R|Python)\\s*(?:绘图示例|后端示例包|复现示例|backend example package|plotting example)(?:$|[\\s·|:：])|(?:^|[\\s·|—–-])(?:APPROXIMATE_PUBLIC_RECONSTRUCTION|SOURCE_READY|GEOMETRY_ONLY)(?:$|[\\s·|:：])",
+  "message": "Use the subject and chart type as the title. Move figure numbers, citations and workflow labels into the appropriate chapter or contract."
+}

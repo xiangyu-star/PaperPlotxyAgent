@@ -242,6 +242,7 @@ def main() -> int:
     parser.add_argument("--doi", required=True)
     parser.add_argument("--panel", required=True)
     parser.add_argument("--plot-family", required=True)
+    parser.add_argument("--manual-stem", help="Short public file stem for both languages, without the locale.")
     parser.add_argument("--language", choices=["Python", "R"], required=True)
     parser.add_argument("--status", default="SOURCE_READY")
     parser.add_argument("--figure-ready-file", default="figure_ready.tsv")
@@ -320,6 +321,9 @@ def create_case(args: argparse.Namespace) -> int:
     source = Path(__file__).resolve().parents[1] / "assets" / "protected-template"
     if any(ch in args.plot_family for ch in ("/", "\\", ":")) or args.plot_family in (".", ".."):
         raise SystemExit("Use a plot family name without path components.")
+    if getattr(args, "manual_stem", None) is not None and not re.fullmatch(
+            r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}", args.manual_stem):
+        raise SystemExit("Use a short report stem without paths, extensions or spaces.")
     destination = args.destination.resolve()
     if not source.is_dir():
         raise SystemExit(f"Protected template missing: {source}")
@@ -340,6 +344,7 @@ def create_case(args: argparse.Namespace) -> int:
 
 
 def _populate_case(args: argparse.Namespace, source: Path, destination: Path):
+    stem = getattr(args, "manual_stem", None) or args.plot_family
     destination.mkdir(parents=True)
     for directory in (("docs",) if args.delivery_profile == "evidence" else ()) + ("example_input", "example_output", "figure_ref"):
         (destination / directory).mkdir()
@@ -412,7 +417,7 @@ def _populate_case(args: argparse.Namespace, source: Path, destination: Path):
     if args.language == "Python":
         for locale in ("cn", "en"):
             nb = _build_python_notebook(locale=locale, replacements=replacements)
-            (destination / f"{args.plot_family}_{locale}.ipynb").write_text(
+            (destination / f"{stem}_{locale}.ipynb").write_text(
                 json.dumps(nb, indent=2, ensure_ascii=False) + "\n",
                 encoding="utf-8",
             )
@@ -421,6 +426,8 @@ def _populate_case(args: argparse.Namespace, source: Path, destination: Path):
         path = destination / "backend_contract.json"
         contract = json.loads(path.read_text(encoding="utf-8"))
         contract["delivery_profile"] = "compact"
+        if getattr(args, "manual_stem", None):
+            contract["package_identity"]["manual_stem"] = stem
         contract["sources"] = {"state": "__CASE_SOURCE_RECORDS__"}
         path.write_text(json.dumps(contract, indent=2), encoding="utf-8")
         readme = destination / "README.md"
@@ -455,7 +462,7 @@ def _populate_case(args: argparse.Namespace, source: Path, destination: Path):
                                   behavior.strip())
             theme += '\n<style id="plotxy-preview-layout">\n' + css + "</style>"
             body = "\n\n".join(manual_sections(locale, False, replacements))
-            report = destination / f"{args.plot_family}_{locale}.Rmd"
+            report = destination / f"{stem}_{locale}.Rmd"
             report.write_text(header + body + "\n\n```{=html}\n" + theme.rstrip() + "\n```\n", encoding="utf-8")
 
 

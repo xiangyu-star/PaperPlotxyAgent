@@ -34,6 +34,17 @@ def figure_key(figure_id: str) -> tuple[str, int, str] | None:
     return _figure_match_key(match)
 
 
+def figure_filename_token(figure_id: str) -> str:
+    """Use published panel case and one prefix. Never collapse a panel range to its first panel."""
+    label = figure_id.strip()
+    match = _FIGURE.fullmatch(label) or _FIGURE.fullmatch("Fig " + label)
+    if not match:
+        return ""
+    family, number, _ = _figure_match_key(match)
+    prefix = {"main": "Fig", "extended": "EDFig", "supplement": "FigS"}[family]
+    return f"{prefix}{number}{match['panel'].lstrip(' _-')}"
+
+
 def _figure_match_key(match: re.Match) -> tuple[str, int, str]:
     kind = (match["kind"] or "").lower()
     if kind.startswith("e"):

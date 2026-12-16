@@ -8,6 +8,32 @@ import zipfile
 from bs4 import BeautifulSoup
 
 
+def report_title_issue(title: str) -> str:
+    """Use the same title content rule as the standalone offline Skill audit."""
+    rule = (Path(__file__).resolve().parents[1] / ".agents/skills/paper-figure-reproduction-backend"
+            / "assets/protected-template/report-title.json")
+    if not rule.is_file():
+        return ""  # An external skill may still check it at release.
+    policy = json.loads(rule.read_bytes())
+    return policy["message"] if re.search(policy["reject"], title, re.I) else ""
+
+
+def compact_names(family: str) -> tuple[str, str]:
+    """Keep the public chart name separate from an internal renderer description."""
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}", family):
+        return family, family  # let the scaffold reject invalid path components
+    words = re.split(r"[_-]+", re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", family).lower())
+    tokens = set(words)
+    if (tokens & {"circos", "circlize", "chord", "chords", "chorddiagram"}
+            and tokens <= {"circos", "circlize", "chord", "chords", "chorddiagram", "diagram", "plot",
+                           "direction", "directional", "signed", "membership", "overlap", "overlapping",
+                           "bidirectional", "two", "sided", "set", "sets", "circular", "gene", "genes",
+                           "differential", "expression", "deg", "degs", "multi", "track", "tracks"}):
+        return "circos", "Circos"
+    capitals = {"go", "gsea", "wnt", "pca", "rna", "dna", "umap", "kegg", "fdr", "atac", "snp"}
+    return "_".join(words), "".join(s.upper() if s in capitals else s.capitalize() for s in words)
+
+
 def parameter_table_issues(section, contract: Path, locale: str) -> list[str]:
     """Check the switcher's structured rows together before the interactive browser audit."""
     tables = section.select("pre[data-parameter-rows]")

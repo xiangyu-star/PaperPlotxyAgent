@@ -14,7 +14,7 @@ from unittest.mock import patch
 from agent.react_tool_agent import _review_excerpt
 from scripts.blind_trial import SKILL
 from tools import membership_plot as profile
-from tools.membership_trials import (blocked_layout_trials, _variants, _clean, _shortlist, _title_variants,
+from tools.membership_trials import (blocked_layout_trials, _variants, _aligned_variants, _clean, _shortlist, _title_variants,
                                      _same_renderer, _display_marks)
 
 
@@ -132,12 +132,38 @@ class LayoutProofs(unittest.TestCase):
             options = _variants(current, RIM)
             self.assertLessEqual(len(options), 6)
             same = {p.get("item_layout", layout) for p in options if "item_pt" not in p}
-            self.assertEqual(same, {"packed", "paired", "packed_narrow", "paired_narrow"})
+            self.assertEqual(same, {"packed", "paired", "packed_narrow", "paired_narrow",
+                                    "aligned_fit", "aligned_fit_narrow"})
             headings = _title_variants(current, proof)
             self.assertLessEqual(len(headings), 6)
             tested = {p.get("item_layout", layout) for p in headings}
-            self.assertTrue({layout, "packed_narrow", "paired_narrow"} <= tested)
-            self.assertTrue(tested & {"packed", "paired", "aligned"})
+            self.assertTrue({layout, "aligned_fit", "aligned_fit_narrow"} <= tested)
+
+    def test_reference_row_geometry_selects_single_row_trials_even_after_a_high_score(self):
+        review = dict(self.review, dimension_scores={"labels_and_typography": 97},
+                      blocking_defects=[{"id": "V_RADIAL_BANDS", "category": "labels_and_typography"}])
+        audit = review["text_collision_audit"]
+        audit.update(clipped_count=0, collision_count=0, radial_capacity={"median_neighbor_pitch_pt": 2.8})
+        geo = review["metrics"]["ring_geometry"]
+        geo["label_bands"] = {"names": {"reference_compact": True}}
+        expected = _aligned_variants(self.defaults, geo, audit["radial_capacity"])
+        self.assertTrue(1 <= len(expected) <= 6)
+        self.assertTrue(any("figure_width" in p for p in expected))
+        for changes in expected:
+            opt = {**self.defaults, **changes}
+            self.assertTrue(opt["item_layout"].startswith("aligned"))
+            self.assertGreaterEqual(min(opt["item_pt"], opt["accent_pt"]), 4)
+            self.assertLessEqual(max(opt["figure_width"], opt["figure_height"]), 8.65)
+            self.assertFalse({"group_gap", "source_gap", "item_weight", "label_mode", "bearing",
+                              "link_order", "show_marks", "item_row_gap_pt"} & changes.keys())
+
+        def inspect(cmd, **kwargs):
+            self.assertEqual(json.loads((Path(kwargs["cwd"])/"variants.json").read_bytes()), expected)
+            raise subprocess.TimeoutExpired("proof", 1)
+
+        with patch("tools.membership_trials.run_script", side_effect=inspect) as run:
+            self.assertFalse(self.check(**review))
+            run.assert_called_once()
 
     def test_projection_and_horizontal_radius_require_reliable_measurements(self):
         samples = {"reference": dict(RIM["reference"], rim_aspect_xy=1.08, horizontal_radius_pct_short_side=33.4),
@@ -229,7 +255,9 @@ class LayoutProofs(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("Rscript") and importlib.util.find_spec("pymupdf"), "R and PDF required")
     def test_modified_reader_must_reproduce_every_layout_table_before_proposing_text(self):
-        profile.prepare(self.pkg, LIB, changes={"body_radius": .322})
+        # This test isolates reader compatibility from a new label fitting
+        # decision. The synthetic geometry intentionally uses two rows.
+        profile.prepare(self.pkg, LIB, changes={"body_radius": .322, "item_layout": "paired"})
         result = subprocess.run(["Rscript", "--vanilla", "main.R"], cwd=self.pkg, capture_output=True, timeout=50)
         self.assertEqual(result.returncode, 0, result.stderr[:400])
         plot = self.pkg / "plot.R"

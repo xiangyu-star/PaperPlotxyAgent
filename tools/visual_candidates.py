@@ -156,6 +156,11 @@ def _summary(review: dict) -> dict:
             if type(value) is int and 0 <= value <= 10**9:
                 stats[key] = value
         ring = audit.get("radial_capacity")
+        probe = ring.get("one_row_probe") if isinstance(ring, dict) else None
+        if isinstance(probe, dict) and probe.get("names") == stats.get("measured_names"):
+            n, near = probe.get("names"), probe.get("current_names_within_1pt_of_baseline")
+            if type(n) is int and type(near) is int and 0 <= near <= n:
+                stats["names_near_baseline"] = near
         ink = ring.get("ink") if isinstance(ring, dict) else None
         if isinstance(ink, dict) and ink.get("available") is True and not ink.get("partial_coverage"):
             wanted, measured, contacts = ring.get("radial_labels"), ink.get("label_count"), ink.get("contact_count")
@@ -186,6 +191,9 @@ def _regressions(old: dict, new: dict) -> list[str]:
             flags.append(f"文字裁切从 {prior} 项增至 {current} 项")
         elif key == "ink_contacts" and current > prior and old.get("ink_measured") == new.get("ink_measured"):
             flags.append(f"相同检测数量下，环周字形接触从 {prior} 对增至 {current} 对")
+        elif (key == "names_near_baseline" and old.get("measured_names") == new.get("measured_names")
+              and prior-current >= max(10, .2*prior)):
+            flags.append(f"靠近共同起排线的名称从 {prior} 个减至 {current} 个，核对原图的行数与字距")
         elif (key == "names_in_own_slot" and current < prior and old.get("measured_names") == new.get("measured_names")):
             flags.append(f"名称基线对准本格的数量从 {prior} 降至 {current}，请检查避让是否造成错位")
         elif (key == "possible_radial_slots" and current < prior

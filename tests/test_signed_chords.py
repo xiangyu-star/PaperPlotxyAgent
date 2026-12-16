@@ -114,7 +114,11 @@ group <- rep(LETTERS[1:20],each=15)
 stars <- rep(c("NS","***"),each=15,length.out=300)
 emphasis <- (1:300) %% 8 == 0
 before <- par(c("cex", "family", "xpd"))
-fit <- radial_labels(theta, keys, .73, ifelse(emphasis,6.3,5.2), face=ifelse(emphasis,4,3),
+single <- radial_labels(theta, keys, .73, ifelse(emphasis,6.3,5.2), face=ifelse(emphasis,4,3),
+                        group=group, mark=stars, mark_pt=5.2, draw=FALSE)
+stopifnot(max(abs(single$radius - .73)) < 1e-8, all(abs(single$tangent_pt) <= .18*6.3),
+          identical(single$theta, theta), length(single$mark_theta) == 20)
+fit <- radial_labels(theta, keys, .73, ifelse(emphasis,6.3,5.2), face=ifelse(emphasis,4,3), paired=TRUE,
                      col=ifelse(emphasis,"red","grey30"), group=group, mark=stars, mark_pt=5.2)
 stopifnot(identical(fit$theta,theta), all(fit$radius >= .73 - 1e-7), diff(range(fit$radius)) > .01,
           !any(fit$overflow_pt > 0), length(fit$mark_theta) == 20, fit$outer < 1,
@@ -123,7 +127,7 @@ for (key in names(fit$mark_theta)) {
   d <- abs((theta[group == key] - fit$mark_theta[[key]] + 180) %% 360 - 180)
   stopifnot(min(d) < 1e-7)
 }
-ticks <- radial_labels(c(90,89.9,89,88.9), c("0","500","0","500"), .4, 4.5,
+ticks <- radial_labels(c(90,89.9,89,88.9), c("0","500","0","500"), .4, 4.5, paired=FALSE,
                        upright=FALSE, draw=FALSE)
 stopifnot(all(ticks$radius[c(1,3)] != ticks$radius[c(2,4)]))
 heading <- radial_labels(c(85,90), expression(italic(A)^"+", plain(B)), .6, 6, draw=FALSE)

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from collections import deque
 import math
+import re
 from pathlib import Path
 import time
 
@@ -66,7 +67,8 @@ def projected_slots(pdf: Path, n: int, width: float, height: float) -> dict:
                 slots[row["item"].replace("\u2212", "-")] = (
                     x / length, y / length, rim * length + p["item_pad_pt"])
             if len(slots) == n:
-                return {"center": (cx, cy), "slots": slots, "declared_inset_pt": p["item_pad_pt"]}
+                return {"center": (cx, cy), "slots": slots, "declared_inset_pt": p["item_pad_pt"],
+                        "rim_radii_pt": (rim, rim / ratio)}
     except (ArithmeticError, OSError, RuntimeError, KeyError, IndexError, ValueError, TypeError, AttributeError):
         pass
     return {}
@@ -165,12 +167,22 @@ def measure_single_row(rows, probe, scale, contacts):
         slots = probe["slots"]
         shifted = {}
         closer = []
-        offsets = []
+        offsets, marks = [], []
         stationary, moves = [], []
         remaining = 65_000_000
         for x, y, mask, text in rows:
             key = text.replace("\u2212", "-")
             if key not in slots:
+                if ("rim_radii_pt" in probe and re.fullmatch(r"\*{1,8}|NS|N\.S\.", key, re.I)
+                        and mask.size * 8 <= remaining and time.monotonic() <= deadline):
+                    # Measure the actual inner ink edge, irrespective of the
+                    # number of stars or the side on which a symbol is read.
+                    remaining -= mask.size * 8
+                    rx, ry = probe["rim_radii_pt"]
+                    yy, xx = np.nonzero(np.unpackbits(mask, axis=1))
+                    u, v = (xx + 8*x + .5) / scale - cx, (yy + y + .5) / scale - cy
+                    if len(u):
+                        marks.append(float(np.min(np.hypot(u, v)*(1-1/np.hypot(u/rx, v/ry)))))
                 continue
             if time.monotonic() > deadline or mask.size * 8 > remaining:
                 return {}
@@ -219,6 +231,9 @@ def measure_single_row(rows, probe, scale, contacts):
             local["individual_insets_from_4pt"] = single
         if "declared_inset_pt" in probe:
             local["declared_inset_pt"] = probe["declared_inset_pt"]
+        if len(marks) >= 12 and min(marks) >= 0:
+            local["marks_measured"] = len(marks)
+            local["mark_spread_p90_p10_pt"] = round(float(np.ptp(np.percentile(marks, [10, 90]))), 2)
         return {"names": len(slots), "hypothetical_contact_pairs": count,
                 "hypothetical_names_in_contact": groups.get("contacted_spans", 0),
                 "current_names_within_1pt_of_baseline": sum(abs(v) <= 1 for v in offsets),
