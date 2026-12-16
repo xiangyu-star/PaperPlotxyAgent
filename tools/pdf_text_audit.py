@@ -3,8 +3,8 @@
 Works across ANY R or Python scientific figure PDF (Circos, volcano, scatter, heatmap,
 GSEA, multi-panel tracks, etc.) without figure-specific hardcoding:
 1. Extracts every live text label from `preview.pdf` via PyMuPDF `rawdict`, merging
-   adjacent inline spans (e.g., italics + superscripts such as `Havcr2` + `cKO` or
-   `Clec7a` + `+`) into single logical labels so superscripts never false-positive
+   adjacent inline spans (e.g., italics + superscripts such as `x` + `2` or
+   `A` + `+`) into single logical labels so superscripts never false-positive
    against their own base word.
 2. Computes each label's true rotated tight Oriented Bounding Box (OBB) aligned with
    the text baseline direction vector `dir`, trimming glyph-bearing whitespace.
@@ -346,8 +346,8 @@ def _glyph_boxes_meet(a: dict, b: dict) -> bool:
 def _merge_inline_superscript_lines(labels: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Merge split plotmath/superscript lines sharing the same baseline angle and small gap.
 
-    For example, R plotmath often emits `Up in Havcr2` and its superscript `cKO` (or
-    `Up in Clec7a` + `+`) as two separate PDF lines at the exact same rotation angle
+    For example, R plotmath often emits `Area (m` and its superscript `2` (or
+    `Group A` + `+`) as two separate PDF lines at the exact same rotation angle
     where the modifier is smaller (`< 0.88 * base_size`) and sits right at the tail
     of the base label. Never merges significance markers (`NS`, `*****`) or equal-size
     distinct gene labels.
