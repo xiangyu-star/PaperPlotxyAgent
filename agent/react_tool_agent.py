@@ -1040,6 +1040,7 @@ def build_default_registry(
             # deleted the only successful preview to begin its next config.
             try:
                 source = target.read_text(encoding="utf-8") if append or replace_once is not None else content
+                result.update(registry.plot_calls.method_order(registry.active_work, target, source))
                 if ("--config" in source and re.search(r"\bmain\.(?:py|R)\b", source, re.I)
                         and re.search(r"\bplot\.(?:py|R)\b", source, re.I)
                         and re.search(r"\b(?:subprocess\.|system2?\s*\(|Popen\s*\()", source)):

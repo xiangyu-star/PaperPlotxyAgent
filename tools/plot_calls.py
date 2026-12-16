@@ -1,9 +1,11 @@
-"""Advisory comparison of drawing calls in inspected code and the default renderer."""
+"""Compare observed source calls with local analysis and drawing code."""
 from __future__ import annotations
 
 import ast
 from pathlib import Path
 import re
+
+from tools.row_selection import filter_order
 
 
 # Only compare recognizable plotting APIs. A shared data or utility function
@@ -111,6 +113,7 @@ class PlotCallHistory:
 
     def __init__(self):
         self._seen = {}
+        self._methods = {}
 
     def inspect(self, work: Path, path: Path, excerpt: str, start: int) -> dict:
         root = work.resolve()
@@ -120,11 +123,17 @@ class PlotCallHistory:
         if len(rel.parts) < 2 or not re.fullmatch(r"repo(?:-[0-9a-f]{12})?", rel.parts[0]):
             return {}
         calls = _calls(excerpt, path.suffix.lower())
-        if not calls.keys() & _ANCHORS:
-            return {}
         try:
             stat = path.stat()
+            if stat.st_nlink != 1 or path.resolve() != path:
+                return {}
         except OSError:
+            return {}
+        if path.suffix.lower() == ".r" and (order := filter_order(excerpt, _R_TOKEN, start)):
+            self._methods[path, order["method_line"]] = (stat.st_mtime_ns, stat.st_size, order)
+            if len(self._methods) > 8:
+                self._methods.pop(next(iter(self._methods)))
+        if not calls.keys() & _ANCHORS:
             return {}
         self._seen.pop((path, start), None)
         guarded = (path.suffix.lower() == ".r" and {"chordDiagram", "circos.text"} <= calls.keys()
@@ -135,17 +144,45 @@ class PlotCallHistory:
         target = root.parent / "package" / ("plot.R" if path.suffix.lower() == ".r" else "plot.py")
         return self.check(root, target)
 
-    def _current_sources(self, root, extension):
-        for (path, line), (mtime, size, calls, _) in reversed(self._seen.items()):
+    @staticmethod
+    def _live(records, root, extension):
+        for (path, line), (mtime, size, calls, *_) in reversed(records.items()):
             if path.suffix.lower() != extension or not path.is_relative_to(root):
                 continue
             try:
                 stat = path.stat()
-                if path.resolve() != path or (stat.st_mtime_ns, stat.st_size) != (mtime, size):
+                if stat.st_nlink != 1 or path.resolve() != path or (stat.st_mtime_ns, stat.st_size) != (mtime, size):
                     continue
             except (OSError, RuntimeError):
                 continue
             yield path, line, calls
+
+    def _current_sources(self, root, extension):
+        return self._live(self._seen, root, extension)
+
+    def method_order(self, work: Path, target: Path, source: str) -> dict:
+        """Point to a reversed computation order. No result or score is inferred."""
+        if not self._methods or target.suffix.lower() != ".r":
+            return {}
+        root = work.resolve()
+        if root.name != "_work" or not target.is_relative_to(root) or target.resolve() != target:
+            return {}
+        rel = target.relative_to(root)
+        if rel.parts[0].startswith("repo") or rel.parts[0] in {"visual_audit", "membership_trial"}:
+            return {}
+        current = filter_order(source, _R_TOKEN)
+        if not current:
+            return {}
+        matched = [(p, fact) for p, _, fact in self._live(self._methods, root, ".r")
+                   if fact["method"] == current["method"] and fact["summary"] == current["summary"]]
+        if len(matched) != 1 or matched[0][1]["filter_order"] == current["filter_order"]:
+            return {}
+        path, prior = matched[0]
+        return {"calculation_order_check": {
+            "inspected": path.relative_to(root).as_posix()[:240], "observed": prior, "current": current,
+            "advice": "已读源码与当前脚本的行筛选先后顺序不同。先确认两段代码是否对应同一分析，"
+                      "再核对输入范围和实际执行顺序。即使输入相同，处理次序也可能改变结果。"
+                      "若需修正，重新计算下游结果，不按论文图形调整筛选数量。"}}
 
     def chord_order_check(self, work: Path) -> dict:
         """Offer a native check only for explicit ordering arguments inspected in this job."""

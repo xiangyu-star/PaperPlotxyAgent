@@ -122,6 +122,63 @@ chordDiagram(tab, group=g, flag = list(secret=z), x==1, link.visible=ok)'''
         source.write_text("pass")
         self.assertNotIn("plot_call_check", self.write("ax.scatter(x,y)", "plot.py"))
 
+    def test_row_selection_order_is_separate_from_rendering_and_uses_only_seen_lines(self):
+        author = self.repo / "analysis.R"
+        author.write_text('unused <- "rowSums(fit)"\n# not evidence\n'
+                          'fit <- libraryName::DESeq(obj)\n'
+                          'selected <- rowSums(counts(fit)) >= threshold\n'
+                          'fit <- fit[selected, ]\n')
+        script = ('m <- m[rowSums(m) >= 6,,drop=FALSE]\n'
+                  'v <- DESeqDataSetFromMatrix(countData=m, meta, formula)\n'
+                  'out <- DESeq(v)\n')
+        def write(text):
+            result = json.loads(self.registry.execute("write_job_file", {
+                "rel_path": "test/_work/rebuild.R", "content": text}))
+            self.assertTrue(result["ok"])
+            self.assertEqual((self.work / "rebuild.R").read_text(), text)
+            return result.get("calculation_order_check")
+        self.assertFalse(write(script))
+        self.read(author, end_line=3)
+        self.assertFalse(write(script))
+        self.read(author, start_line=3)
+        note = write(script)
+        self.assertEqual(note["observed"], dict(method="DESeq", summary="rowSums", method_line=3,
+                                                 filter_line=5, filter_order="after"))
+        self.assertEqual(note["current"]["filter_order"], "before")
+        self.assertEqual(note["current"]["filter_line"], 1)
+        self.assertNotIn("threshold", str(note))
+        self.assertNotIn("calculation_order_check", self.write(script))
+        self.assertFalse(write("f <- DESeq(x)\nf <- f[rowSums(counts(f)) > 1,]\n"))
+        author.write_text("no_longer_current <- TRUE\n")
+        self.assertFalse(write(script))
+
+    def test_row_order_requires_one_direct_chain_and_same_live_method(self):
+        author = self.repo / "matrix.R"
+        original = "sub <- x[rowMeans(x) > 2,]\nx <- scale(sub)\n"
+        author.write_text(original)
+        self.read(author)
+        check = self.registry.plot_calls.method_order
+        local = self.work / "run.R"
+        def hint(code):
+            return check(self.work, local, code)
+        valid = "y <- scale(data)\nkeep <- rowMeans(y) > 0\ny <- y[keep,]\n"
+        self.assertTrue(hint(valid))
+        for text in (original, valid.replace("Means", "Sums"), valid.replace("rowMeans(y)", "rowMeans(x)"),
+                     valid.replace("scale", "vst"), valid.replace("keep,]", "other,]"),
+                     valid.replace("y[keep", "z[keep"), valid.replace("y[keep,]", "y[,keep]"),
+                     valid.replace("keep <-", "unrelated <- 1\nkeep <-"), valid + "a <- scale(v)\n",
+                     'x <- "' + valid + '"', "# " + valid, "if (test) " + valid,
+                     "data <- data[rowMeans(data)>2,]\n" + valid):
+            with self.subTest(text=text):
+                self.assertFalse(hint(text))
+        self.assertFalse(check(self.work, author, valid))
+        self.assertFalse(check(self.work, self.work / "run.py", valid))
+        self.assertFalse(check(self.root, local, valid))
+        other = self.repo / "other.R"
+        other.write_text(original)
+        self.read(other)
+        self.assertFalse(hint(valid))
+
     def test_only_reads_the_requested_excerpt_of_the_current_checkout(self):
         other = self.root / "jobs/elsewhere/_work/repo"
         other.mkdir(parents=True)
