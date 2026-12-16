@@ -4,7 +4,7 @@ import math
 import unittest
 from unittest.mock import Mock
 
-from tools.membership_paths import _measure, _paint_index
+from tools.membership_paths import _measure, _paint_index, _quadratic_trace
 
 
 class PathTests(unittest.TestCase):
@@ -34,6 +34,61 @@ class PathTests(unittest.TestCase):
 
     def check(self):
         return _measure(self.rows, self.spec, self.page)
+
+    def add_curves(self, tension, aspect):
+        for key, val in (("link_tension", tension), ("body_aspect", aspect)):
+            self.spec["parameters"].append(dict(name=key, default=val))
+
+        def side(start, end):
+            cx, cy = 197, 246
+            for i in range(81):
+                t = i / 80
+                # Interpolate on the chord then bend toward the center.
+                k = 2 * (tension - 1) * t * (1 - t)
+                x = start[0] + t * (end[0] - start[0]) + k * (start[0] + end[0] - 2 * cx)
+                y = start[1] + t * (end[1] - start[1]) + k * (start[1] + end[1] - 2 * cy)
+                yield round(x * 256) / 256, round((cy + (y - cy) / aspect) * 256) / 256
+
+        for path in self.paths:
+            a, _, b, c, _, d = [line[1] for line in path["items"]]
+            pts = [*side(a, b), *side(c, d)]
+            path["items"] = [("l", u, v) for u, v in zip(pts, pts[1:] + pts[:1])]
+
+    def test_curve_interior_and_endpoints_have_independent_evidence(self):
+        self.add_curves(.42, 1.09)
+        report = self.check()
+        self.assertEqual(report["curve_sides_checked"], 24)
+        self.assertEqual(report["curve_sides_match_default"], 24)
+        items = self.paths[4]["items"]
+        x, y = items[27][1]
+        items[26:28] = [("l", items[26][1], (x + 1, y)), ("l", (x + 1, y), items[27][2])]
+        report = self.check()
+        self.assertEqual(report["both_ends_match"], 12)
+        self.assertEqual(report["curve_sides_match_default"], 23)
+        # A second path has different source ends. Do not count its shape as a failure too.
+        self.rows[5]["source_fill_start_deg"] = "89"
+        report = self.check()
+        self.assertEqual(report["both_ends_match"], 11)
+        self.assertEqual(report["curve_sides_checked"], 22)
+        self.assertEqual(report["curve_sides_match_default"], 21)
+
+    def test_curve_shortcuts_and_unresolved_chords(self):
+        start, end = (100., 0.), (-100., 0.)
+        self.assertTrue(_quadratic_trace([start, end], start, end, (0, 0), 1., .5))
+        end = (0., 100.)
+        self.assertFalse(_quadratic_trace([start, end], start, end, (0, 0), 1., .5))
+        self.assertTrue(_quadratic_trace([start, end], start, end, (0, 0), 1., 1.))
+        tiny = (100., .5)
+        self.assertIsNone(_quadratic_trace([start, tiny], start, tiny, (0, 0), 1., .5))
+        self.assertNotIn("curve_sides_checked", self.check())
+
+    def test_curve_diagnostic_skips_unrecognized_or_discontinuous_traces(self):
+        self.add_curves(.5, .9)
+        items = self.paths[0]["items"]
+        items[10] = ("l", items[10][1], (204, 222))
+        self.assertEqual(self.check()["curve_sides_checked"], 22)
+        self.spec["parameters"][-2]["default"] = True
+        self.assertNotIn("curve_sides_checked", self.check())
 
     def test_wrap_and_offsets_have_independent_link_color_alpha_and_order_counts(self):
         self.assertEqual(set(self.check().values()), {12})

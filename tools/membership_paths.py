@@ -1,4 +1,4 @@
-"""Measure vector ribbon endpoints in a signed-membership PDF against its own export.
+"""Measure vector ribbon endpoints and traces against their signed-membership export.
 
 This check is conditional on the declared device, coordinate and fill conventions.
 It cannot infer the intended scientific mapping, reconstruct a hidden dataset,
@@ -19,6 +19,7 @@ from tools.membership_layout_check import _specification
 # a user-chosen number of degrees. Skip positions below device resolution.
 _TOL = .0042
 _BIN = 4 * _TOL
+_STEPS = 80  # signed-profile.R samples each side at 81 knots, including both ends.
 
 
 def _point(angle, center, radius, aspect=1.):
@@ -28,6 +29,49 @@ def _point(angle, center, radius, aspect=1.):
 
 def _slot(point):
     return tuple(math.floor(c / _BIN) for c in point)
+
+
+def _quadratic_trace(vertices, start, end, center, aspect, tension):
+    """Check the renderer's sampled curve in page units. None means unresolved.
+
+    Before the device projection, the endpoints are at the same radius. The
+    control point lies on their perpendicular bisector, so projection onto
+    the chord recovers the parameter t without a search over all knots.
+    """
+    origin = complex(*center)
+    a, b = complex(*start) - origin, complex(*end) - origin
+    delta = b - a
+    dx, dy = delta.real, delta.imag * aspect
+    length2 = dx * dx + dy * dy
+    if length2 <= (2 * _TOL * max(1., aspect) * _STEPS) ** 2:
+        return None
+    control = (a + b) * (tension - .5)
+
+    def knot(k):
+        t = k / _STEPS
+        return origin + (1 - t) ** 2 * a + 2 * (1 - t) * t * control + t * t * b
+
+    previous = None
+    last = -1
+    for v in vertices:
+        point = complex(*v)
+        rel = point - origin - a
+        idx = round(_STEPS * (rel.real * dx + rel.imag * aspect * dy) / length2)
+        if not last < idx <= _STEPS or (previous is None and idx != 0) or abs(point - knot(idx)) > _TOL:
+            return False
+        # Cairo can discard points on straight portions. A chord that cuts
+        # across the true curve must not count as the same sampled boundary.
+        if idx > last + 1:
+            segment = point - previous
+            if not segment:
+                return None
+            for k in range(last + 1, idx):
+                offset = knot(k) - previous
+                t = min(1., max(0., (offset / segment).real))
+                if abs(offset - t * segment) > _TOL:
+                    return False
+        last, previous = idx, point
+    return last == _STEPS
 
 
 def _paint_index(rows, keys, setting):
@@ -90,6 +134,9 @@ def _measure(rows, spec, page):
     paint = _paint_index(rows, keys, p["link_order"])
     seen, sequence = set(), []
     endpoints = color = alpha = 0
+    tension = p.get("link_tension")
+    measure_shape = type(tension) in (int, float) and 0 <= tension <= 1
+    sides = shape_matches = 0
     # The compact renderer traces a filled polygon from source start to
     # target end, target start and source end. Four boundary coordinates and
     # at least one interior vertex distinguish a link from an outer band.
@@ -103,9 +150,10 @@ def _measure(rows, spec, page):
         radii = [radial_distance(s[1]) for s in lines]
         if min(radii) >= radius - .02 or max(radii) > radius + radial_tol:
             continue
-        pts = [s[1] for s, r in zip(lines, radii) if abs(r - radius) <= radial_tol]
-        if len(pts) != 4:
+        rim = [j for j, r in enumerate(radii) if abs(r - radius) <= radial_tol]
+        if len(rim) != 4:
             continue
+        pts = [lines[j][1] for j in rim]
         count += 1
         x, y = _slot(pts[2])
         candidates = [i for xx in range(x - 1, x + 2) for yy in range(y - 1, y + 2)
@@ -116,7 +164,16 @@ def _measure(rows, spec, page):
         i = candidates[0]
         seen.add(i)
         sequence.append(i)
-        endpoints += all(math.dist(x, y) <= _TOL for x, y in zip(ends[i], pts))
+        matched = all(math.dist(x, y) <= _TOL for x, y in zip(ends[i], pts))
+        endpoints += matched
+        if (measure_shape and matched and rim[0] == 0 and rim[2] == rim[1] + 1
+                and rim[3] == len(lines) - 1 and all(u[2] == v[1] for u, v in zip(lines, lines[1:]))):
+            for k in (0, 2):
+                vertices = (s[1] for s in lines[rim[k]:rim[k + 1] + 1])
+                exact = _quadratic_trace(vertices, ends[i][k], ends[i][k + 1], center, aspect, tension)
+                if exact is not None:
+                    sides += 1
+                    shape_matches += exact
         color += bytes(round(c * 255) for c in shape["fill"]) == colors[i]
         alpha += abs(shape["fill_opacity"] - p["link_opacity"]) <= .004
     # A raster, an unrelated renderer, a shifted override or ambiguous
@@ -128,6 +185,9 @@ def _measure(rows, spec, page):
               "opacity_matches_default": alpha}
     if paint is not None and count == len(rows) == len(seen):
         result["paint_positions_match_default"] = sum(i == j for i, j in zip(sequence, paint))
+    if sides:
+        result["curve_sides_checked"] = sides
+        result["curve_sides_match_default"] = shape_matches
     return result
 
 

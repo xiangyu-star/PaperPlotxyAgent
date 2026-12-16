@@ -864,6 +864,12 @@ def critique_figure_pair(
                     "overrides, path resolution and export consistency, not inventing or dropping records. "
                     "Matching the export does not establish agreement with the source algorithm or the "
                     "final visible colour after overpainting. Assess those separately.")
+                if text_audit["membership_coverage"]["pdf_ribbons"].get("curve_sides_checked"):
+                    user_prompt += (
+                        " The curve counts measure individual sides of endpoint-matched ribbons against "
+                        "the sampled quadratic at the default tension, allowing PDF rounding and merged "
+                        "collinear vertices. Distinguish curvature from endpoint allocation and stacking. "
+                        "A different sampling or active tension can also cause a mismatch.")
             if text_audit["membership_coverage"].get("matched_direction_counts"):
                 user_prompt += (
                     "\nmatched_direction_counts verifies only the number of input rows by source and direction. "
