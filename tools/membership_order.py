@@ -40,7 +40,12 @@ def schema():
                     "description": "Use half_remainder_self only for trailing hidden self rows with two "
                                    "equal endpoints and self.link=2. Use none when every link is visible."},
     }
-    return {"type": "object", "properties": props, "required": list(props), "additionalProperties": False,
+    required = list(props)
+    props["source_row_order"] = {"type": "string", "enum": ["as_supplied", "character_ascending"],
+        "description": "After a sort conflict, resolve from the original column type. character_ascending "
+                       "stably sorts ASCII source blocks only. as_supplied keeps the verified table order. "
+                       "This has no effect on source_keys. Check item_ties separately."}
+    return {"type": "object", "properties": props, "required": required, "additionalProperties": False,
             "description": "Apply a verified circlize edge order only when links paint in input order. "
                            "Requires the two existing TSVs. Updates ranks, tied row order, offsets and "
                            "link_order together. Never infers a method or changes a sign, count or mark."}
@@ -74,10 +79,10 @@ def _tsv(rows):
 
 def _validated(work, args):
     props = schema()["properties"]
-    if not isinstance(args, dict) or args.keys() != props.keys():
+    if not isinstance(args, dict) or not set(schema()["required"]) <= args.keys() <= props.keys():
         raise ValueError("Supply all native_order fields, including the sign values and tie rule.")
-    for key, rule in props.items():
-        value = args[key]
+    for key, value in args.items():
+        rule = props[key]
         if (("enum" in rule and value not in rule["enum"])
                 or (rule["type"] == "boolean" and type(value) is not bool)
                 or (rule["type"] == "string" and (not isinstance(value, str) or not 0 < len(value) <= 256))):
@@ -189,7 +194,30 @@ def _compute(directory, skill, native, args, rscript, env):
     return json.loads(backend._read(directory / "order.json", 2 << 20))
 
 
-def apply_order(work, skill, args, rscript, env, *, trial=False):
+def _source_blocks(edges, n):
+    blocks = []
+    for _, s in edges:
+        if not blocks or blocks[-1] != s % n:
+            blocks.append(s % n)
+        if len(blocks) > n:
+            return None
+    return blocks if len(set(blocks)) == len(blocks) == n else None
+
+
+def _tie_delta(edges, members, keys):
+    """Compare two common stable tie rules *within* each signed group, not across groups."""
+    def sequence(rows):
+        groups = {}
+        for i in dict.fromkeys(i for i, _ in rows):
+            signature = tuple(members[i][k] for k in keys)
+            groups.setdefault(signature, []).append(i)
+        return groups
+    supplied = sequence(edges)
+    by_bank = sequence(sorted(edges, key=lambda pair: pair[1]))
+    return sum(a != b for sig, group in supplied.items() for a, b in zip(group, by_bank[sig]))
+
+
+def apply_order(work, skill, args, rscript, env, *, trial=False, review_order=None):
     """Install layout metadata atomically only after an exact, signed join."""
     if work.name != "_work" or work.resolve(strict=True) != work:
         raise ValueError("Expected the active work directory.")
@@ -209,6 +237,27 @@ def apply_order(work, skill, args, rscript, env, *, trial=False):
     text = backend._read(source, 8 << 20)
     ordered = _table(text, [args[k] for k in ("item", "source", "direction")])
     edges, native, order = _encode(members, totals, ordered, spec, args)
+    blocks = _source_blocks(edges, len(keys))
+    choice = args.get("source_row_order")
+    # Do not install conflicting ranks first and then issue a transient warning.
+    # A read excerpt alone cannot establish factor levels or the caller's intent.
+    if blocks and review_order and not choice:
+        cue = review_order(work, args["source_levels"], blocks)
+        if cue:
+            return {"ok": False, "installed": False, "trial_only": trial, **cue,
+                    "tie_positions_differ": _tie_delta(edges, members, keys),
+                    "error": "Source row order is unresolved. No files changed. Recheck the original field "
+                             "type and call native_order again with source_row_order=character_ascending "
+                             "for a verified ascending character sort, or as_supplied for a verified existing "
+                             "order. Keep source_levels in track order. For a separate stable sort by signed "
+                             "source factor before pivoting to one row per member, check whether "
+                             "item_ties=direction_then_source restores the first occurrence within each group."}
+    if choice == "character_ascending":
+        if not blocks or not all(level.isascii() for level in args["source_levels"]):
+            raise ValueError("Use a prepared, sorted table for interleaved groups or locale-specific collation.")
+        ordered = sorted(ordered, key=lambda row: row[args["source"]])
+        edges, native, order = _encode(members, totals, ordered, spec, args)
+        blocks = _source_blocks(edges, len(keys))
     with tempfile.TemporaryDirectory(dir=work) as tmp:
         directory = Path(tmp)
         proof = _compute(directory, skill, native, args, rscript, env)
@@ -244,14 +293,11 @@ def apply_order(work, skill, args, rscript, env, *, trial=False):
                 or text != backend._read(source, 8 << 20) or sha256(source.read_bytes()).hexdigest() != digest):
             raise ValueError("Source or renderer changed during the check. Nothing installed.")
         backend._install(folder, updates)
-    blocks = []
-    for _, s in edges:
-        if not blocks or blocks[-1] != s % n:
-            blocks.append(s % n)
-        if len(blocks) > n:
-            break
     return {"ok": True, "trial_only": trial, "visible_edges": len(edges), "items": len(members),
-            **({"source_blocks": blocks} if len(set(blocks)) == len(blocks) == n else {}),
+            **({"source_blocks": blocks} if blocks else {}),
+            "source_row_order": choice or "as_supplied",
+            "tie_positions_differ": _tie_delta(edges, members, keys),
+            "effective_rows_sha256": sha256(_tsv(ordered).encode("utf8")).hexdigest(),
             "custom_text_layout_preserved": originals["plot.R"] != profile,
             "ordered_table_sha256": digest, "item_ties": args["item_ties"],
             "native_version": proof["version"], "padded_banks": len(native)-len(edges),

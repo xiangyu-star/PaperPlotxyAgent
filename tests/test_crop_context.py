@@ -97,6 +97,39 @@ class CropChecks(unittest.TestCase):
         self.sheet.save(self.work / "full.png")
         self.assertFalse(source_context(self.work, self.reference, path))
 
+    def test_isolated_raster_ink_requires_a_verified_context_and_is_never_erased(self):
+        source = (self.work / "sheet.png").resolve()
+        dest = self.root / "context.png"
+        sheet = Image.new("RGB", (640, 590), "white")
+        drawing = ImageDraw.Draw(sheet)
+        drawing.ellipse((72, 90, 426, 465), outline="purple", width=6)
+        drawing.rectangle((0, 0, 3, 15), fill="black")
+        drawing.rectangle((0, 0, 10, 2), fill="black")
+        drawing.rectangle((0, 7, 8, 9), fill="black")
+        for kind in ("isolated", "nearby", "color", "solid"):
+            page = sheet.copy()
+            pen = ImageDraw.Draw(page)
+            if kind == "nearby":
+                pen.rectangle((20, 4, 26, 10), fill="black")
+            if kind == "color":
+                pen.line((0, 0, 0, 8), fill="red")
+            if kind == "solid":
+                pen.rectangle((0, 0, 12, 18), fill="black")
+            page.save(source)
+            page.crop((0, 0, 480, 480)).save(self.reference)
+            before = self.reference.read_bytes()
+            receipt = {source: sha256(source.read_bytes()).hexdigest()}
+            self.assertNotIn("panel_letter_candidate", source_context(self.work, self.reference, dest))
+            result = source_context(self.work, self.reference, dest, raster_sources=receipt)
+            self.assertEqual(result["source"], "sheet.png")
+            if kind == "isolated":
+                candidate = result["panel_letter_candidate"]
+                self.assertEqual(candidate["local_xyxy"], [0, 0, 11, 16])
+                self.assertNotIn("letter", candidate)
+            else:
+                self.assertNotIn("panel_letter_candidate", result)
+            self.assertEqual(self.reference.read_bytes(), before)
+
     def test_registered_white_corner_exposes_intact_source_without_assuming_a_letter(self):
         source = (self.work / "full.png").resolve()
         # A nonzero crop origin is different from the local change rectangle.

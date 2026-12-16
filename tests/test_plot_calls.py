@@ -5,7 +5,7 @@ import tempfile
 import unittest
 
 from agent.react_tool_agent import build_default_registry
-from tools.plot_calls import _bound_row_sort, _calls, compare_calls
+from tools.plot_calls import _bound_row_sort, _factor_pivot_sort, _calls, compare_calls
 
 
 class PlotCallTests(unittest.TestCase):
@@ -104,6 +104,30 @@ chordDiagram(tab, group=g, flag = list(secret=z), x==1, link.visible=ok)'''
         self.assertFalse(check(self.root / "other", levels, [0, 1, 2]))
         path.write_text(source + "\n# changed")
         self.assertFalse(check(self.work, levels, [0, 1, 2]))
+
+    def test_separate_factor_order_is_only_a_hint_for_a_matching_read_pipeline(self):
+        line = "mutate(field = factor(field, banks)) %>%\n  arrange(field)"
+        wide = " |> dplyr::mutate(rank=as.numeric(field)) |> select(id, rank) |> tidyr::pivot_wider(id)"
+        self.assertEqual(_factor_pivot_sort(line + wide, 33), 34)
+        for text in (line + "\nx |> pivot_wider(id)", line + " |> arrange(x)" + wide,
+                     line.replace("arrange(field)", "arrange(key)") + wide,
+                     line.replace("factor(field", "factor(other") + wide,
+                     (line + wide).replace("select(id, rank)", "sample_n(42)"),
+                     '"' + line + wide + '"', "# " + (line + wide).replace("\n", " ")):
+            self.assertIsNone(_factor_pivot_sort(text, 1), text)
+        path = self.repo / "plot.R"
+        path.write_text('x <- rbindlist(rows, idcol="site") |> arrange(site)\n'
+                        'chordDiagram(x,link.sort=TRUE,link.decreasing=TRUE)\n' + line + wide)
+        history = self.registry.plot_calls
+        self.read(path, end_line=2)
+        self.assertNotIn("tie_check", history.chord_order_check(self.work)["order_check"])
+        self.read(path, start_line=3)
+        clue = history.row_sort_check(self.work, ["West", "East"], [0, 1])["input_order_review"]
+        self.assertEqual(clue["factor_sort_before_pivot_line"], 4)
+        self.assertIn("direction_then_source", clue["tie_check"])
+        self.assertNotIn("banks", str(clue))
+        path.write_text("chordDiagram(x)")
+        self.assertFalse(history.chord_order_check(self.work))
 
     def test_unrelated_or_recoded_bind_does_not_establish_sort_order(self):
         binding = "rbindlist(groups, idcol='site')"

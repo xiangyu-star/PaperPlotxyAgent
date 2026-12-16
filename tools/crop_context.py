@@ -215,6 +215,36 @@ def _match_raster(parent, panel, *, verified):
     return bounds, changes.get(bounds)
 
 
+def _raster_corner_candidate(panel):
+    """Flag an isolated dark shape for inspection. Pixels cannot identify a letter."""
+    w, h = panel.size
+    short = min(w, h)
+    if short < 180:
+        return None
+    side = min(180, math.ceil(.10 * short))
+    a = np.asarray(panel.crop((0, 0, side, side)).convert("RGB"))
+    y, x = np.nonzero(a.min(axis=2) < 165)
+    if len(x) < 12:
+        return None
+    l, t, r, b = int(x.min()), int(y.min()), int(x.max()) + 1, int(y.max()) + 1
+    size = max(r-l, b-t)
+    if (min(r-l, b-t) < 4 or size > side*.55 or max(l, t) > size
+            or not .25 <= (r-l)/(b-t) <= 1.45 or r+size//2 > side or b+size//2 > side
+            or np.ptp(a, axis=2).max() > 40 or a.min() > 95
+            or not .12 < len(x)/((r-l)*(b-t)) < .84):
+        return None
+    # Include nearby compression artifacts when the remaining margin is
+    # completely white. Otherwise give no bounds for editing a raster.
+    y, x = np.nonzero(a.min(axis=2) < 255)
+    right, bottom = int(x.max()) + 1, int(y.max()) + 1
+    if right > r+8 or bottom > b+8 or max(right, bottom) >= side-1:
+        return None
+    return {"local_xyxy": [0, 0, right, bottom], "kind": "unidentified_raster_ink",
+            "note": "Check visually against the wider source. Only remove a confirmed standalone panel tag. "
+                    "Never remove scientific text, a data symbol or an uncertain mark. Coordinates are "
+                    "crop-local pixels, right and bottom exclusive. Preserve every other pixel."}
+
+
 def source_context(work: Path, reference: Path, dest: Path, pdf_pages=(), raster_sources=None) -> dict:
     """Show margins outside a verified crop. Never modify either input."""
     work = work.resolve()
@@ -256,7 +286,9 @@ def source_context(work: Path, reference: Path, dest: Path, pdf_pages=(), raster
             box, change = _match_raster(parent, panel, verified=verified is not None)
             if not box:
                 continue
+            candidate = _raster_corner_candidate(panel) if verified is not None and not change else None
             return {**_margin_image(parent, box, dest), "source": path.relative_to(work).as_posix(),
+                    **({"panel_letter_candidate": candidate} if candidate else {}),
                     **({"white_edge_change_xyxy": change} if change else {}),
                     "scale_estimates": print_scale(panel.width, parent.width),
                     "outside_ink": _outside_raster_ink(parent, box)}

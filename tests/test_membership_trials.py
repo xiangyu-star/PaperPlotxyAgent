@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from agent.react_tool_agent import _review_excerpt
+from agent.react_tool_agent import _layout_proof_action, _review_excerpt
 from scripts.blind_trial import SKILL
 from tools import membership_plot as profile
 from tools.membership_trials import (blocked_layout_trials, _variants, _aligned_variants, _clean, _shortlist, _title_variants,
@@ -92,6 +92,25 @@ class LayoutProofs(unittest.TestCase):
         brief = _review_excerpt(json.dumps(dict(self.review, layout_proofs={"options": [{"changes": opts[0]}]})))
         self.assertIn("Local type proofs", brief)
         self.assertIn("Rerender", brief)
+
+    def test_planner_sees_one_complete_compatible_measured_change_even_after_compression(self):
+        patch = {"item_layout": "aligned_fit", "item_pt": 4.5, "figure_width": 8.4, "title_pt": 8}
+        options = [{"changes": {"item_layout": "packed"}}, {"changes": patch}]
+        row = dict(self.review, summary_zh="a" * 3000, layout_proofs={"reference_single_row": True,
+                                                                    "options": options})
+        action = _layout_proof_action(row)
+        self.assertEqual(action, "configure_membership_chords(" +
+                         json.dumps({"changes": patch}, separators=(",", ":")) + ")")
+        excerpt = _review_excerpt(json.dumps(row))
+        self.assertIn(action, excerpt)
+        self.assertNotIn("packed", excerpt)
+        self.assertIn("Rerender all layers", excerpt)
+        self.assertFalse(_layout_proof_action(dict(row, verdict="PASS")))
+        self.assertFalse(_layout_proof_action(dict(row, blocking_defects=[])))
+        for value in (None, {}, {"item_weight": 45}, {"title_pt": True}, {"title_pt": "9"},
+                      {"body_radius": float("nan")}, {"main.R": "replace"}, {"item_layout": "untrusted"}):
+            options[1] = {"changes": value}
+            self.assertFalse(_layout_proof_action(row), value)
 
     def test_typography_edits_keep_proofs_available_but_never_enter_the_process(self):
         plot = self.pkg / "plot.R"

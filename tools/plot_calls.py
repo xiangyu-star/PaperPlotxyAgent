@@ -164,6 +164,46 @@ def _bound_row_sort(code: str, start: int):
     return None
 
 
+def _factor_pivot_sort(code: str, start: int):
+    """Find a stable factor sort before widening. Never infer the factor levels."""
+    if not all(name in code for name in ("factor", "arrange", "pivot_wider")):
+        return None
+    tokens = [(m[0], m.start()) for m in _R_TOKEN.finditer(code) if not m[0].startswith("#")]
+    words = [t for t, _ in tokens]
+
+    def pipe(k):
+        if words[k:k+3] == ["%", ">", "%"]:
+            k += 3
+        elif words[k:k+2] == ["|", ">"]:
+            k += 2
+        else:
+            return -1
+        return k + 3 if words[k:k+3] in (["dplyr", ":", ":"], ["tidyr", ":", ":"]) else k
+
+    for i, word in enumerate(words):
+        if word != "mutate" or i + 10 >= len(words):
+            continue
+        field = words[i+2]
+        if (not _ARG.fullmatch(field) or words[i+1:i+8] != ["(", field, "=", "factor", "(", field, ","]
+                or not _ARG.fullmatch(words[i+8]) or words[i+9:i+11] != [")", ")"]):
+            continue
+        j = pipe(i+11)
+        if j < 0 or words[j:j+4] != ["arrange", "(", field, ")"]:
+            continue
+        k, end = pipe(j+4), min(j+170, len(words))
+        while 0 <= k < end - 1 and words[k+1] == "(":
+            if words[k] == "pivot_wider":
+                return start + code.count("\n", 0, tokens[j][1])
+            if words[k] not in {"mutate", "select", "separate", "filter"}:
+                break
+            k, depth = k + 2, 1
+            while depth and k < end:
+                depth += (words[k] == "(") - (words[k] == ")")
+                k += 1
+            k = pipe(k)
+    return None
+
+
 class PlotCallHistory:
     """Keep call names from bounded, explicitly read same-task repository excerpts only."""
 
@@ -171,6 +211,7 @@ class PlotCallHistory:
         self._seen = {}
         self._methods = {}
         self._row_sorts = {}
+        self._pivot_sorts = {}
 
     def inspect(self, work: Path, path: Path, excerpt: str, start: int) -> dict:
         root = work.resolve()
@@ -190,6 +231,10 @@ class PlotCallHistory:
             self._row_sorts[path, line] = (stat.st_mtime_ns, stat.st_size, True)
             if len(self._row_sorts) > 8:
                 self._row_sorts.pop(next(iter(self._row_sorts)))
+        if path.suffix.lower() == ".r" and (line := _factor_pivot_sort(excerpt, start)):
+            self._pivot_sorts[path, line] = (stat.st_mtime_ns, stat.st_size, True)
+            if len(self._pivot_sorts) > 8:
+                self._pivot_sorts.pop(next(iter(self._pivot_sorts)))
         if path.suffix.lower() == ".r" and (order := filter_order(excerpt, _R_TOKEN, start)):
             self._methods[path, order["method_line"]] = (stat.st_mtime_ns, stat.st_size, order)
             if len(self._methods) > 8:
@@ -265,12 +310,22 @@ class PlotCallHistory:
         path, line = candidates[0]
         return {"input_order_review": {
             "inspected": path.relative_to(root).as_posix()[:240], "arrange_line": line,
+            **self._tie_evidence(root, path),
             "supplied_source_blocks_1based": [i+1 for i in block_order],
             "character_sort_1based": [i+1 for i in lex],
             "advice": "本次传入的可见边按来源分块，次序与这些名称的字符升序不同。"
                       "已读绘图脚本先合并行，再按来源标识排序。用原始列表名和实际列类型核实该步骤是否生成绘图输入。"
                       "具名列表的 idcol 可能是字符列，轨道因子顺序不一定是叠绘行序。"
                       "若不同，按原脚本稳定排序可见边，再调用 native_order。不要更改轨道位置、方向、统计量或行内并列次序。"}}
+
+    def _tie_evidence(self, root, path):
+        lines = [line for p, line, _ in self._live(self._pivot_sorts, root, ".r") if p == path]
+        if len(lines) != 1:
+            return {}
+        return {"factor_sort_before_pivot_line": lines[0],
+                "tie_check": "另有先按因子稳定排序再转宽表的步骤。核实它是否决定同组成员的初次出现顺序。"
+                             "若因子水平依次为正向各来源和负向各来源，用 item_ties=direction_then_source。"
+                             "该顺序不等于原始长表的叠绘顺序，先核实实际水平，不能只看轨道。"}
 
     def chord_order_check(self, work: Path) -> dict:
         """Offer a native check only for explicit ordering arguments inspected in this job."""
@@ -281,6 +336,7 @@ class PlotCallHistory:
                 continue
             return {"order_check": {
                 "inspected": path.relative_to(root).as_posix()[:240], "excerpt_start_line": line,
+                **self._tie_evidence(root, path),
                 "advice": "核实此调用属于目标图。若按输入行序叠绘，来源端等宽、各成员内等分且无自连接或仅用 "
                           "self.link=2 两端等宽占位，准备好两张输入表后，先单独调用 "
                           "configure_membership_chords(native_order=...)。传入按作者实际列类型、因子水平和"

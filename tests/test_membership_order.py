@@ -130,6 +130,56 @@ class NativeOrderTests(unittest.TestCase):
             self.assertEqual(self.snapshot(), before)
         self.assertEqual(self.src.read_text(), EDGES)
 
+    def test_evidence_of_unsorted_blocks_requires_a_method_decision_before_installation(self):
+        shutil.copytree(LIB, self.root / SKILL)
+        registry = build_default_registry(self.root)
+        registry.active_work = self.work
+        repo = self.work / "repo"
+        repo.mkdir()
+        script = repo / "diagram.R"
+        excerpt = ('t <- rbindlist(x, idcol="origin") |> arrange(origin, state)\n'
+                   'chordDiagram(t,link.sort=TRUE,link.decreasing=TRUE)')
+        script.write_text(excerpt)
+        registry.plot_calls.inspect(self.work, script, excerpt, 1)
+        def apply(**extra):
+            return json.loads(registry.execute("configure_membership_chords", {"native_order": dict(ARGS, **extra)}))
+        before = self.snapshot()
+        result = dict(rank=[6, 5, 4, 3, 2, 1], paint="reverse_rank", version="test",
+                      offsets={"b0": 8, "b1": 7, "b2": 5, "b3": 7})
+        with patch("tools.membership_order._compute", return_value=result) as compute:
+            blocked = apply()
+            self.assertFalse(blocked["ok"])
+            self.assertFalse(blocked["installed"])
+            self.assertEqual(blocked["input_order_review"]["character_sort_1based"], [1, 2])
+            self.assertEqual(blocked["tie_positions_differ"], 2)
+            self.assertEqual(before, self.snapshot())
+            compute.assert_not_called()
+            sorted_result = apply(source_row_order="character_ascending")
+            self.assertTrue(sorted_result["ok"])
+            self.assertEqual(sorted_result["tie_positions_differ"], 0)
+            self.assertEqual([r[:2] for r in compute.call_args.args[2][:3]],
+                             [("b0", "i2"), ("b0", "i0"), ("b2", "i1")])
+            as_given = apply(source_row_order="as_supplied")
+            self.assertTrue(as_given["ok"])
+            self.assertEqual(as_given["effective_rows_sha256"], sha256(EDGES.encode()).hexdigest())
+            self.assertNotEqual(as_given["effective_rows_sha256"], sorted_result["effective_rows_sha256"])
+            self.assertEqual(as_given["ordered_table_sha256"], sorted_result["ordered_table_sha256"])
+            self.assertEqual(self.src.read_text(), EDGES)
+            self.assertEqual(compute.call_count, 2)
+
+    def test_no_implicit_reordering_of_interleaved_or_locale_dependent_rows(self):
+        before = self.snapshot()
+        self.src.write_text(EDGES.replace("left", "Été"), encoding="utf8")
+        with self.assertRaisesRegex(ValueError, "locale-specific"):
+            self.call(source_levels=["Été", "right"], source_row_order="character_ascending")
+        rows = EDGES.splitlines(keepends=True)
+        self.src.write_text("".join(rows[i] for i in [0, 1, 4, 2, 5, 3, 6]))
+        with self.assertRaisesRegex(ValueError, "interleaved"):
+            self.call(source_row_order="character_ascending")
+        with self.assertRaisesRegex(ValueError, "Invalid native_order"):
+            self.call(source_row_order="guess")
+        self.assertEqual(self.snapshot(), before)
+
     def test_local_annotation_edits_survive_ordering_but_changed_link_logic_is_refused(self):
         path = self.folder/"plot.R"
         profile = path.read_text(encoding="utf8")

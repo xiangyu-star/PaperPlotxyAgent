@@ -113,14 +113,17 @@ DEFAULT_SYSTEM_PROMPT = (
     "use those local collision and clipping hints to refine labels before spending another vision round. "
     "After changing typography, compare the measured label_sizes_pt across renders. A device can round "
     "requested sizes. Check the PDF and PNG together before resubmitting. Never treat a clean preflight as approval.\n"
-    "   - Check explicit author layout rules before the first full render. An endpoint_order_review "
+    "   - Check explicit author layout rules before the first full render. Resolve any input_order_review "
+    "before proceeding. Track order, long-table paint order and tie order after widening may all differ. "
+    "An endpoint_order_review "
     "requires comparing both ends and paint order with the inspected method on your current data. "
     "Correct verified mapping errors before styling. Then call "
     "`visual_critique_figures(generated_image, reference_image, output_dir='jobs/<case>/_work/visual_audit', round_index=1)` "
     "on the first complete default preview pair.\n"
     "   - `visual_critique_figures` automatically crops four broad and fine-detail discrepancy regions (`H1`–`H4`) AND runs a rotated-OBB PDF text-collision audit (`T1`–`T4` `text_collision_grid.png`). Any overlapping or clipped text label is a HARD blocking defect (`verdict='NEEDS_REFINEMENT'`, convergence blocked).\n"
     "   - Whenever `verdict == 'NEEDS_REFINEMENT'` (especially ANY text overlap/clipping or fixable structural/layout/orientation/track/color-family/star/line-weight defect), "
-    "edit `plot.R`/`plot.py`, verify overrides, restore the default render, then run `visual_critique_figures` on that render. "
+    "use measured compatible layout_proofs before writing a new solver. Update controls or drawing functions, "
+    "verify overrides, restore the default render, then run `visual_critique_figures` on that render. "
     "Keep intermediate layout experiments under _work. After the first review, correct measured page "
     "clipping and ink contacts locally before spending another review. Use measured distances and "
     "reusable constraints, not hard-coded item names or fixed row indices. If the same text on the "
@@ -1719,10 +1722,10 @@ def build_default_registry(
                 if adopt_trial or settings is not None or changes is not None:
                     raise ValueError("Use native_order separately after preparing the two input tables.")
                 report = membership_order.apply_order(registry.active_work, bridge.skill_dir, native_order,
-                                                      _find_rscript(), _analysis_env(r=True), trial=trial_only)
-                order = registry.plot_calls.row_sort_check(registry.active_work, native_order.get("source_levels"),
-                                                           report.pop("source_blocks", None))
-                return {**order, **report}
+                                                      _find_rscript(), _analysis_env(r=True), trial=trial_only,
+                                                      review_order=registry.plot_calls.row_sort_check)
+                report.pop("source_blocks", None)
+                return report
             if adopt_trial:
                 if trial_only or settings is not None or changes is not None:
                     raise ValueError("Use adopt_trial alone after checking the trial.")
@@ -3218,6 +3221,28 @@ def _draft_changes(review: dict) -> str:
     return "同输入前稿对比，需复核。" + "。".join(hints[:2])
 
 
+def _layout_proof_action(row: dict) -> str:
+    """Offer a tested control change, never a script, data edit or inferred pass."""
+    proofs = row.get("layout_proofs")
+    if (row.get("verdict") != "NEEDS_REFINEMENT" or not row.get("blocking_defects")
+            or not isinstance(proofs, dict) or not isinstance(proofs.get("options"), list)):
+        return ""
+    allowed = {"item_pt", "accent_pt", "body_radius", "body_aspect", "item_pad_pt", "item_space_pt",
+               "item_row_gap_pt", "figure_width", "figure_height", "title_pt", "mark_pt", "tick_pt", "title_face"}
+    for option in proofs["options"][:2]:
+        patch = option.get("changes") if isinstance(option, dict) else None
+        if not isinstance(patch, dict) or not patch or not all(
+                (k in allowed and type(v) in (int, float) and 0 <= v <= 200)
+                or (k == "item_layout" and v in ("aligned", "aligned_narrow", "aligned_fit",
+                    "aligned_fit_narrow", "paired", "paired_narrow", "packed", "packed_narrow"))
+                for k, v in patch.items()):
+            continue
+        if proofs.get("reference_single_row") and not patch.get("item_layout", "aligned").startswith("aligned"):
+            continue
+        return "configure_membership_chords(" + json.dumps({"changes": patch}, separators=(",", ":")) + ")"
+    return ""
+
+
 def _review_excerpt(content: str) -> str:
     """Keep actionable evidence instead of retaining paths, hashes and a JSON tail."""
     try:
@@ -3243,8 +3268,7 @@ def _review_excerpt(content: str) -> str:
         lines.append(drift)
     trials = row.get("layout_proofs")
     if isinstance(trials, dict) and isinstance(trials.get("options"), list) and trials["options"]:
-        choices = [{k: o[k] for k in ("changes", "outward_p90_pt") if k in o}
-                   for o in trials["options"][:2] if isinstance(o, dict)]
+        action = _layout_proof_action(row)
         current = trials.get("reviewed_outward_p90_pt")
         before = f" (current {current:g} pt)" if type(current) in (int, float) else ""
         note = " Custom type edits excluded." if trials.get("local_typography_excluded") else ""
@@ -3252,8 +3276,9 @@ def _review_excerpt(content: str) -> str:
             note += " Reference uses shared starts. Keep one row. Check the native size of any changed sheet."
         elif trials.get("measured_title_clip"):
             note += " Narrow titles at unchanged size and canvas."
-        lines.append(f"Local type proofs, no links or approval.{note} Rerender and review. "
-                     f"Compare p90 extra name distance{before} and letter width: " + _short_review_text(choices, 670))
+        lines.append(f"Local type proofs, no links or approval.{note} Check name distance{before}. "
+                     f"Try first if compatible with the reviewed sheet and inputs: {action}. "
+                     "Rerender all layers and review.")
     allowance = min(1100, 1400 - len("\n".join(lines)))
     lines.extend(_review_fix_lines(issues, allowance))
     if row.get("expected_data_differences"):
@@ -3811,8 +3836,9 @@ class ReActToolAgent:
                 guidance += ("本轮窗口还剩 4 步。优先验证已写的脚本和本阶段结果。"
                              "保留已核准的图，明确未完成的工作。")
             if budget and budget.stage == "stage2_reconstruction" and remaining == 1:
-                guidance += ("本窗口最后一步。优先运行已有修复并核实当前画面。若还需写脚本，"
-                             "请在本轮按顺序提交写入和执行请求，并检查实际结果。")
+                guidance += ("本窗口最后一步。若采用试排，复制或写入代码并不会重画正式图。"
+                             "请在同一次回复中按顺序提交修改、执行及正式 main 入口重绘请求，"
+                             "确保最后一步得到新预览。若前一步可能失败，先在脚本内作断言。")
             # Persist notices at the tail. Rewriting the system prompt on every
             # countdown step would invalidate the entire cached request prefix.
             if guidance:
@@ -3973,9 +3999,15 @@ class ReActToolAgent:
                             if outcome.get("blocking_defects"):
                                 self.max_steps += budget.reserve_first_revision(outcome, self.max_steps - step)
                                 pending_revision = (step, fresh_review)
-                                guidance += ("先落实明确的修复，再单独核实有争议的项目。集中核对一到两轮后，"
-                                             "直接改绘图代码并重画。预留重渲染及再次评审的时间。"
-                                             "不要反复检索已经返回的评审，不能为贴合图形改动原始数据。")
+                                if action_hint := _layout_proof_action(outcome):
+                                    guidance += ("本稿有实测无重叠、无裁切、无笔画接触的局部试排。先核实画幅限制与原图行数。"
+                                                 "相符时优先原样试用这组参数，再改未解决的部分，先不要另写避让算法。"
+                                                 + action_hint + "。运行正式 main.R，检查全部图层和实测字号，再复评。"
+                                                 "试排未画弦线，也未执行自定义排版，不能代替整图验收。")
+                                else:
+                                    guidance += ("先落实明确的修复，再单独核实有争议的项目。集中核对一到两轮后，"
+                                                 "直接修改并重画。预留重渲染及再次评审的时间。")
+                                guidance += "不要反复检索已经返回的评审，不能为贴合图形改动原始数据。"
                         pivot = budget.observe_layout(outcome) if fresh_review else ""
                         if (fresh_review or evidence_update) and outcome.get("blocking_defects"):
                             guidance += budget.revisions.hint()
