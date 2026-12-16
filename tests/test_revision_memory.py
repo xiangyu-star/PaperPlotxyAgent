@@ -125,6 +125,28 @@ class RevisionRoutingTests(unittest.TestCase):
         self.assertFalse(render(None, 0))
         self.assertFalse(render(2, 0))
 
+    def test_source_padding_is_independent_of_count_driven_sector_positions(self):
+        layout = dict(source_arcs=6, matching_source_arcs=6, item_slots=85, matching_item_slots=85,
+                      departure_from_180_deg={"combined": -8.4})
+        ends = dict(declared_layout=layout, unlinked_space={"trailing_only": 4})
+        feedback = {**audit(0), "total_labels": 110, "membership_coverage": {"endpoint_allocation": ends}}
+        result = {"ok": True, "pdf_preflight": feedback}
+        hint = self.memory.preflight_hint
+        self.assertFalse(hint(result))
+        result["endpoint_order_review"] = {"priority_supplied": False}
+        ends["source_arcs_in_supplied_order"] = 6
+        self.assertFalse(hint(result))
+        del ends["source_arcs_in_supplied_order"]
+        layout["matching_item_slots"] = 84
+        self.assertFalse(hint(result))
+        layout["matching_item_slots"] = 85
+        text = hint(result)
+        self.assertIn("-8.4°", text)
+        self.assertIn("4 段来源弧", text)
+        self.assertIn("native_order", text)
+        self.assertFalse(hint(result))
+        self.assertFalse(self.memory.snapshot())
+
     def test_ring_body_and_colour_alerts_precede_local_text_moves(self):
         metrics = {"ring_geometry": {"fidelity": {"warnings": ["small body"]}}}
         errors = dict(metrics=metrics, text_collision_audit=audit(24))

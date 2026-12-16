@@ -252,6 +252,28 @@ paint_heading <- function(runs, angle, radius, color, upright) {
   }
 }
 
+# Reserve the projected height of a rotated heading, including a raised
+# suffix. Keep a shared baseline wherever possible. A long tick elsewhere
+# in the bank must not push an unrelated heading off the page.
+heading_distances <- function(angle, width, height, center, size, preferred,
+                              inner, pad, half, ticks, ends, tick_half) {
+  x <- sin(angle * pi / 180)
+  y <- cos(angle * pi / 180)
+  edge <- function(v, across, axis) {
+    space <- ifelse(v >= 0, size[axis] - center[axis], center[axis])
+    (space - abs(across) * .65 * height - 1.25) / pmax(abs(v), 1e-10)
+  }
+  limit <- pmin(edge(x, y, 1L), edge(y, x, 2L)) - width
+  position <- rep_len(preferred, length(angle))
+  for (j in which(limit < position)) {
+    delta <- abs(ticks - angle[j]) %% 360
+    near <- pmin(delta, 360 - delta) <= half[j] + tick_half
+    floor_r <- max(inner, ends[near]) + pad
+    position[j] <- min(preferred, max(limit[j], floor_r))
+  }
+  position
+}
+
 plot_signed_layout <- function(layout, data, p, palette, titles) {
   s <- layout$sectors
   k <- ncol(data$x)
@@ -496,6 +518,9 @@ plot_signed_layout <- function(layout, data, p, palette, titles) {
     bank_r <- origin_top * max(ray_scale(seq(start[bank[1]], end[tail(bank, 1L)], length.out = 65)))
     tick_r <- bank_r + p$axis_gap_pt + max(p$major_length_pt, p$minor_length_pt) + p$tick_pad_pt
     heading_r <- if (p$show_axis) tick_r else bank_r
+    inner <- heading_r
+    tick_angles <- tick_ends <- numeric()
+    extent <- 0
     if (length(tick_data) && p$show_tick_labels) {
       ticks <- do.call(rbind, tick_data)
       # Two scales can restart closer than one numeral height. Keep the
@@ -510,7 +535,9 @@ plot_signed_layout <- function(layout, data, p, palette, titles) {
       }
       row_r <- pack_item_rays(ticks$angle, rep(extent, nrow(ticks)), widths,
                               tick_r, limit, p$tick_space_pt + .6)
-      heading_r <- max(row_r + widths)
+      tick_angles <- ticks$angle
+      tick_ends <- row_r + widths
+      heading_r <- max(tick_ends)
       if (any(row_r + widths > limit)) {
         warning("Axis labels approach the page edge. Check major_step and the page dimensions.")
       }
@@ -528,15 +555,29 @@ plot_signed_layout <- function(layout, data, p, palette, titles) {
     centers <- pack_arc(ideal, half, low + half, high - half)
     if (is.null(centers)) stop("Insufficient heading arc. Increase page size, or adjust the heading spacing. ",
                                "Fixed spans apply only with item_weight = 0.")
+    distances <- rep(heading_r, length(bank))
+    # Moving inwards requires a wider angular allowance. Retain the initial
+    # layout if the bank is too tight, and report any actual overflow below.
+    safe <- angle_pad(heights + p$title_space_pt, inner + p$title_pad_pt)
+    reflow <- pack_arc(ideal, safe, low + safe, high - safe)
+    if (!is.null(reflow) && length(tick_ends)) {
+      widths <- vapply(headings, function(x) x$width, numeric(1))
+      fit <- function(a) heading_distances(a, widths, heights, center, size, heading_r,
+                                          inner, p$title_pad_pt, safe, tick_angles, tick_ends, extent)
+      if (any(fit(centers) < heading_r)) {
+        centers <- reflow
+        distances <- fit(centers)
+      }
+    }
     for (j in seq_along(bank)) {
-      edge_r <- heading_r + headings[[j]]$width
+      edge_r <- distances[j] + headings[[j]]$width
       edge_xy <- point(centers[j], edge_r)
       pos <- center + c(Re(edge_xy), Im(edge_xy))
       if (any(pmin(pos, size - pos) < 1)) {
         warning(sprintf("Title %s near the page edge. Allow %.1f pt more radial space.",
                         titles[s$source[bank[j]]], max(0, 1 - min(pos, size - pos))))
       }
-      paint_heading(headings[[j]], centers[j], heading_r, p$title_color, p$title_upright)
+      paint_heading(headings[[j]], centers[j], distances[j], p$title_color, p$title_upright)
     }
   }
   invisible(drawn)

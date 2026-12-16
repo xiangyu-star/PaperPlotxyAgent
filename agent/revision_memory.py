@@ -314,6 +314,34 @@ def _spacing_hint(coverage) -> str:
     return ""
 
 
+def _order_hint(result, coverage) -> str:
+    """Separate count-driven bank positions from the layout within a bank."""
+    advice = result.get("endpoint_order_review")
+    if not isinstance(advice, dict) or advice.get("priority_supplied") is not False:
+        return ""
+    ends = coverage.get("endpoint_allocation") if isinstance(coverage, dict) else None
+    if not isinstance(ends, dict) or "source_arcs_in_supplied_order" in ends:
+        return ""
+    layout = ends.get("declared_layout")
+    space = ends.get("unlinked_space")
+    if not isinstance(layout, dict) or not isinstance(space, dict):
+        return ""
+    count, items = layout.get("source_arcs"), layout.get("item_slots")
+    trailing = space.get("trailing_only")
+    if (any(type(v) is not int for v in (count, items, trailing))
+            or not 1 <= trailing <= count <= 24 or not 0 < items <= 8000
+            or layout.get("matching_source_arcs") != count or layout.get("matching_item_slots") != items):
+        return ""
+    offset = layout.get("departure_from_180_deg")
+    offset = offset.get("combined") if isinstance(offset, dict) else None
+    geometry = (f"当前计数与间距解释了两个开口相对正对位置的 {offset:+g}° 偏移。"
+                if type(offset) in (float, int) and .1 <= abs(offset) < 180 else "")
+    return (geometry + f"另有 {trailing} 段来源弧把未连接的空间全留在末端。"
+            "这与开口角距是两个问题。先核实已读绘图调用的不可见占位、排序参数及传入行序。"
+            "适用时用 configure_membership_chords(native_order=...) 在本次数据上计算两端和叠绘顺序，"
+            "再重绘评审。不能靠视觉猜测留白比例。")
+
+
 @dataclass
 class RevisionMemory:
     """A fresh, file-bound review is the only source of a new observation."""
@@ -324,6 +352,7 @@ class RevisionMemory:
     _source_rows: deque = field(default_factory=lambda: deque(maxlen=4), repr=False)
     _actions: set[str] = field(default_factory=set, repr=False)
     _last_preflight: tuple[int, int] | None = field(default=None, repr=False)
+    _order_noted: bool = field(default=False, repr=False)
 
     def preflight_hint(self, result: dict) -> str:
         """Compare consecutive generated PDFs, never infer that a label must be present."""
@@ -336,8 +365,12 @@ class RevisionMemory:
             return ""
         count, overlap, clipped = values
         self._last_preflight = count, overlap + clipped
-        return (self._label_hint(result, current, previous, count, overlap, clipped)
-                + _spacing_hint(current.get("membership_coverage")))
+        coverage = current.get("membership_coverage")
+        order = "" if self._order_noted else _order_hint(result, coverage)
+        if order:
+            self._order_noted = True
+        return (order + self._label_hint(result, current, previous, count, overlap, clipped)
+                + _spacing_hint(coverage))
 
     @staticmethod
     def _label_hint(result, current, previous, count, overlap, clipped):

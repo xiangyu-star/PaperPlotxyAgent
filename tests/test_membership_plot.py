@@ -307,6 +307,15 @@ stopifnot(identical(heading_runs("Plain", 8, 1)$text, "Plain"),
           identical(heading_runs("{Region}", 8, 2)$text, "Region"),
           identical(heading_runs("Fig {A}^+", 8, 1)$text, c("Fig ", "A", "+")),
           identical(heading_runs("C {incomplete", 8, 2)$text, "C {incomplete"))
+# The long tick in the east limits the east heading only. The north and
+# south headings are longer, so their available page margin matters.
+pos <- heading_distances(c(0, 90, 180, 270), c(43, 43, 43, 15), rep(8, 4),
+                         c(100, 100), c(200, 200), 64, 38, 2, rep(4, 4),
+                         c(359, 90, 182), c(48, 62, 55), 2)
+stopifnot(all.equal(pos, c(55.75, 64, 57, 64)))
+off <- heading_distances(c(0, 90), c(43, 43), c(8, 8), c(92, 103), c(200, 200),
+                         64, 38, 2, c(4, 4), c(359, 86), c(51, 55), 2)
+stopifnot(all.equal(off, c(53, 63.75)))
 dev.off()
 """
         result = subprocess.run(["Rscript", "--vanilla", "-"], input=program, cwd=self.folder,
