@@ -60,6 +60,28 @@ def _text_measurement(audit: dict) -> tuple[int, ...] | None:
     return (*counts, ink["contact_count"], ink["label_count"])
 
 
+def edge_overflow(audit: dict) -> dict:
+    """A small, one-sided overrun in real points. Do not infer a plot-coordinate offset."""
+    text = _text_measurement(audit)
+    if not text or text[0] or text[3] or not 1 <= text[1] <= 6:
+        return {}
+    rows = audit.get("clipped_labels")
+    if not isinstance(rows, list) or len(rows) != text[1]:
+        return {}
+    common, margin = None, 0.0
+    for row in rows:
+        if not isinstance(row, dict):
+            return {}
+        edge, pt, font = (row.get(k) for k in ("edge", "ink_beyond_pt", "font_size"))
+        if (edge not in ("left", "right", "top", "bottom") or common and edge != common
+                or type(pt) not in (float, int) or type(font) not in (float, int)
+                or not 0 < font <= 200 or not 0 < pt <= min(12, font)
+                or row.get("edge_depths_pt") != {edge: pt}):
+            return {}
+        common, margin = edge, max(margin, pt)
+    return {"edge": common, "clipped": text[1], "max_ink_beyond_pt": margin}
+
+
 @dataclass
 class StepBudget:
     """One step is one planner turn. Completion summaries also consume a step."""
@@ -602,18 +624,24 @@ class StepBudget:
         if not matches_review_inputs(package, {"visual_candidate": {"input_sha256": digest}}):
             return 0
         try:
-            after = _text_measurement(audit_pdf(package / PREVIEW_PDF))
+            audit = audit_pdf(package / PREVIEW_PDF)
+            after = _text_measurement(audit)
         except (OSError, RuntimeError, ValueError, ImportError):
             return 0
-        if (not after or after[2] < before[2] or after[4] < before[4]
-                or any(after[i] > before[i] for i in (0, 1, 3))):
+        if not after or after[2] < before[2] or after[4] < before[4]:
             return 0
         old, new = (sum(t[i] for i in (0, 1, 3)) for t in (before, after))
-        if new > 2 or new >= old:
+        # A style revision can introduce a small overrun on one page edge.
+        # Unlock a repair only after real progress on the prior reviewed pair.
+        # Keep it distinct from an improving audit. Neither outcome is a pass.
+        overflow = (edge_overflow(audit) if not old and self._progress_reason in
+                    {"visual_progress", "fewer_blockers", "verified_text_clearance"} else {})
+        if not overflow and (new > 2 or new >= old or any(after[i] > before[i] for i in (0, 1, 3))):
             return 0
         self._borrowed = True
         self.events.append({"stage": self.stage, "step": self.used, "event": "extend",
-                            "reason": "measured_redraw", "steps": grant, "before": old, "after": new})
+                            "reason": "edge_repair" if overflow else "measured_redraw",
+                            "steps": grant, "before": old, "after": new, **overflow})
         return grant
 
     def trial_repair_window(self, files: dict[str, str], comparison: dict | None) -> int:

@@ -78,7 +78,7 @@ from tools.column_profile import changed_key_profiles, first_column_profile, tab
 from tools.signed_input import chord_family, layout_options, prepared_layout, signed_input
 from tools.pdf_text_audit import audit_pdf_text_collisions, compare_label_layouts
 from tools.table_witness import build_witness, current_witness
-from agent.step_budget import PREVIEW_PDF, PREVIEW_PNG, REFERENCE_PNG, StepBudget
+from agent.step_budget import PREVIEW_PDF, PREVIEW_PNG, REFERENCE_PNG, StepBudget, edge_overflow
 from agent.source_recovery import SourceRecovery, source_blocker
 from providers.llm_provider import APIError, QuotaExhausted, TokenBudgetReached
 
@@ -1429,9 +1429,11 @@ def build_default_registry(
             result = audit_pdf_text_collisions(path)
             if not result.get("available"):
                 return {"available": False}
+            edge = edge_overflow(result)
             return {
                 "available": True,
                 "total_labels": result.get("total_labels"),
+                **({"edge_repair": edge, "edge_advice": _edge_advice(edge)} if edge else {}),
                 **({"radial_capacity": result["radial_capacity"]} if result.get("radial_capacity") else {}),
                 **({"membership_coverage": result["membership_coverage"]} if result.get("membership_coverage") else {}),
                 "collision_count": result["collision_count"],
@@ -3071,6 +3073,13 @@ STALE_VISUAL_REVIEW = "The preview, reference or recorded drawing input has chan
 BLOCKED_VISUAL_REVIEW = "Resolve the blocking defects and repeat visual review."
 
 
+def _edge_advice(edge: dict) -> str:
+    side = {"left": "左", "right": "右", "bottom": "下", "top": "上"}[edge["edge"]]
+    return (f"有 {edge['clipped']} 处文字越过{side}页边，最深 {edge['max_ink_beyond_pt']:.2f} pt。"
+            "这是实际页边的距离，不能直接当作绘图坐标。核实坐标正方向，给同一组文字整体留足余量。"
+            "保持原图的行数和对齐。调整后检查另一侧、相邻刻度和完整标签数，勿删字或逐个错开。")
+
+
 def repair_context(case: Path, stage: str) -> str:
     """Tell the next turn what can be reused and which default artifacts need attention."""
     package = case / "package"
@@ -3106,11 +3115,13 @@ def repair_context(case: Path, stage: str) -> str:
             from tools.pdf_text_audit import audit_pdf_text_collisions
             try:
                 audit = audit_pdf_text_collisions(pdf)
+                if edge := edge_overflow(audit):
+                    tasks.insert(0, _edge_advice(edge))
                 capacity = audit.get("radial_capacity", {})
                 if capacity.get("systemic_crowding"):
                     tasks.append("先核对环周容量与来源，避免逐字挪动。" + json.dumps(capacity))
                     moves = []
-                else:
+                elif not edge:
                     moves = audit.get("candidate_moves", [])
             except (OSError, RuntimeError, ValueError):
                 moves = []
@@ -4240,7 +4251,10 @@ class ReActToolAgent:
                     extra = budget.extension(snapshot, checks)
                     if not extra and rendered_default:
                         extra = budget.redraw_window(snapshot, self._case / "package", audit_pdf_text_collisions)
-                        if extra:
+                        if extra and budget.events[-1].get("reason") == "edge_repair":
+                            guidance += (_edge_advice(budget.events[-1]) + "使用剩余的修订机会重绘并正式复核。"
+                                         "通过后核对入口、参数契约与输出，保留手册和打包预算。")
+                        elif extra:
                             guidance += ("同一输入的新图已减少文字问题。核对剩余的裁切、重叠和标注归属，"
                                          "只修有证据的问题，随后对完整默认图执行正式视觉复核。")
                     if (not comparison and recent_comparison and not rendered_default
@@ -4538,13 +4552,22 @@ class ReActToolAgent:
                         if verbose:
                             print(f"[PIPELINE] {stage_name}, revalidated", flush=True)
                         continue
+                # A short-circuiting stage check reports only the first missing
+                # deliverable. A draft contract must not mask a review on resume.
+                resume_visual = ""
+                if (stage_name == "stage2_reconstruction" and resume and earlier
+                        and saved.get("case_name") == slug and stages_summary.get("stage1_discovery", {}).get("revalidated")):
+                    resume_visual = visual_issue(case / "package")
                 if resume and (case / "package").is_dir():
                     # A failed stage may have valid downstream artifacts. Recheck
                     # them, and give the model a specific repair goal, not a blank project.
-                    prompt = (f"沿用已有任务目录，不重复初始化。先核实并修复缺项：{pending_issue or earlier.get('issue') or '上次中断的步骤'}。\n"
+                    prompt = (f"沿用已有任务目录，不重复初始化。待核实的缺项：{pending_issue or earlier.get('issue') or '上次中断的步骤'}。\n"
                               "已通过视觉复核的图若无需改变，应保留原件。修复参数清单或手册时不改动数据和画面。\n" + prompt)
                     if stage_name == "stage2_reconstruction":
                         prompt = prompt.replace("调用 scaffold_backend_case", "已有骨架直接沿用，目录不存在时才调用 scaffold_backend_case")
+                        if resume_visual in (BLOCKED_VISUAL_REVIEW, STALE_VISUAL_REVIEW):
+                            prompt = ("当前任务已有正式评审。先按下方现有图的实测结果处理未解决的图形问题并复核，再核对参数契约。"
+                                      "保留已核实的来源和输入，发现缺项或矛盾再回查。\n" + prompt)
                         if earlier.get("issue") in {"request_timeout", "interrupted_response", "empty_response"}:
                             prompt += ("\n上次生成中断。先按当前评审修复一处影响最大的可见问题。"
                                        "用 write_job_file 的 replace_once 传唯一旧片段，content 仅写替换文本。"
@@ -4556,9 +4579,7 @@ class ReActToolAgent:
                 previous = {}
                 self.reset()
                 self._budget.start_stage(stage_name)
-                if (stage_name == "stage2_reconstruction" and resume and earlier
-                        and saved.get("case_name") == slug and pending_issue == BLOCKED_VISUAL_REVIEW
-                        and stages_summary.get("stage1_discovery", {}).get("revalidated")):
+                if resume_visual == BLOCKED_VISUAL_REVIEW:
                     pointer = earlier.get("repair_checkpoint")
                     if restored := resume_detail(case, pointer):
                         self._pending_detail, rejected = restored
@@ -4568,9 +4589,7 @@ class ReActToolAgent:
                         if action := _layout_proof_action({**rejected, "layout_proofs": proof}):
                             prompt += ("\n上次中断前同一稿的文字试排见下。核对原图行数、画幅与自定义文字后再试用。"
                                        + action + "。试排未画弦线，也未运行自定义排版。修改后重绘全部图层并重新评审。")
-                if (stage_name == "stage2_reconstruction" and resume and earlier
-                        and saved.get("case_name") == slug and pending_issue == STALE_VISUAL_REVIEW
-                        and stages_summary.get("stage1_discovery", {}).get("revalidated")
+                if (resume_visual == STALE_VISUAL_REVIEW
                         and earlier.get("status") in {"completed", "INCOMPLETE", "max_steps_reached", "stalled"}):
                     self._budget.resumed_review_pairs = self._prior_review_pairs(work_dir)
                 history = []

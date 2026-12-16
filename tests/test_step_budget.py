@@ -371,10 +371,18 @@ class BudgetTests(unittest.TestCase):
         return current
 
     def test_explicit_resume_restores_rejected_evidence_without_replaying_or_approving(self):
+        self._resume_rejected_render(draft=False)
+
+    def test_draft_contract_does_not_hide_rejected_detail_on_explicit_resume(self):
+        self._resume_rejected_render(draft=True)
+
+    def _resume_rejected_render(self, *, draft):
         from PIL import Image
         from tools.visual_candidates import archive_candidate
         current = self._resume_redraw()
         package = self.work.parent / "package"
+        if draft:
+            (package / "backend_contract.json").write_text('{"parameters":[]}')
         (package / "example_input").mkdir()
         (package / "example_input/table.tsv").write_text("key\nA\n")
         folder = self.work / "visual_audit/round_5"
@@ -403,6 +411,8 @@ class BudgetTests(unittest.TestCase):
             first = self.agent.run_staged_reproduction("paper", "Fig. 7", "demo", resume=True, verbose=False)
             self.assertEqual(seen, ["perimeter_grid"])
             self.assertEqual(first["stages"]["stage2_reconstruction"]["repair_checkpoint"], checkpoint)
+            if draft:
+                self.assertIn("80–100", first["stages"]["stage2_reconstruction"]["issue"])
             self.assertNotIn("stage3_manuals", first["stages"])
             (package / "plot.py").write_text("# Changed after checkpoint")
             second = self.agent.run_staged_reproduction("paper", "Fig. 7", "demo", resume=True, verbose=False)
@@ -410,6 +420,25 @@ class BudgetTests(unittest.TestCase):
             self.assertNotIn("repair_checkpoint", second["stages"]["stage2_reconstruction"])
             self.assertNotIn("stage3_manuals", second["stages"])
             critic.assert_not_called()
+
+    def test_draft_contract_keeps_replay_protection_and_both_release_requirements(self):
+        self._resume_redraw()
+        package = self.work.parent / "package"
+        (package / "backend_contract.json").write_text('{"parameters":[]}')
+        seen = []
+
+        def plan(task, **kwargs):
+            self.assertIn("当前任务已有正式评审", task)
+            seen.append(len(self.agent._budget.resumed_review_pairs))
+            return {"status": "stalled", "steps_used": 1, "final_answer": "No change."}
+
+        self.agent.chat_turn = plan
+        with patch("agent.react_tool_agent.critique_figure_pair") as check:
+            result = self.agent.run_staged_reproduction("paper", "Fig. 7", "demo", resume=True, verbose=False)
+        self.assertEqual(seen, [4])
+        check.assert_not_called()
+        self.assertIn("80–100", result["stages"]["stage2_reconstruction"]["issue"])
+        self.assertNotIn("stage3_manuals", result["stages"])
 
     def test_resume_reviews_unseen_render_once_without_reusing_an_old_pass(self):
         current = self._resume_redraw()
@@ -1331,6 +1360,58 @@ class BudgetTests(unittest.TestCase):
         self.assertTrue(budget.pending_revision(files))
         self.assertEqual(budget.redraw_window(files, pkg, read), 0)
         self.assertEqual(budget.visual_repair_window({PREVIEW_PNG: "first", PREVIEW_PDF: "earlier"}), 0)
+
+    def test_style_progress_with_a_new_one_sided_overrun_can_use_the_spare_once(self):
+        from agent.step_budget import REFERENCE_PNG
+        from tools.visual_candidates import _inputs
+        budget, pkg, files, audit, table = self._text_redraw()
+        audit.update(clipped_count=0)
+        original = table.read_bytes()
+        review = dict(reference_extent="complete", text_collision_audit=audit,
+                      visual_candidate={"input_sha256": _inputs(table.parent.resolve())})
+        measured = {"edge": "bottom", "font_size": 8.5, "ink_beyond_pt": 2.75,
+                    "edge_depths_pt": {"bottom": 2.75}}
+        fresh = dict(audit, clipped_count=3, clipped_labels=[measured]*3)
+        check = Mock(return_value=fresh)
+        budget.used = 116
+        budget.observe_layout(self._scored_review(
+            "second", "second-pdf", 67, 4, ref=files[REFERENCE_PNG], **review))
+        self.assertFalse(budget.redraw_window(files, pkg, check))
+        budget.observe_layout(self._scored_review(
+            "third", "third-pdf", 72, 3, ref=files[REFERENCE_PNG], **review))
+        table.write_bytes(original + b"more\n")
+        self.assertFalse(budget.redraw_window(files, pkg, check))
+        table.write_bytes(original)
+        for changes in ({"collision_count": 1}, {"total_labels": 41}, {"internal_clip_check_complete": False},
+                        {"clipped_labels": []}, {"clipped_labels": [measured]*2},
+                        {"clipped_labels": [measured, measured, dict(measured, edge="top", edge_depths_pt={"top": 2.75})]},
+                        {"radial_capacity": {"ink": dict(fresh["radial_capacity"]["ink"], contact_count=2)}}):
+            self.assertFalse(budget.redraw_window(files, pkg, lambda path: {**fresh, **changes}))
+        self.assertEqual(budget.redraw_window(files, pkg, check), 9)
+        self.assertEqual(budget.events[-1]["reason"], "edge_repair")
+        self.assertEqual(budget.events[-1]["max_ink_beyond_pt"], 2.75)
+        self.assertEqual(budget.events[-1]["edge"], "bottom")
+        self.assertGreaterEqual(budget.remaining-budget.events[-1]["steps"], 35)
+        self.assertTrue(budget.pending_revision(files))
+        self.assertFalse(budget.redraw_window(files, pkg, check))
+
+    def test_edge_guidance_uses_measured_depth_and_never_moves_individual_labels(self):
+        from agent.react_tool_agent import _edge_advice
+        from agent.step_budget import edge_overflow
+        measured = {"edge": "right", "font_size": 6.5, "ink_beyond_pt": 0.8,
+                    "edge_depths_pt": {"right": 0.8}, "text": "private-label"}
+        def evidence(**update):
+            return edge_overflow(dict(available=True, internal_clip_check_complete=True, total_labels=18,
+                                      clipped_count=1, collision_count=0, clipped_labels=[{**measured, **update}]))
+        for change in ({"font_size": -1}, {"ink_beyond_pt": True}, {"ink_beyond_pt": None},
+                       {"ink_beyond_pt": 7, "edge_depths_pt": {"right": 7}},
+                       {"edge": "corner"}, {"edge_depths_pt": {"right": .8, "top": .2}}):
+            self.assertFalse(evidence(**change))
+        self.assertEqual(evidence(), {"edge": "right", "clipped": 1, "max_ink_beyond_pt": .8})
+        text = _edge_advice(evidence())
+        self.assertIn("右页边", text)
+        self.assertIn("0.80 pt", text)
+        self.assertNotIn("private-label", text)
 
     def test_last_default_render_can_finish_a_real_repair_within_the_original_budget(self):
         budget, pkg, files, audit, _ = self._text_redraw()
