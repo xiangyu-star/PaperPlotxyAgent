@@ -3652,6 +3652,9 @@ class ReActToolAgent:
         stalled = False
         pending_revision = None
         recent_script_edits = set()
+        # A comparison is often followed by an edit and one local render.
+        # Keep only its measured progress for those two steps, never approval.
+        recent_comparison = None
         if budget:
             current = repair_snapshot(self._case, budget.stage)
             budget.remember(current)
@@ -3661,6 +3664,8 @@ class ReActToolAgent:
                 break
             step += 1
             comparison = None
+            if recent_comparison and step - recent_comparison[0] > 2:
+                recent_comparison = None
             rendered_default = False
             if self.progress_callback:
                 self.progress_callback(step=step, tool=None, budget=self._budget_summary() if budget else None)
@@ -3756,6 +3761,7 @@ class ReActToolAgent:
                             budget.revisions.note(fn_name, action)
                             if fn_name == "compare_label_layouts":
                                 comparison = action
+                                recent_comparison = (step, action) if action.get("ok") is True else None
                             if fn_name == "run_job_script":
                                 rendered_default = (action.get("ok") is True
                                                     and isinstance(action.get("pdf_preflight"), dict))
@@ -3763,6 +3769,7 @@ class ReActToolAgent:
                                     self._trial_pending = True
                                 elif action.get("pdf_preflight"):
                                     self._trial_pending = False
+                                    recent_comparison = None
                                 guidance += budget.revisions.preflight_hint(action)
                                 failed_edit = None
                                 path = action.get("failed_script")
@@ -3811,6 +3818,8 @@ class ReActToolAgent:
                         guidance += ("查表未执行。下一次常规视觉复核只传 generated_image、reference_image、output_dir "
                                      "三个路径，完整省略 table_check 字段，不能填空表、空串或占位名称。")
                     if budget and fn_name == "visual_critique_figures" and not table_rejected:
+                        recent_comparison = None
+                        comparison = None
                         if not invalid_call:
                             pending_scripts.clear()
                             recent_script_edits.clear()
@@ -3958,6 +3967,9 @@ class ReActToolAgent:
                         if extra:
                             guidance += ("同一输入的新图已减少文字问题。核对剩余的裁切、重叠和标注归属，"
                                          "只修有证据的问题，随后对完整默认图执行正式视觉复核。")
+                    if (not comparison and recent_comparison and not rendered_default
+                            and budget.last_completed_check == budget.used and not failed_edit):
+                        comparison = recent_comparison[1]
                     if not extra and comparison:
                         extra = budget.trial_repair_window(snapshot, comparison)
                         if extra:

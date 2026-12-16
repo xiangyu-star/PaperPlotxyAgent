@@ -81,6 +81,7 @@ class StepBudget:
     _layer_revisions: set[str] = field(default_factory=set)
     _reviewed_candidate: tuple[str, str, str] | None = None
     _reviewed_candidates: set[tuple[str, str, str]] = field(default_factory=set)
+    _trial_extensions: set[tuple[str, str, str]] = field(default_factory=set, repr=False)
     _table_reviewed: bool = False
     resumed_review_pairs: set[tuple[str, str]] = field(default_factory=set, repr=False)
     _last_review: tuple[str, float, int] | None = None
@@ -110,6 +111,7 @@ class StepBudget:
         self._layer_revisions.clear()
         self._reviewed_candidate = None
         self._reviewed_candidates.clear()
+        self._trial_extensions.clear()
         self._table_reviewed = False
         self.resumed_review_pairs.clear()
         self._last_review = None
@@ -561,30 +563,51 @@ class StepBudget:
         return grant
 
     def trial_repair_window(self, files: dict[str, str], comparison: dict | None) -> int:
-        """Use the existing spare once when a layout experiment ends the window.
+        """Finish a measured experiment within the current stage budget.
 
         A diagnostic PDF is deliberately outside the package snapshot. A real
         trial can improve one metric and still be unsafe to install. Allow a
         correction on the reviewed baseline, never automatic promotion.
         """
-        if (not comparison or comparison.get("ok") is not True or not self._reviewed_candidate
+        if (self.stage != "stage2_reconstruction" or self.review_unavailable or self._idle >= 3
+                or self._borrowed or self._reviewed_candidate in self._trial_extensions
+                or not comparison or comparison.get("ok") is not True or not self._reviewed_candidate
                 or not all(self._reviewed_candidate) or not self._last_review or not self._last_review[2]
                 or tuple(files.get(k) for k in (PREVIEW_PNG, PREVIEW_PDF, REFERENCE_PNG)) != self._reviewed_candidate
                 or comparison.get("active_baseline_content") != files.get(PREVIEW_PDF)):
             return 0
         base = comparison.get("baseline_warnings") or {}
+        if not isinstance(base, dict) or not isinstance(comparison.get("results"), list):
+            return 0
         before = (comparison.get("baseline_collisions"), comparison.get("baseline_clipped"),
                   base.get("radial_ink_contacts"), base.get("internal_clip_warnings"))
         for row in comparison.get("results") or ():
             if (not isinstance(row, dict) or row.get("same_canvas") is not True
                     or type(row.get("missing_glyphs")) is not int
-                    or row["missing_glyphs"] > row.get("extra_glyphs", 0)):
+                    or type(row.get("extra_glyphs", 0)) is not int
+                    or not 0 <= row["missing_glyphs"] <= row.get("extra_glyphs", 0)):
+                continue
+            if (base.get("internal_clip_check_complete") and not row.get("internal_clip_check_complete")
+                    or any(type(base.get(key)) is int and
+                           (type(row.get(key)) is not int or row[key] < base[key])
+                           for key in ("radial_ink_labels", "radial_labels"))):
                 continue
             after = tuple(row.get(k) for k in ("collisions", "clipped", "radial_ink_contacts",
                                                "internal_clip_warnings"))
             if any(type(a) is int and type(b) is int and 0 <= b < a for a, b in zip(before, after)):
-                extra = self.visual_repair_window(files)
+                # A side experiment does not modify the package snapshot.
+                # Consume remaining normal steps before considering the single
+                # reserve. The same reviewed page can earn this credit once.
+                chunk, ceiling, _ = WINDOWS[self.stage]
+                if self.used - self.stage_start < ceiling:
+                    extra = self.repair_window(chunk)
+                    if extra:
+                        self.events.append({"stage": self.stage, "step": self.used, "event": "extend",
+                                            "steps": extra, "reason": "measured_trial_progress"})
+                else:
+                    extra = self.visual_repair_window(files)
                 if extra:
+                    self._trial_extensions.add(self._reviewed_candidate)
                     self.events[-1]["trigger"] = "layout_trial"
                 return extra
         return 0

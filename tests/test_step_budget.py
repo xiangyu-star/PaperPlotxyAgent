@@ -1221,6 +1221,65 @@ class BudgetTests(unittest.TestCase):
         self.assertTrue(budget.pending_revision(files))
         self.assertIn("正式视觉复核", self.agent.messages[-2]["content"])
 
+    def test_measured_local_trial_survives_edit_and_redraw_before_window_boundary(self):
+        from agent.step_budget import PREVIEW_PDF
+        current, digests = self._pending_render()
+        budget = self.agent._budget
+        budget.used = budget.stage_start + 67
+        budget.observe_layout({
+            "ok": True, "overall_score": 84, "blocking_defects": [{"id": "type"}],
+            "reviewed_files": digests, "reviewed_pdf_content": current[PREVIEW_PDF],
+            "text_collision_audit": {"available": True, "collision_count": 0, "clipped_count": 3},
+        })
+        trial = {"ok": True, "active_baseline_content": current[PREVIEW_PDF],
+                 "baseline_collisions": 0, "baseline_clipped": 3,
+                 "baseline_warnings": {"radial_ink_contacts": 0, "radial_ink_labels": 110},
+                 "results": [{"same_canvas": True, "missing_glyphs": 2, "extra_glyphs": 2,
+                              "radial_ink_labels": 110, "collisions": 1, "clipped": 0,
+                              "radial_ink_contacts": 1}]}
+        self.agent.max_steps = 3
+        self.agent.provider.chat_with_tools.side_effect = [
+            tool_turn(1, "compare_label_layouts", baseline="current", candidates=["candidate"]),
+            tool_turn(2, "write_job_file", rel_path="demo/_work/local.py", content="print(1)"),
+            tool_turn(3, "run_job_script", script_path="jobs/demo/_work/local.py", language="python"),
+            {"role": "assistant", "content": "Continue with the new measurement."},
+        ]
+        actions = [trial, {"ok": True, "file_path": str(self.work / "local.py"), "bytes_written": 9},
+                   {"ok": True, "exit_code": 0}]
+        with patch.object(self.agent.registry, "execute", side_effect=[json.dumps(r) for r in actions]):
+            result = self.agent.chat_turn("repair", verbose=False)
+        self.assertEqual(result["steps_used"], 4)
+        self.assertEqual(budget.events[-1]["reason"], "measured_trial_progress")
+        self.assertEqual(budget.events[-1]["steps"], 10)
+        self.assertEqual(budget.trial_repair_window(current, trial), 0)
+        self.assertIn("不要用有回退的候选", self.agent.messages[-2]["content"])
+        self.assertFalse(budget._borrowed)
+
+    def test_trial_progress_requires_coverage_and_respects_remaining_stage_allowance(self):
+        from agent.step_budget import PREVIEW_PDF, PREVIEW_PNG, REFERENCE_PNG
+        budget = StepBudget(160, used=24)
+        budget.start_stage("stage2_reconstruction")
+        files = {PREVIEW_PNG: "new", PREVIEW_PDF: "b", REFERENCE_PNG: "ref"}
+        review = self._scored_review("new", "b")
+        review["text_collision_audit"] = {"available": True, "collision_count": 0, "clipped_count": 4}
+        budget.observe_layout(review)
+        budget.used += 76
+        row = {"same_canvas": True, "missing_glyphs": 0, "clipped": 1, "radial_ink_labels": 99,
+               "internal_clip_check_complete": True}
+        trial = {"ok": True, "active_baseline_content": "b", "baseline_clipped": 4,
+                 "baseline_warnings": {"internal_clip_check_complete": True, "radial_ink_labels": 99},
+                 "results": [row]}
+        for edit in ({"radial_ink_labels": 98}, {"internal_clip_check_complete": False},
+                     {"missing_glyphs": -1}, {"extra_glyphs": None}, {"clipped": 4}):
+            self.assertEqual(budget.trial_repair_window(files, dict(trial, results=[dict(row, **edit)])), 0)
+        budget.review_unavailable = True
+        self.assertEqual(budget.trial_repair_window(files, trial), 0)
+        budget.review_unavailable = False
+        self.assertEqual(budget.trial_repair_window(files, trial), 4)
+        budget.used += 4
+        self.assertEqual(budget.trial_repair_window(files, trial), 0)
+        self.assertFalse(budget._borrowed)
+
     def test_trial_at_ceiling_can_use_the_same_spare_without_installing_the_candidate(self):
         from agent.step_budget import PREVIEW_PDF, PREVIEW_PNG, REFERENCE_PNG
 
