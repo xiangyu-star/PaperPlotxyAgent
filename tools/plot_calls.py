@@ -108,12 +108,69 @@ def _has_filtered_membership(code: str) -> bool:
     return False
 
 
+def _bound_row_sort(code: str, start: int):
+    """Recognize explicit sorting of an id column from a named-list row bind.
+
+    A visual track sequence need not be the row sequence at paint time.
+    Keep only line numbers. A factor conversion, unnamed list, different
+    source object or subsequent reordering still needs the caller's check.
+    """
+    if "rbindlist" not in code or "arrange" not in code:
+        return None
+    tokens = [(m[0], m.start()) for m in _R_TOKEN.finditer(code) if not m[0].startswith("#")]
+    words = [t for t, _ in tokens]
+    for i, word in enumerate(words):
+        if word != "rbindlist" or words[i+1:i+2] != ["("]:
+            continue
+        end = min(i+110, len(words))
+        for j in range(i+2, end-2):
+            if words[j] == ")":
+                break
+            if words[j:j+2] != ["idcol", "="]:
+                continue
+            name = words[j+2]
+            if not re.fullmatch(r"""["'][A-Za-z.][A-Za-z0-9_.]{0,39}["']""", name):
+                break
+            field = name[1:-1]
+            depth = 1
+            k = j + 3
+            while k < end:
+                if depth:
+                    if words[k] in (";", "{", "}", "<") or words[k:k+2] == [field, "="]:
+                        break
+                    depth += (words[k] == "(") - (words[k] == ")")
+                    k += 1
+                    continue
+                # An unrelated expression on the next line must not supply the sort.
+                if words[k:k+3] == ["%", ">", "%"]:
+                    k += 3
+                elif words[k:k+2] == ["|", ">"]:
+                    k += 2
+                else:
+                    break
+                if words[k:k+3] == ["dplyr", ":", ":"]:
+                    k += 3
+                if k + 3 >= end or words[k+1] != "(":
+                    break
+                if words[k] == "arrange":
+                    if words[k+2] == field and words[k+3] in (",", ")"):
+                        return start + code.count("\n", 0, tokens[k][1])
+                    break
+                if words[k] not in {"mutate", "filter", "select"}:
+                    break
+                depth = 1
+                k += 2
+            break
+    return None
+
+
 class PlotCallHistory:
     """Keep call names from bounded, explicitly read same-task repository excerpts only."""
 
     def __init__(self):
         self._seen = {}
         self._methods = {}
+        self._row_sorts = {}
 
     def inspect(self, work: Path, path: Path, excerpt: str, start: int) -> dict:
         root = work.resolve()
@@ -129,6 +186,10 @@ class PlotCallHistory:
                 return {}
         except OSError:
             return {}
+        if path.suffix.lower() == ".r" and (line := _bound_row_sort(excerpt, start)):
+            self._row_sorts[path, line] = (stat.st_mtime_ns, stat.st_size, True)
+            if len(self._row_sorts) > 8:
+                self._row_sorts.pop(next(iter(self._row_sorts)))
         if path.suffix.lower() == ".r" and (order := filter_order(excerpt, _R_TOKEN, start)):
             self._methods[path, order["method_line"]] = (stat.st_mtime_ns, stat.st_size, order)
             if len(self._methods) > 8:
@@ -183,6 +244,33 @@ class PlotCallHistory:
             "advice": "已读源码与当前脚本的行筛选先后顺序不同。先确认两段代码是否对应同一分析，"
                       "再核对输入范围和实际执行顺序。即使输入相同，处理次序也可能改变结果。"
                       "若需修正，重新计算下游结果，不按论文图形调整筛选数量。"}}
+
+    def row_sort_check(self, work: Path, levels, block_order) -> dict:
+        """Offer a local check only for a conflicting order and a matching inspected script."""
+        if (not isinstance(levels, list) or not isinstance(block_order, list)
+                or len(levels) < 2 or len(block_order) != len(levels)
+                or not all(isinstance(v, str) and v.isascii() for v in levels)
+                or not all(type(v) is int for v in block_order)
+                or sorted(block_order) != list(range(len(levels)))):
+            return {}
+        lex = sorted(block_order, key=levels.__getitem__)
+        if block_order == lex:
+            return {}
+        root = work.resolve()
+        charts = {p for p, _, calls in self._current_sources(root, ".r")
+                  if {"link.sort", "link.decreasing"} <= calls.get("chordDiagram", set())}
+        candidates = [(path, line) for path, line, _ in self._live(self._row_sorts, root, ".r") if path in charts]
+        if len(candidates) != 1:
+            return {}
+        path, line = candidates[0]
+        return {"input_order_review": {
+            "inspected": path.relative_to(root).as_posix()[:240], "arrange_line": line,
+            "supplied_source_blocks_1based": [i+1 for i in block_order],
+            "character_sort_1based": [i+1 for i in lex],
+            "advice": "本次传入的可见边按来源分块，次序与这些名称的字符升序不同。"
+                      "已读绘图脚本先合并行，再按来源标识排序。用原始列表名和实际列类型核实该步骤是否生成绘图输入。"
+                      "具名列表的 idcol 可能是字符列，轨道因子顺序不一定是叠绘行序。"
+                      "若不同，按原脚本稳定排序可见边，再调用 native_order。不要更改轨道位置、方向、统计量或行内并列次序。"}}
 
     def chord_order_check(self, work: Path) -> dict:
         """Offer a native check only for explicit ordering arguments inspected in this job."""

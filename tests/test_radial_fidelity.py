@@ -160,13 +160,21 @@ class RadialFidelityTests(unittest.TestCase):
             self.assertIn("26%", args["user_prompt"])
             self.assertIn("neither an observed collision count", args["user_prompt"])
             self.assertIn("smallest legible adjustment", args["system_prompt"])
+            self.assertIn("Do not require exhaustive optimization", args["system_prompt"])
             self.assertIn("zero collisions", args["user_prompt"])
             self.assertEqual(result["verdict"], "PASS")
+            audit["radial_capacity"]["one_row_probe"] = {
+                "disjoint_baseline_pairs": 36,
+                "individual_insets_from_4pt": {"tested": 37, "baseline_contacts": 37,
+                                              "quarter_contacts": 35, "both_contacts": 35}}
             audit["collision_count"] = 1
             with patch("tools.visual_critic.audit_pdf_text_collisions", return_value=audit), \
                     patch("tools.visual_critic.render_text_collision_grid", return_value=None):
                 conflict = critique_figure_pair(reviewer, preview, ref, root / "audit", round_index=2)
             self.assertEqual(conflict["verdict"], "NEEDS_REFINEMENT")
+            prompt = reviewer.analyze_images_prompt.call_args.kwargs["user_prompt"]
+            self.assertIn("disjoint_baseline_pairs counts hypothetical", prompt)
+            self.assertIn("concrete unoccupied interval", prompt)
             self.assertIn("V_TEXT_OVERLAP", [r["id"] for r in conflict["blocking_defects"]])
 
     def test_visual_gate_requires_combined_evidence_even_with_a_high_model_score(self):

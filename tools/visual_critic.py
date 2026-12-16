@@ -88,13 +88,14 @@ STRICT RULES:
    - Compare the Generated figure's **global geometry, plot-body-to-canvas fill ratio, label attachment distance, annotation placement, and font visual scale** directly against the Published Reference at equal display width!
    - Flag ALL of the following as `priority: "high"` `blocking_defects` (`verdict = "NEEDS_REFINEMENT"`):
      (a) Main plot body / circle / data ring shrunk noticeably smaller relative to the canvas than the Reference (e.g., excess outer dead margin reducing plot diameter by >4–5%).
-     (b) Labels pushed visibly farther away from tracks/axes/bars than in the Reference, OR group annotations (`*`/`NS`/callouts) pushed out to a distant outer halo instead of matching the Reference's close local offset.
-     (c) Text labels visibly smaller, thinner, or paler than the Reference at equal display width (e.g., shrunk down to tiny 3 pt text instead of matching the Reference's readable ~4.5–5.5 pt weight).
+     (b) Labels visibly detached from their marks, ambiguous associations, excessive empty gaps or annotations pushed into a distant halo. Compare local clearance against the intervening labels in this input. A change in the number of rows needed for additional observations does not by itself establish detachment.
+     (c) A clear mismatch in readable text scale, weight or contrast at equal display width, such as tiny labels, a lost heading hierarchy or a missing emphasis style. Judge ink height, glyph width and contrast separately.
      (d) Invented visual elements NOT present in the Reference (e.g., added grey leader lines/radial connector ticks, extra divider boxes, or new concentric tracks that imply another variable).
    - Compare plot-body diameter at equal display size. Correct an oversized or undersized body toward the measured reference. Never shrink a correctly sized body to hide crowding, invent unreferenced leader ticks or remove required labels. Check proximity, legibility and unambiguous association to the correct mark. Report gratuitous multi-row fringes, detached labels and avoidable extra space. When independently supported text cannot fit the original baseline, require the smallest legible adjustment that keeps each identity and its anchor.
 8. Distinguish **blocking_defects** vs **minor_polish** rigorously so refinement converges instead of oscillating:
    - `blocking_defects` MUST ONLY contain clearly visible rendering/layout/semantic defects at normal publication viewing scale (e.g., ANY text overlap or clipping, shrunk plot body/ring diameter, pushed-away labels or outer-halo annotations, visibly undersized text, invented leader lines/ticks, wrong orientation/rotation, wrong track/layer order, missing/broken layer, wrong color family/hue, unreadable/flipped labels, wrong text capitalization/superscripts, missing/misplaced significance marks, unwanted corner tag `a`/`b`/`c`/`d`, or glaringly thick/missing axis spines/borders).
    - `minor_polish` is for subtle micro-aesthetic nuances mainly visible under zoomed hotspot magnification when layout/proportions, font scale, text legibility (0 overlaps!), color family, geometry, track hierarchy, and annotations are already faithful (e.g., ±10–15% chord/ribbon alpha nuance, tiny sub-pixel stroke-edge contrast, minor raster anti-aliasing differences). NEVER escalate such micro-polish into `blocking_defects`.
+   - For a proposed change limited to font weight or spacing, identify what is visibly wrong at whole-panel scale: a lost hierarchy, illegible text, uncertain ownership or disproportionate whitespace. If the only finding is a slight preference for a different weight or a potentially tighter fit, put it under minor_polish. Do not require exhaustive optimization. Always block confirmed collisions, clipping, incorrect associations, missing labels and substantive style mismatches.
    - Set `verdict = "PASS"` when all seven dimension minimums are met AND `overall_score >= 85` AND `blocking_defects` is empty AND zero text overlaps/clipping exist. Otherwise set `verdict = "NEEDS_REFINEMENT"`.
 
 Return ONLY a valid JSON object (no markdown prose outside JSON) with this exact schema:
@@ -813,7 +814,12 @@ def critique_figure_pair(
                     "These are separate hypothetical moves, not collisions on the page, proof of optimality "
                     "or instructions to move all clear names together. Check the chosen inset itself, "
                     "readability, non-name layers and whether the extra spacing is visibly avoidable. "
-                    "Distinguish a larger input requiring staggered rows from an actual alignment defect.")
+                    "Distinguish a larger input requiring staggered rows from an actual alignment defect. "
+                    "If the near tier occupies the apparent gap, measure from the neighboring ink, "
+                    "not from the bare track. Rows with matching cell bearings and little free space "
+                    "may be necessary. Identify a concrete unoccupied interval, an incorrect or ambiguous "
+                    "reading, or an avoidably large offset before blocking. A suggestion to try to find "
+                    "a better packing does not establish that the current one is defective.")
         elif capacity.get("tight_neighbors_if_one_row"):
             user_prompt += (
                 "\nThe one-row capacity estimate tests the current text on a shared baseline. "

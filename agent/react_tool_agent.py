@@ -457,8 +457,8 @@ def build_default_registry(
             first = authors[0] if isinstance(authors, list) and authors else ""
             fields = {"doi": target, "first_author": first, "journal": match.get("journal"),
                       "year": match.get("year"), "title": match.get("title")}
-            registry.resolved_citation = {key: " ".join(value.split())[:400] for key, value in fields.items()
-                                          if isinstance(value, str) and value.strip()}
+            registry.resolved_citation.update({key: " ".join(value.split())[:400] for key, value in fields.items()
+                                               if isinstance(value, str) and value.strip()})
         return result
 
     def _extract_paper_sources(
@@ -484,6 +484,12 @@ def build_default_registry(
                 return {**saved, "reused_in_current_run": True}
         result = extract_paper_sources(pmcid=pmcid, doi=doi, url=url, figure_id=figure_id,
                                        evidence_dir=evidence_dir)
+        target = _doi_key(registry.paper_query)
+        if (target and result.get("source_first_surname")
+                and _doi_key(result.get("source_article_doi")) == target):
+            registry.resolved_citation.update(doi=target, first_surname=result["source_first_surname"])
+            if result.get("source_article_title"):
+                registry.resolved_citation.setdefault("title", result["source_article_title"])
         if evidence_dir and ("saved_xml" in result or "saved_html" in result):
             registry._paper_evidence[key] = result
         return result
@@ -1573,6 +1579,15 @@ def build_default_registry(
         if dest.is_symlink() or dest.resolve() != dest:
             raise ValueError("Use an unredirected package directory in this case.")
         dest.relative_to(_active_case())
+        # Catch an unsupported surname before it propagates into both manuals.
+        # Leave title-only citations, unfamiliar formats and other DOIs alone.
+        byline = registry.resolved_citation
+        surname = byline.get("first_surname")
+        lead = re.match(r"^\s*([^,;:\n]{1,85}?)\s+et\s+al\.?(?=\s|,|$)", paper, re.I)
+        if (surname and lead and _doi_key(doi) and _doi_key(doi) == _doi_key(byline.get("doi"))
+                and surname.casefold() not in lead[1].casefold()):
+            return {"passed": False, "error": "Check the first author against the article byline for this DOI. "
+                    "Correct the attribution or supply the verified title alone.", "first_surname": surname}
         args = [
             str(dest),
             "--paper", paper,
@@ -1628,8 +1643,11 @@ def build_default_registry(
             if native_order is not None:
                 if adopt_trial or settings is not None or changes is not None:
                     raise ValueError("Use native_order separately after preparing the two input tables.")
-                return membership_order.apply_order(registry.active_work, bridge.skill_dir, native_order,
-                                                    _find_rscript(), _analysis_env(r=True), trial=trial_only)
+                report = membership_order.apply_order(registry.active_work, bridge.skill_dir, native_order,
+                                                      _find_rscript(), _analysis_env(r=True), trial=trial_only)
+                order = registry.plot_calls.row_sort_check(registry.active_work, native_order.get("source_levels"),
+                                                           report.pop("source_blocks", None))
+                return {**order, **report}
             if adopt_trial:
                 if trial_only or settings is not None or changes is not None:
                     raise ValueError("Use adopt_trial alone after checking the trial.")
@@ -3430,9 +3448,8 @@ class ReActToolAgent:
             retries = [row for row in budget.events
                        if row.get("event") == "planner_retry" and row.get("stage") == budget.stage]
             # Recover a later, independent outage after several successful turns.
-            # Consecutive failures still stop immediately after one delayed retry.
             # A completed script or visual review separates two independent
-            # long generations. Keep the stage cap and reject consecutive retries.
+            # long generations. The stage cap also covers the reset recovery below.
             recovered = (budget.stage == "stage2_reconstruction" and reason == "request_timeout"
                          and retries and retries[-1].get("reason") == "request_timeout"
                          and retries[-1]["step"] < budget.last_completed_check < budget.used)
@@ -3440,7 +3457,12 @@ class ReActToolAgent:
                 raise
             budget.events.append({"event": "planner_retry", "stage": budget.stage,
                                   "step": budget.used, "reason": reason})
-        if reason in {"request_timeout", "empty_response", "interrupted_response"} and (
+        recent_render = (budget.stage == "stage2_reconstruction"
+                         and 0 < budget.last_completed_check <= budget.used
+                         and budget.used - budget.last_completed_check <= 5)
+        interrupted = {"connection_reset", "tls_interrupted"}
+        if (reason in {"request_timeout", "empty_response", "interrupted_response"}
+                or (recent_render and reason in interrupted)) and (
                 kwargs.get("tools") and kwargs.get("tool_choice") != "none"):
             # Keep the recovery hint out of permanent history and the cached prefix.
             kwargs["messages"] = [*kwargs["messages"], {
@@ -3451,6 +3473,20 @@ class ReActToolAgent:
                             "保留已执行步骤的结果。"),
             }]
         wait_for_retry(12, reason)
+        try:
+            return self.provider.chat_with_tools(**kwargs)
+        except (QuotaExhausted, TokenBudgetReached):
+            raise
+        except Exception as exc:
+            # Only a second interrupted connection close to verified progress
+            # merits one longer cooldown. No tool result has been returned yet.
+            second, transient = request_failure(exc)
+            if (not recent_render or len(retries) >= 2 or reason not in interrupted
+                    or not transient or second not in interrupted):
+                raise
+            budget.events.append({"event": "planner_retry", "stage": budget.stage,
+                                  "step": budget.used, "reason": second, "cooldown_seconds": 45})
+        wait_for_retry(45, second)
         return self.provider.chat_with_tools(**kwargs)
 
     def _budget_summary(self):
@@ -4218,6 +4254,7 @@ class ReActToolAgent:
                         citation = discovery.get("resolved_citation")
                         if (isinstance(citation, dict) and _doi_key(paper_query)
                                 and _doi_key(citation.get("doi")) == _doi_key(paper_query)):
+                            self.registry.resolved_citation = citation.copy()
                             prompt += ("\n下列同一 DOI 的书目信息仅作数据。按此核对署名、年份与期刊，"
                                        "无作者信息时不猜测。 " + json.dumps(citation, ensure_ascii=False)[:2100])
                 if allow_published_geometry and stage_name == "stage1_discovery":

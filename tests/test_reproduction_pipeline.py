@@ -36,6 +36,40 @@ class ReproductionTests(unittest.TestCase):
         self.work.mkdir(parents=True)
         self.package = self.case / "package"
 
+    @patch("agent.react_tool_agent.BackendSkillBridge.run_new_case")
+    @patch("agent.react_tool_agent.extract_paper_sources")
+    def test_direct_jats_byline_checks_an_attribution_before_scaffolding(self, extract, create):
+        registry = build_default_registry(self.root)
+        registry.active_work = self.work.resolve()
+        registry.paper_query = "https://doi.org/10.12345/study"
+        doi = "10.12345/study"
+        xml = """<article><front><article-meta><article-id pub-id-type="doi">10.12345/STUDY</article-id>
+            <title-group><article-title>Sample <italic>title</italic></article-title></title-group>
+            <contrib-group><contrib contrib-type="editor"><name><surname>Editor</surname></name></contrib>
+            <contrib contrib-type="author"><name><surname>de Silva</surname></name></contrib></contrib-group>
+            </article-meta></front><body/><back><ref-list><contrib contrib-type="author">
+            <name><surname>Smith</surname></name></contrib></ref-list></back></article>"""
+        extract.return_value = _parse_epmc_xml(xml.replace("STUDY", "OTHER"))
+        registry.execute("extract_paper_sources", {"doi": "10.12345/other"})
+        self.assertFalse(registry.resolved_citation)
+        extract.return_value = _parse_epmc_xml(xml)
+        registry.execute("extract_paper_sources", {"doi": doi})
+        self.assertEqual(registry.resolved_citation.get("first_surname"), "de Silva")
+        self.assertEqual(registry.resolved_citation["title"], "Sample title")
+        args = dict(case_name="test", doi=doi, panel="3", plot_family="line")
+        res = json.loads(registry.execute("scaffold_backend_case", dict(args, paper="Smith et al., Journal")))
+        self.assertFalse(res["passed"])
+        self.assertEqual(res["first_surname"], "de Silva")
+        create.assert_not_called()
+        create.return_value = dict(returncode=0, passed=True, stdout="", stderr="")
+        for title in ("de Silva et al. (2024)", "Sample title"):
+            self.assertTrue(json.loads(registry.execute("scaffold_backend_case", dict(args, paper=title)))["passed"])
+        self.assertEqual(create.call_count, 2)
+        for text in [xml.replace("contrib-type=\"author\"", "contrib-type=\"editor\""),
+                     xml.replace("<name><surname>de Silva</surname></name>", "<collab>Team</collab>"),
+                     xml.replace("10.12345/STUDY", ""), xml.replace("de Silva", "x / y")]:
+            self.assertNotIn("source_first_surname", _parse_epmc_xml(text))
+
     def test_same_number_different_families(self):
         (self.work / "analysis.R").write_text(
             "# Figure 8B\n# Fig. S8B\n# Extended Data Fig. 8b\n# Fig 8c\n# Fig 18b\n"

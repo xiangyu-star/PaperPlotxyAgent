@@ -5,7 +5,7 @@ import tempfile
 import unittest
 
 from agent.react_tool_agent import build_default_registry
-from tools.plot_calls import _calls, compare_calls
+from tools.plot_calls import _bound_row_sort, _calls, compare_calls
 
 
 class PlotCallTests(unittest.TestCase):
@@ -80,6 +80,43 @@ chordDiagram(tab, group=g, flag = list(secret=z), x==1, link.visible=ok)'''
         self.assertFalse(check(self.root / "jobs/elsewhere/_work"))
         path.write_text("chordDiagram(m)")
         self.assertFalse(check(self.work))
+
+    def test_character_sort_is_not_the_same_as_track_order(self):
+        path = self.repo / "plot.R"
+        source = ('x <- rbindlist(rows, idcol="study") %>%\n'
+                  '    mutate(state=factor(state, levels)) %>%\n'
+                  '    arrange(study, state)\n'
+                  'chordDiagram(x,link.sort=TRUE,link.decreasing=TRUE)')
+        path.write_text(source)
+        check = self.registry.plot_calls.row_sort_check
+        levels = ["South", "East", "North"]
+        self.read(path, end_line=3)
+        self.assertFalse(check(self.work, levels, [0, 1, 2]))
+        self.read(path, start_line=4)
+        note = check(self.work, levels, [0, 1, 2])["input_order_review"]
+        self.assertEqual(note["arrange_line"], 3)
+        self.assertEqual(note["character_sort_1based"], [2, 3, 1])
+        self.assertNotIn("South", str(note))
+        self.assertNotIn("study", str(note))
+        for order in ([1, 2, 0], [2, 0, 2], [0, 1], None, [0, 1, True]):
+            self.assertFalse(check(self.work, levels, order))
+        self.assertFalse(check(self.work, ["甲", "乙", "丙"], [0, 1, 2]))
+        self.assertFalse(check(self.root / "other", levels, [0, 1, 2]))
+        path.write_text(source + "\n# changed")
+        self.assertFalse(check(self.work, levels, [0, 1, 2]))
+
+    def test_unrelated_or_recoded_bind_does_not_establish_sort_order(self):
+        binding = "rbindlist(groups, idcol='site')"
+        self.assertEqual(_bound_row_sort(binding + " |> arrange(site)", 11), 11)
+        self.assertEqual(_bound_row_sort(binding + " %>% dplyr::arrange(site, group)", 5), 5)
+        for text in ("# " + binding + " |> arrange(site)", '"' + binding + ' |> arrange(site)"',
+                     binding + " %>% mutate(site=factor(site)) %>% arrange(site)",
+                     binding + " |> arrange(group, site)", binding + " |> arrange(desc(site))",
+                     binding + "; other |> arrange(site)", binding + "\ny <- other |> arrange(site)",
+                     binding + "\nother |> arrange(site)", binding + " |> f() |> arrange(site)",
+                     binding + " |> mutate(x=f(y))\nother |> arrange(site)",
+                     "rbindlist(groups, idcol=TRUE) |> arrange(site)"):
+            self.assertIsNone(_bound_row_sort(text, 1), text)
 
     def test_emphasis_advice_requires_observed_mixed_style_and_a_live_guard_in_the_read_excerpt(self):
         path = self.repo / "plot.R"

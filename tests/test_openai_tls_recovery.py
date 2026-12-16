@@ -179,6 +179,38 @@ class OpenAITLSRecoveryTests(unittest.TestCase):
         self.assertEqual([event["reason"] for event in retries], ["tls_interrupted"])
         self.assertEqual(self.sleep.call_args_list, [call(2), call(8), call(12), call(2), call(8)])
 
+    def test_repeated_resets_near_a_completed_render_share_the_stage_retry_ceiling(self):
+        agent = ReActToolAgent(provider=self.provider("gpt-5"), registry=Mock(), project_root=self.root)
+        budget = agent._budget = StepBudget(stage="stage2_reconstruction", used=25, last_completed_check=23)
+        reset = requests.ConnectionError(ProtocolError("lost", ConnectionResetError(errno.ECONNRESET, "reset")))
+        self.post.side_effect = [reset] * 6 + [provider_reply("gpt-5")]
+        result = agent._request_plan(messages=self.messages, tools=self.tools)
+        self.assertEqual(result["content"], "ok")
+        self.assertEqual(self.sleep.call_args_list, [call(n) for n in (2, 8, 12, 2, 8, 45)])
+        self.assertEqual([r["step"] for r in budget.events], [25, 25])
+        self.assertEqual(self.post.call_args_list[3], self.post.call_args_list[6])
+        self.assertIn("replace_once", self.post.call_args.kwargs["json"]["input"][-1]["content"])
+        self.assertEqual(self.messages, [{"role": "user", "content": "check"}])
+        budget.used, budget.last_completed_check = 31, 30
+        self.post.side_effect = [tls_eof() for _ in range(6)]
+        with self.assertRaises(APIError):
+            agent._request_plan(messages=self.messages, tools=self.tools)
+        self.assertEqual([r["step"] for r in budget.events], [25, 25, 31])
+        agent.registry.execute.assert_not_called()
+
+    def test_reset_cooldown_requires_recent_progress_and_two_transport_interruptions(self):
+        for completed, failure in ((0, tls_eof()), (2, tls_eof()),
+                                   (9, requests.exceptions.SSLError("certificate verify failed"))):
+            with self.subTest(completed=completed):
+                self.sleep.reset_mock()
+                agent = ReActToolAgent(provider=self.provider("gpt-5"), registry=Mock(), project_root=self.root)
+                agent._budget = StepBudget(stage="stage2_reconstruction", used=10, last_completed_check=completed)
+                self.post.side_effect = [tls_eof() for _ in range(3)] + [failure] * 3
+                with self.assertRaises(APIError):
+                    agent._request_plan(messages=self.messages, tools=self.tools)
+                self.assertNotIn(call(45), self.sleep.call_args_list)
+                self.assertEqual(len(agent._budget.events), 1)
+
     def test_slow_generation_requests_one_short_action_without_mutating_history(self):
         agent = ReActToolAgent(provider=self.provider("gpt-5"), registry=Mock(), project_root=self.root)
         agent._budget = StepBudget(stage="stage3_manuals")

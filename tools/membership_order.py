@@ -244,7 +244,14 @@ def apply_order(work, skill, args, rscript, env, *, trial=False):
                 or text != backend._read(source, 8 << 20) or sha256(source.read_bytes()).hexdigest() != digest):
             raise ValueError("Source or renderer changed during the check. Nothing installed.")
         backend._install(folder, updates)
+    blocks = []
+    for _, s in edges:
+        if not blocks or blocks[-1] != s % n:
+            blocks.append(s % n)
+        if len(blocks) > n:
+            break
     return {"ok": True, "trial_only": trial, "visible_edges": len(edges), "items": len(members),
+            **({"source_blocks": blocks} if len(set(blocks)) == len(blocks) == n else {}),
             "custom_text_layout_preserved": originals["plot.R"] != profile,
             "ordered_table_sha256": digest, "item_ties": args["item_ties"],
             "native_version": proof["version"], "padded_banks": len(native)-len(edges),

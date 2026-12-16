@@ -757,6 +757,34 @@ _XML_SUPPLEMENTS = {
 }
 
 
+def _jats_byline(metadata, doi):
+    """Use only a direct article byline. Do not borrow a surname from a reference or editor."""
+    if not _doi_key(doi) or len(metadata) != 1:
+        return {}
+
+    def children(node, name):
+        return [c for c in node if c.tag.rsplit("}", 1)[-1] == name]
+
+    block = metadata[0]
+    article_ids = [c for c in children(block, "article-id") if c.get("pub-id-type") == "doi"]
+    authors = [c for group in children(block, "contrib-group") for c in children(group, "contrib")
+               if c.get("contrib-type") == "author"]
+    if len(article_ids) != 1 or not authors:
+        return {}
+    names = children(authors[0], "name")
+    if len(names) != 1 or children(authors[0], "collab"):
+        return {}
+    family = children(names[0], "surname")
+    if len(family) != 1:
+        return {}
+    surname = " ".join(_xml_text(family[0]).split())
+    if not 1 <= len(surname) <= 80 or not all(c.isalpha() or c in " ’'-." for c in surname):
+        return {}
+    titles = [c for g in children(block, "title-group") for c in children(g, "article-title")]
+    title = " ".join(_xml_text(titles[0]).split())[:400] if len(titles) == 1 else ""
+    return {"source_first_surname": surname, **({"source_article_title": title} if title else {})}
+
+
 def _xml_resources(root, base, figure_id):
     entries, urls, ids, pdfs = [], [], [], []
     article = next((node for node in root.iter() if node.tag.rsplit("}", 1)[-1] == "article"), None)
@@ -830,7 +858,7 @@ def _xml_resources(root, base, figure_id):
     pdfs = [pdf for pdf in pdfs if _belongs_to_article(pdf.get("url"), article_ids)]
     pdfs.extend(row for row in routes.pop("article_pdf_links", [])
                 if not any(pdf.get("url") == row["url"] for pdf in pdfs))
-    return {**routes, **publisher,
+    return {**routes, **publisher, **_jats_byline(metadata, article_doi),
             **({"source_article_doi": article_doi} if article_doi else {}),
             **({"source_article_version": version} if version.isdigit() else {}),
             **({"related_articles": relationships[:8]} if relationships else {}),

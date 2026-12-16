@@ -113,6 +113,7 @@ class NativeOrderTests(unittest.TestCase):
                                    ("direction_then_source", ["Able", "Zulu", "Rose"])):
                 (self.inp/"members.tsv").write_text(MEMBERS)
                 response = self.call(item_ties=rule)
+                self.assertEqual(response["source_blocks"], [1, 0])
                 self.assertEqual(response["ordered_table_sha256"], sha256(self.src.read_bytes()).hexdigest())
                 text = (self.inp/"members.tsv").read_text()
                 self.assertEqual([r.split("\t")[0] for r in text.splitlines()[1:]], expected)
