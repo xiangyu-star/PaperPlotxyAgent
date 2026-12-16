@@ -31,7 +31,7 @@ from tools.crop_context import equal_width_typography, source_context
 from tools.pdf_text_audit import audit_pdf_text_collisions, render_text_collision_grid
 from tools.rule_geometry import rule_geometry
 from tools.radial_layout import ring_comparison
-from tools.radial_bands import band_defect
+from tools.radial_bands import band_defect, row_guidance
 from tools.visual_candidates import archive_candidate
 
 
@@ -92,7 +92,7 @@ STRICT RULES:
      (b) Labels visibly detached from their marks, ambiguous associations, excessive empty gaps or annotations pushed into a distant halo. Inspect the reference's alignment before looking at collision totals. A second tier introduced across a single-row band changes the published layout. Evaluate name starts and group symbols separately, irrespective of word lengths or the number of observations.
      (c) A clear mismatch in readable text scale, weight or contrast at equal display width, such as tiny labels, a lost heading hierarchy or a missing emphasis style. Judge ink height, glyph width and contrast separately.
      (d) Invented visual elements NOT present in the Reference (e.g., added grey leader lines/radial connector ticks, extra divider boxes, or new concentric tracks that imply another variable).
-   - Compare plot-body diameter at equal display size. Correct an oversized or undersized body toward the measured reference. Never shrink a correctly sized body to hide crowding, invent unreferenced leader ticks or remove required labels. Check proximity, legibility and unambiguous association to the correct mark. Report gratuitous multi-row fringes, detached labels and avoidable extra space. When independently supported text cannot fit the original baseline, require the smallest legible adjustment that keeps each identity and its anchor.
+   - Compare plot-body diameter at equal display size. Correct an oversized or undersized body toward the measured reference. Never shrink a correctly sized body to hide crowding, invent unreferenced leader ticks or remove required labels. Check proximity, legibility and unambiguous association to the correct mark. Resolve collisions with the smallest legible adjustment that preserves the observed row structure. First check font metrics, spacing inside each cell and the available arc at the reference scale.
 8. Distinguish **blocking_defects** vs **minor_polish** rigorously so refinement converges instead of oscillating:
    - `blocking_defects` MUST ONLY contain clearly visible rendering/layout/semantic defects at normal publication viewing scale (e.g., ANY text overlap or clipping, shrunk plot body/ring diameter, pushed-away labels or outer-halo annotations, visibly undersized text, invented leader lines/ticks, wrong orientation/rotation, wrong track/layer order, missing/broken layer, wrong color family/hue, unreadable/flipped labels, wrong text capitalization/superscripts, missing/misplaced significance marks, unwanted corner tag `a`/`b`/`c`/`d`, or glaringly thick/missing axis spines/borders).
    - `minor_polish` includes visible but modest differences in weight, spacing, tint, opacity and stroke width that preserve the reference's visual hierarchy, legibility, color roles and associations. They may reduce style scores without requiring another render. A materially different color family, misassigned colors, illegible type, overlap or missing ticks still block. Give a concrete location and reader impact for each blocker.
@@ -695,7 +695,13 @@ def critique_figure_pair(
         f"- {h['id']} ({h['location']}, focus={h['focus']}, norm_box={h['bbox_norm']}, diff={h['mean_diff']})"
         for h in diff_info["hotspots"]
     )
-    label_hint = label_guidance(text_audit_summary["collision_count"], text_audit_summary["clipped_count"])
+    shared_row = row_guidance(diff_info["metrics"])
+    label_hint = shared_row or label_guidance(text_audit_summary["collision_count"],
+                                             text_audit_summary["clipped_count"])
+    if shared_row:
+        # A feasible displacement in page coordinates can break the layout.
+        # Keep all measured defects, omit untested move proposals for this row.
+        text_audit_summary.pop("individual_move_candidates_right_down_pt", None)
     user_prompt = (
         f"Visual QA Round: {round_index}\n"
         f"Figure Context: {figure_context or 'Scientific figure reproduction'}\n"
@@ -812,8 +818,8 @@ def critique_figure_pair(
             if capacity["one_row_probe"].get("disjoint_baseline_pairs"):
                 user_prompt += (
                     " disjoint_baseline_pairs counts hypothetical contact pairs sharing no name. At least "
-                    "that many names must depart from that exact common baseline at these bearings and "
-                    "glyph shapes. This bound says nothing about how far, or which individual names.")
+                    "that many labels need a spacing or type adjustment under the tested assumptions. "
+                    "It does not determine where to put labels or how many rows to use.")
             if "quarter_inset_contact_pairs" in capacity["one_row_probe"]:
                 user_prompt += (
                     "\nquarter_inset_contact_pairs tests a second hypothetical layout, moving each name toward "
@@ -1145,7 +1151,7 @@ def critique_figure_pair(
                                              f"and {contact} radial ink contacts. {text_audit_summary['top_collisions'][:6]}",
                     "fix_instruction": ("Inspect the actual touching glyphs in radial_capacity.ink and the zoomed "
                                         "regions. Preserve the reference rows and every required label."
-                                        if contact and not (col_cnt or clip_cnt) else label_hint),
+                                        if contact and not (col_cnt or clip_cnt or shared_row) else label_hint),
                 },
             )
         critique["verdict"] = "NEEDS_REFINEMENT"

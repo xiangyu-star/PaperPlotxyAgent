@@ -84,6 +84,13 @@ def compare_calls(inspected: dict, current: dict) -> dict:
     return {}
 
 
+def _encounter_levels(code: str) -> bool:
+    """Detect an explicit factor in encounter order, ignoring R strings and comments."""
+    tokens = " ".join(m[0] if m[0][0] not in "\"'\x60" else "?" for m in _R_TOKEN.finditer(code)
+                      if not m[0].startswith("#"))
+    return bool(re.search(r"\bfactor \( ([A-Za-z.][\w.]*) , (?:levels = )?unique \( \1 \) [),]", tokens))
+
+
 def _has_filtered_membership(code: str) -> bool:
     """Recognize a candidate list with a further exclusion in a single R if condition.
 
@@ -244,7 +251,8 @@ class PlotCallHistory:
         self._seen.pop((path, start), None)
         guarded = (path.suffix.lower() == ".r" and {"chordDiagram", "circos.text"} <= calls.keys()
                    and _has_filtered_membership(excerpt))
-        self._seen[path, start] = (stat.st_mtime_ns, stat.st_size, calls, guarded)
+        grouped = ({"order", "group"} <= calls.get("chordDiagram", set()) and _encounter_levels(excerpt))
+        self._seen[path, start] = (stat.st_mtime_ns, stat.st_size, calls, guarded, grouped)
         if len(self._seen) > 8:
             self._seen.pop(next(iter(self._seen)))
         target = root.parent / "package" / ("plot.R" if path.suffix.lower() == ".r" else "plot.py")
@@ -388,13 +396,23 @@ class PlotCallHistory:
             if (target.resolve() != target or not target.is_file() or target.stat().st_nlink != 1
                     or target.stat().st_size > 256_000):
                 return {}
-            current = _calls(target.read_text(encoding="utf-8-sig"), target.suffix.lower())
+            code = target.read_text(encoding="utf-8-sig")
+            current = _calls(code, target.suffix.lower())
         except (OSError, UnicodeError, RuntimeError):
             return {}
         if not current.keys() & _ANCHORS:
             return {}
+        check = {}
+        grouped = {"order", "group"} <= current.get("chordDiagram", set()) and not _encounter_levels(code)
         for path, line, calls in self._current_sources(root, target.suffix.lower()):
-            if result := compare_calls(calls, current):
-                return {"plot_call_check": {**result, "inspected": path.relative_to(root).as_posix()[:240],
-                                             "excerpt_start_line": line}}
-        return {}
+            source = {"inspected": path.relative_to(root).as_posix()[:240], "excerpt_start_line": line}
+            if grouped and self._seen[path, line][4] and "sector_order_check" not in check:
+                check["sector_order_check"] = {
+                    **source,
+                    "advice": "已读片段中有按首次出现顺序设定水平的因子。本稿也传入了 group 和 order。"
+                              "先确认因子用于哪个分组。字符型分组可能使绘图库再次排序。"
+                              "在 chordDiagram 之后、circos.clear 之前，用 get.all.sector.index() 对照"
+                              "实际扇区与预期顺序，核对分组类型、水平和名称。不要靠旋转画布掩盖重排。"}
+            if "plot_call_check" not in check and (result := compare_calls(calls, current)):
+                check["plot_call_check"] = {**result, **source}
+        return check

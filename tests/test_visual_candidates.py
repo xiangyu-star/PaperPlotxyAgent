@@ -72,6 +72,64 @@ class CandidateTests(unittest.TestCase):
             tracker.begin_script(main)
             self.assertIsNone(tracker.unfinished_plot(self.package))
 
+    def test_final_settings_edits_require_matching_literals_and_an_unchanged_entry(self):
+        tracker = RenderSources()
+        contract = self.package / "backend_contract.json"
+        for ext in (".R", ".py"):
+            if ext == ".py":
+                for stem in ("main", "plot"):
+                    (self.package / f"{stem}.R").rename(self.package / f"{stem}.py")
+            entry = self.package / ("main" + ext)
+            plot = self.package / ("plot" + ext)
+
+            def settings(value, extra="", target="preview", run="render(settings)", value_expr=None):
+                data = {"name": "label_pt", "type": "number", "default": value}
+                contract.write_text(json.dumps({"target": target, "parameters": [data]}))
+                literal = value_expr or str(value)
+                block = (f"settings <- list(\n  # label\n  label_pt = {literal}{extra}\n)\n"
+                         if ext == ".R" else f'settings = {{\n  "label_pt": {literal}{extra}\n}}\n')
+                entry.write_text(block + run + "\n")
+
+            settings(6)
+            tracker.remember(self.package, default_entry=entry)
+            settings(7)
+            self.assertEqual(tracker.unfinished_plot(self.package), entry)
+            plot.write_text("new layout")
+            self.assertEqual(tracker.unfinished_plot(self.package), entry)
+            for change in ({"target": "another_output"}, {"run": "run_other_task()"},
+                           {"extra": ",\n  label_pt = 7"}, {"value_expr": "5 + 2"},
+                           {"value_expr": "8"}, {"value_expr": "True"}):
+                settings(7, **change)
+                self.assertIsNone(tracker.unfinished_plot(self.package), change)
+            settings(7)
+            old = self.table.read_bytes()
+            self.table.write_bytes(b"unreviewed input")
+            self.assertIsNone(tracker.unfinished_plot(self.package))
+            self.table.write_bytes(old)
+            self.assertEqual(tracker.unfinished_plot(self.package), entry)
+            tracker.begin_script(entry)
+            self.assertIsNone(tracker.unfinished_plot(self.package))
+
+    def test_redraw_can_replace_a_literal_control_but_not_change_computation(self):
+        tracker = RenderSources()
+        entry = self.package / "main.R"
+        plot = self.package / "plot.R"
+
+        def settings(name, line):
+            p = [{"name": name, "default": "#123456"}, {"name": "labels", "default": ["X", "Y"]},
+                 {"name": "titles", "default": False}]
+            (self.package / "backend_contract.json").write_text(json.dumps({"parameters": p}))
+            entry.write_text("read_options <- function() {\n  list(\n"
+                             f'    {line},\n    labels = c("X", "Y"),\n    titles = FALSE\n  )\n}}\n')
+
+        settings("fill", 'fill = "#123456"')
+        tracker.remember(self.package, default_entry=entry)
+        settings("stroke", 'stroke = "#123456"')
+        plot.write_text("draw_stroke()")
+        self.assertEqual(tracker.unfinished_plot(self.package), entry)
+        settings("stroke", 'stroke = compute_color()')
+        self.assertIsNone(tracker.unfinished_plot(self.package))
+
     @patch("agent.react_tool_agent.critique_figure_pair", return_value={"ok": True})
     @patch("agent.react_tool_agent.audit_pdf_text_collisions", return_value={"available": False})
     @patch("agent.react_tool_agent.run_script")

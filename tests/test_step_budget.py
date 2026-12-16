@@ -1539,6 +1539,42 @@ class BudgetTests(unittest.TestCase):
         budget.start_stage("stage2_reconstruction")
         self.assertTrue(search(path))
 
+    def test_alternating_searches_only_pause_after_a_wholly_redundant_turn(self):
+        b = StepBudget(stage="stage2_reconstruction")
+        path = "jobs/demo/_work/repo/analysis.py"
+        b.observe_read(json.dumps({"file_path": "/app/" + path,
+                                   "content": "\n".join(f"{i}: v{i}" for i in range(10, 20))}))
+
+        def turn(*indices, file=path):
+            b.take()
+            return b.observe([{"tool": "search_workspace_text", "arguments": {"rel_dir": file, "query": str(i)},
+                               "new_lines": b.observe_search(json.dumps({"ok": True, "hits": [
+                                   {"file": file, "line": i, "text": f"v{i}"}]}))}
+                              for i in indices])
+
+        self.assertEqual(turn(21, 22, 23), "")
+        self.assertEqual(turn(12), "reread")
+        self.assertEqual(turn(20), "")
+        self.assertEqual(turn(23, 24), "")
+        self.assertFalse(b.paused_read())
+        self.assertEqual(turn(13, 20), "consolidate_script")
+        self.assertEqual(b.inspected_script_ranges(), "10–24")
+        self.assertEqual(b.events[-1]["turns"], 5)
+        for i in range(2):
+            b.take()
+            self.assertEqual(b.paused_read(), "search_workspace_text")
+            b.observe([{"tool": "run_job_script", "arguments": {"script_path": path},
+                        "result_digest": f"new-evidence-{i}"}])
+        self.assertEqual(turn(14), "reread")
+        self.assertFalse(b.paused_read())
+        self.assertEqual(turn(30), "")
+        self.assertEqual(turn(31), "")
+        self.assertEqual(turn(5, file=path + ".py"), "")
+        self.assertEqual(turn(15), "reread")
+        self.assertFalse(b.paused_read())
+        b.start_stage("stage3_manuals")
+        self.assertEqual(b.inspected_script_ranges(), "")
+
     def test_only_repeated_script_reader_pauses_for_two_planner_turns(self):
         agent = self.agent
         agent._case = self.work.parent

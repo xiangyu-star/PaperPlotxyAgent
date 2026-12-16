@@ -122,6 +122,31 @@ def band_comparison(generated, reference, fits):
         return {}
 
 
+def row_guidance(metrics) -> str:
+    """Carry a measured reference row into both critique and revision.
+
+    This can be known before the generated grid is measurable. It gives a
+    layout constraint to verify in the crops, never a score or a new defect.
+    """
+    geometry = metrics.get("ring_geometry") if isinstance(metrics, dict) else None
+    bands = geometry.get("label_bands") if isinstance(geometry, dict) else None
+    if not isinstance(bands, dict):
+        return ""
+
+    def compact(role):
+        sample = bands.get(role)
+        return (isinstance(sample, dict) and sample.get("reference_compact") is True
+                and isinstance(sample.get("reference"), dict) and bool(sample["reference"]))
+
+    if not compact("names"):
+        return ""
+    note = ("Reference name starts form one row. Confirm in the crops, then keep a shared rim inset. "
+            "Fit glyphs within their own cells. Do not stagger names or move individual names outward.")
+    if compact("marks"):
+        note += " Keep group marks on a separate common outer row."
+    return note
+
+
 def band_defect(bands, audit):
     """A raster discrepancy needs independent, fully measured PDF evidence.
 

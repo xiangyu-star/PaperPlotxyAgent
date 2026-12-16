@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from pathlib import Path
+import re
 import tempfile
 
 
@@ -69,6 +71,72 @@ def _inputs(directory: Path) -> str:
     return hashlib.sha256(json.dumps(records, sort_keys=True).encode()).hexdigest()
 
 
+def _entry_shape(entry: Path) -> str | None:
+    """Fingerprint everything except one verified literal settings block.
+
+    This only recognizes the simple R list / Python dict forms used by the
+    drawing backends. Do not evaluate scripts or guess about dynamic defaults.
+    A change to the entry logic, dataset, or non-parameter contract is outside
+    the scope of a final style redraw.
+    """
+    try:
+        if entry.stat().st_size > 256_000:
+            return None
+        contract = json.loads((entry.parent / "backend_contract.json").read_bytes())
+        fields = contract.pop("parameters")
+        if not isinstance(fields, list) or not 1 <= len(fields) <= 512:
+            return None
+        expected = {row["name"]: row["default"] for row in fields}
+        if len(expected) != len(fields):
+            return None
+        source = entry.read_text(encoding="utf-8-sig")
+        r = entry.suffix == ".R"
+        opening = (r"(?:(?:[\w.]+)\s*(?:<-|=)\s*)?list\(" if r else
+                   r"(?:(?:\w+)\s*=\s*|return\s+)\{")
+        closer = ")" if r else "}"
+        item = re.compile(r"([A-Za-z.][\w.]*)\s*=\s*(.+)" if r else
+                          r"""["']([A-Za-z_]\w*)["']\s*:\s*(.+)""")
+        lines = source.splitlines(keepends=True)
+        starts = [i for i, line in enumerate(lines) if re.fullmatch(opening, line.strip())]
+        if len(starts) != 1:
+            return None
+        start = starts[0]
+        actual = {}
+        comma = True
+        for end in range(start + 1, len(lines)):
+            line = lines[end].strip()
+            if not line or line.startswith("#"):
+                continue
+            if line == closer:
+                break
+            if not comma or not (match := item.fullmatch(line.removesuffix(","))):
+                return None
+            comma = line.endswith(",")
+            key, text = match.groups()
+            if key in actual or key not in expected:
+                return None
+            if r and text.startswith("c(") and text.endswith(")"):
+                text = "[" + text[2:-1] + "]"
+            boolean = ("TRUE", "FALSE") if r else ("True", "False")
+            value = text == boolean[0] if text in boolean else json.loads(text)
+            if (type(value) not in (bool, int, float, str, list) or value != expected[key]
+                    or isinstance(value, bool) != isinstance(expected[key], bool)
+                    or isinstance(value, bool) and text not in boolean
+                    or isinstance(value, float) and not math.isfinite(value)
+                    or isinstance(value, list) and any(not isinstance(x, str) for x in value)):
+                return None
+            actual[key] = value
+        else:
+            return None
+        if actual.keys() != expected.keys() or (r and comma):
+            return None
+        # Only the literal block may change. Keep the entry and output contract.
+        digest = json.dumps([lines[:start + 1], lines[end:], contract], sort_keys=True, allow_nan=False)
+        return hashlib.sha256(digest.encode()).hexdigest()
+    except (OSError, ValueError, AttributeError, TypeError, KeyError, RecursionError):
+        return None
+
+
 class RenderSources:
     """Keep the last observed default render distinct from later source edits.
 
@@ -107,7 +175,8 @@ class RenderSources:
                 if (default_entry and default_entry.parent == package
                         and default_entry.name in {"main.R", "main.py"}
                         and default_entry.name in self._last[2]):
-                    self._default = default_entry, _digest(package / "backend_contract.json", 4 << 20)[0]
+                    digest = _digest(package / "backend_contract.json", 4 << 20)[0]
+                    self._default = default_entry, digest, _entry_shape(default_entry)
         except (OSError, RuntimeError, ValueError):
             pass
 
@@ -115,11 +184,18 @@ class RenderSources:
         """A last edit can finish only via the same previously run default."""
         if not self._default:
             return None
-        entry, contract = self._default
-        if entry.parent != package or self.changed(package) != ["plot" + entry.suffix]:
+        entry, contract, shape = self._default
+        if entry.parent != package:
+            return None
+        changed = self.changed(package)
+        if not changed or "example_input" in changed:
             return None
         try:
-            if _digest(package / "backend_contract.json", 4 << 20)[0] == contract:
+            current = _digest(package / "backend_contract.json", 4 << 20)[0]
+            if changed == ["plot" + entry.suffix] and current == contract:
+                return entry
+            if (shape and entry.name in changed and current != contract
+                    and _entry_shape(entry) == shape):
                 return entry
         except (OSError, RuntimeError, ValueError):
             pass

@@ -66,6 +66,7 @@ from tools.source_document import prepare_source_pdf
 from tools.published_panel import LABEL_FIELDS, measure_panel, pdf_labels
 from tools.parameter_bindings import r_lookup_hints
 from tools.plot_calls import PlotCallHistory
+from tools.radial_bands import row_guidance
 from tools.mark_granularity import geometry_hint
 from tools.layer_evidence import layer_evidence
 from tools.reference_resolution import resolution_choices
@@ -1572,6 +1573,10 @@ def build_default_registry(
                 hint = _orientation_feedback(pdf.with_suffix(".png"), pdf.parent.parent / "figure_ref/original_figure.png")
                 if hint.get("candidate"):
                     diagnostics["orientation_warning"] = hint
+                if work and (path := pdf.parent.parent / "plot.R").is_file():
+                    check = registry.plot_calls.check(work, path)
+                    if "sector_order_check" in check:
+                        diagnostics["sector_order_check"] = check["sector_order_check"]
                 feedback = _label_feedback(pdf)
                 if work:
                     diagnostics.update(registry.plot_calls.endpoint_advice(work, feedback))
@@ -3302,6 +3307,8 @@ def _review_excerpt(content: str) -> str:
              f"{len(issues)} blockers. Applies only to that render.",
              _short_review_text(row.get("summary_zh"), 180)]
     metrics = row.get("metrics")
+    if issues and (alignment := row_guidance(metrics)):
+        lines.append(alignment)
     typography = metrics.get("equal_width_typography") if isinstance(metrics, dict) else None
     if isinstance(typography, dict) and typography.get("unique_matches") and typography.get("median_ratio"):
         ratio = _short_review_text(typography["median_ratio"], 12)
@@ -3716,7 +3723,7 @@ class ReActToolAgent:
         return raw
 
     def _finish_pending_plot(self, result: dict, package: Path) -> bool:
-        """Finish a plot-only edit once, using the regular job runner and no new planning step."""
+        """Finish a drawing or synchronized default edit once through the regular job runner."""
         entry = self.registry.render_sources.unfinished_plot(package)
         if not entry or self.registry.active_work != package.parent / "_work":
             return False
@@ -4086,6 +4093,7 @@ class ReActToolAgent:
                             budget.last_completed_check = budget.used
                             pending_revision = None
                             if outcome.get("blocking_defects"):
+                                guidance += row_guidance(outcome.get("metrics"))
                                 self.max_steps += budget.reserve_first_revision(outcome, self.max_steps - step)
                                 pending_revision = (step, fresh_review)
                                 if action_hint := _layout_proof_action(outcome):
@@ -4188,6 +4196,12 @@ class ReActToolAgent:
                     guidance += ("本轮只重复读取了已有评审。请停止换关键词检索同一份评审。"
                                  "核对反馈对应的画面，落实已确认的修复并重跑默认绘图入口。"
                                  "画面已更新时先检查新图，再复核，不要照搬旧意见。")
+                elif signal == "consolidate_script":
+                    ranges = budget.inspected_script_ranges()
+                    guidance += ("连续检索同一脚本，本轮命中行均已读，搜索暂停两步。"
+                                 + (f"已连续读过的行段包括 {ranges}。" if ranges else "")
+                                 + "按实际调用顺序核实输入、参数和绘图结果。若上下文确有缺口，用 read_local_file "
+                                 "一次读取相邻代码段。否则运行小范围验证或默认绘图。")
                 elif signal == "pivot" and budget.paused_read():
                     guidance += (f"连续读取没有得到新的脚本行。{budget.paused_read()} 暂停两步，另一种读取工具仍可用。"
                                  "根据已有的源码与本次运行结果，先落实下一项可验证的改动。"

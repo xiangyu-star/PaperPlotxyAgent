@@ -44,6 +44,23 @@ class PlotCallTests(unittest.TestCase):
         self.assertEqual(hint, self.write(code)["plot_call_check"])
         self.assertNotIn("plot_call_check", self.write(source.read_text(), replace_once=code))
 
+    def test_group_levels_can_change_actual_order_even_with_identical_argument_names(self):
+        source = self.repo / "grouped.R"
+        call = "chordDiagram(d, order=keys, group=classes)"
+        source.write_text("classes <- structure(factor(tag, unique(tag)), names=keys)\n" + call)
+        code = '# factor(g, unique(g))\nnote <- "factor(x, unique(x))"\n' + call
+        self.assertNotIn("sector_order_check", self.write(code))
+        result = self.read(source)
+        self.assertNotIn("plot_call_check", result)
+        self.assertIn("get.all.sector.index()", result["sector_order_check"]["advice"])
+        corrected = "classes <- factor(classes, levels=unique(classes))\n" + call
+        self.assertNotIn("sector_order_check", self.write(corrected, replace_once=code))
+        self.assertIn("sector_order_check", self.write(code, replace_once=corrected))
+        source.write_text("# factor(tag, unique(tag))\n" + call)
+        self.assertNotIn("sector_order_check", self.read(source))
+        source.write_text("factor(tag, unique(other))\n" + call)
+        self.assertNotIn("sector_order_check", self.read(source))
+
     def test_named_arguments_ignore_strings_nested_calls_comments_and_equality(self):
         source = '''# geom_violin(ignored=x)
 ggplot(df, aes(x=x, y=y)) + geom_point() + facet_wrap(~ f)

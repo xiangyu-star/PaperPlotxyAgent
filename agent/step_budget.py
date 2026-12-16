@@ -75,6 +75,7 @@ class StepBudget:
     _idle: int = 0
     _paused_read: str = ""
     _resume_after: int = 0
+    _script_search: tuple[str, int] = ("", 0)
     _labels: list[tuple[int, int]] = field(default_factory=list)
     _text_baseline: tuple[str, tuple[int, ...]] | None = None
     _type_scores: list[float] = field(default_factory=list)
@@ -105,6 +106,7 @@ class StepBudget:
         self._idle = 0
         self._paused_read = ""
         self._resume_after = 0
+        self._script_search = ("", 0)
         self._labels.clear()
         self._text_baseline = None
         self._type_scores.clear()
@@ -242,6 +244,39 @@ class StepBudget:
             return self._paused_read
         return ""
 
+    def _focused_search(self, calls: list[dict]) -> int:
+        """Count consecutive whole turns about one script, including batched queries."""
+        previous, streak = self._script_search
+        self._script_search = ("", 0)
+        if self.stage != "stage2_reconstruction" or not calls:
+            return 0
+        paths = set()
+        for call in calls:
+            args = call.get("arguments")
+            if (call.get("tool") != "search_workspace_text" or not isinstance(args, dict)
+                    or type(call.get("new_lines")) is not bool):
+                return 0
+            paths.add(_readable_script(args.get("rel_dir")))
+        if len(paths) != 1 or not (path := paths.pop()):
+            return 0
+        streak = streak + 1 if previous == path else 1
+        self._script_search = (path, streak)
+        return streak
+
+    def inspected_script_ranges(self) -> str:
+        """Summarize only the longest consecutive runs already returned to this planner."""
+        path = self._script_search[0]
+        numbers = sorted(i for (src, i), text in self._review_lines.items()
+                         if src == path and len(text) < 260)
+        runs = []
+        for number in numbers:
+            if runs and runs[-1][1] + 1 == number:
+                runs[-1][1] = number
+            else:
+                runs.append([number, number])
+        widest = sorted((r for r in runs if r[1] - r[0] >= 4), key=lambda r: r[0] - r[1])[:4]
+        return ", ".join(f"{a}–{b}" for a, b in sorted(widest))
+
     def observe(self, calls: list[dict]) -> str:
         """Count repeated planner rounds, not the number of calls in a batch."""
         keys = set()
@@ -252,6 +287,15 @@ class StepBudget:
         repeated_reads = bool(calls) and all(call.get("new_lines") is False for call in calls)
         self._idle = self._idle + 1 if repeated_reads or (keys and keys <= self._recent) else 0
         self._recent.update(keys)
+        streak = self._focused_search(calls)
+        # Small changes to search terms can alternate between old and new lines.
+        # Intervene only on a fully redundant turn, leaving direct reads available.
+        if streak >= 4 and self._idle == 1 and repeated_reads and not self.paused_read():
+            self._paused_read, self._resume_after = "search_workspace_text", self.used + 2
+            self.events.append({"stage": self.stage, "step": self.used, "event": "consolidate_script",
+                                "turns": streak, "paused_reader": self._paused_read,
+                                "resume_at": self._resume_after + 1})
+            return "consolidate_script"
         if repeated_reads and self._idle == 1:
             return "reread"
         if self._idle in (3, 6):

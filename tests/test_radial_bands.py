@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 
 from PIL import Image, ImageDraw
 
-from tools.radial_bands import band_comparison, band_defect, reference_bands
+from tools.radial_bands import band_comparison, band_defect, reference_bands, row_guidance
 from tools.visual_critic import critique_figure_pair, SCORE_FLOORS
 
 
@@ -55,6 +55,22 @@ def measured():
 
 
 class BandChecks(unittest.TestCase):
+    def test_keep_reference_rows_when_the_generated_grid_is_not_yet_measurable(self):
+        from agent.react_tool_agent import _review_excerpt
+
+        im, fit = artwork(100)
+        ref = reference_bands(im, fit)
+        metrics = {"ring_geometry": {"label_bands": ref}}
+        receipt = {"ok": True, "verdict": "NEEDS_REFINEMENT", "metrics": metrics,
+                   "blocking_defects": [{"category": "labels_and_typography", "fix_instruction": "Check text"}]}
+        self.assertIn("Do not stagger", _review_excerpt(json.dumps(receipt)))
+        self.assertIn("separate common outer row", row_guidance(metrics))
+        del ref["marks"]
+        self.assertNotIn("group marks", row_guidance(metrics))
+        for uncertain in (None, {}, {"names": True}, {"names": {"reference_compact": True}},
+                          reference_bands(*artwork(100, split=True))):
+            self.assertEqual(row_guidance({"ring_geometry": {"label_bands": uncertain}}), "")
+
     def test_one_tier_is_independent_of_lengths_counts_projection_and_seam(self):
         bands = paired()
         self.assertEqual(set(bands), {"marks", "names"})
@@ -108,6 +124,10 @@ class BandChecks(unittest.TestCase):
                         patch("tools.visual_critic.audit_pdf_text_collisions", return_value=pdf):
                     answer = critique_figure_pair(provider, a, b, case/"audit", round_index=index)
                 self.assertEqual(answer["overall_score"], 98)
+                prompt = provider.analyze_images_prompt.call_args.kwargs["user_prompt"]
+                self.assertIn("Do not stagger names", prompt)
+                self.assertNotIn("individual_move_candidates_right_down_pt", prompt)
+                self.assertNotIn("or baseline adjustments", prompt)
                 self.assertEqual(answer["verdict"], "NEEDS_REFINEMENT" if expected else "PASS")
                 self.assertEqual([x["id"] for x in answer["blocking_defects"]], [expected] if expected else [])
                 if expected:
