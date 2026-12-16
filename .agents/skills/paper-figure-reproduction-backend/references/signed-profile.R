@@ -341,7 +341,20 @@ fit_radial_names <- function(words, angle, radius, width, pt, face, upright, gap
     ok <- alt >= 1 & alt <= length(top[[j]])
     if (!any(ok)) next
     space <- 2 * (radius[i] - 3 + pos[ok] / scale) * tan(pitch[k] / 2)
-    need[k] <- max(bottom[[i]][pos[ok]] + top[[j]][alt[ok]] + gap - space)
+    lower <- bottom[[i]][pos[ok]]
+    upper <- top[[j]][alt[ok]]
+    # An italic descender can slip between two strokes in the next
+    # name. Keep that optical adjustment within a tenth of an em so
+    # tightly packed labels still read as separate lines of text.
+    if (!any(is.finite(lower + upper))) next
+    need[k] <- max(lower + upper + gap - space)
+    # When the pitch is below cap height, avoid taking room away
+    # from a neighbouring pair with a genuine stroke collision.
+    em <- min(pt[i], pt[j])
+    if (d[k] >= .7 * em) {
+      envelope <- max(lower) + max(upper) - .1 * em
+      need[k] <- max(need[k], envelope - d[k])
+    }
   }
   # Adjacent pairs share any shortage. Displacements have opposite signs
   # in page coordinates and stay below one fifth of the local cell pitch.

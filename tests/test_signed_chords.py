@@ -118,6 +118,17 @@ single <- radial_labels(theta, keys, .73, ifelse(emphasis,6.3,5.2), face=ifelse(
                         group=group, mark=stars, mark_pt=5.2, draw=FALSE)
 stopifnot(max(abs(single$radius - .73)) < 1e-8, all(abs(single$tangent_pt) <= .18*6.3),
           identical(single$theta, theta), length(single$mark_theta) == 20)
+# Italic descenders in these synthetic labels face different parts of the
+# next word. Turn the sequence across the seam without changing its fit.
+if (capabilities("cairo") && requireNamespace("pdftools", quietly=TRUE)) {
+  lettering <- rep(c("Tpy13", "Mlx", "Tgj2", "Ibp", "Hta5"), 60)
+  narrow <- radial_labels(theta, lettering, .73, 5.2, face=3L, draw=FALSE)
+  swap <- c(3:300,1:2)
+  moved <- radial_labels(theta[swap], lettering[swap], .73, 5.2, face=3L, draw=FALSE)
+  stopifnot(isTRUE(all.equal(narrow$tangent_pt[swap], moved$tangent_pt, tolerance=.001)),
+            all(is.finite(narrow$tangent_pt)), max(abs(narrow$tangent_pt)) < .8,
+            any(abs(narrow$tangent_pt) > .01), max(abs(narrow$radius - .73)) < 1e-8)
+}
 fit <- radial_labels(theta, keys, .73, ifelse(emphasis,6.3,5.2), face=ifelse(emphasis,4,3), paired=TRUE,
                      col=ifelse(emphasis,"red","grey30"), group=group, mark=stars, mark_pt=5.2)
 stopifnot(identical(fit$theta,theta), all(fit$radius >= .73 - 1e-7), diff(range(fit$radius)) > .01,
