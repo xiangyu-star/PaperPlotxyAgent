@@ -44,6 +44,42 @@ def _rim_vertices(radii, angles, lo, hi):
     return angles[rim]
 
 
+def _gap_classes(values, tolerance, min_short, min_long):
+    """Find two populations without using the requested number of groups."""
+    if len(values) < min_short + min_long:
+        return None
+    ordered = np.sort(values)
+    i = int(np.argmax(np.diff(ordered))) + 1
+    short, long = ordered[:i], ordered[i:]
+    if (len(short) < min_short or len(long) < min_long or long[0] - short[-1] < 4 * tolerance
+            or max(np.ptp(short), np.ptp(long)) > max(3 * tolerance, .1 * np.median(long))):
+        return None
+    return short, long
+
+
+def _dividers(gaps, tolerance):
+    """Only isolate side-dependent spacing if both arcs independently support it."""
+    a, b = sorted(np.argsort(gaps)[-2:])
+    sides = (gaps[a+1:b], np.r_[gaps[b+1:], gaps[:a]])
+    fits = [_gap_classes(v, tolerance, 4, 2) for v in sides]
+    if all(fit is not None for fit in fits):
+        (small_a, large_a), (small_b, large_b) = fits
+        small = np.r_[small_a, small_b]
+        low = min(large_a[0], large_b[0])
+        # Don't interpret arbitrary irregular gaps, or a different cell pitch
+        # on each side, as two stable families of group boundaries.
+        if (np.ptp(small) <= max(3*tolerance, .1*np.median(small))
+                and low - small.max() >= 4*tolerance
+                and max(large_a[0], large_b[0]) - min(large_a[-1], large_b[-1])
+                > max(4*tolerance, .05*low)):
+            return gaps > (small.max() + low) / 2, True
+    fit = _gap_classes(np.sort(gaps)[:-2], tolerance, 8, 4)
+    if fit is None:
+        return None, False
+    short, long = fit
+    return gaps > (short[-1] + long[0]) / 2, False
+
+
 def _band(polygons, group_sizes):
     # Each radial cell has two circular boundaries. A constant centre and
     # two tight radii must explain all its vertices, not just bounding boxes.
@@ -86,19 +122,16 @@ def _band(polygons, group_sizes):
         return None
     # Fit the gap classes without moving any boundary to make the requested
     # number of groups. The two large openings are a separate class.
-    ordered = np.sort(gaps)[:-2]
-    i = int(np.argmax(np.diff(ordered)))
-    short, long = ordered[:i+1], ordered[i+1:]
-    if (len(short) < 8 or len(long) < 4 or np.min(long) - np.max(short) < 4 * tolerance
-            or max(np.ptp(short), np.ptp(long)) > max(3 * tolerance, .1 * np.median(long))):
+    breaks, split = _dividers(gaps, tolerance)
+    if breaks is None:
         return None
-    breaks = gaps > (short[-1] + long[0]) / 2
     group = np.roll(breaks, 1).cumsum() % int(breaks.sum())
     if sorted(Counter(group).values()) != sorted(group_sizes):
         return None
     positions = [dict(start_deg=a, end_deg=b, center_deg=c, group_index=int(g))
                  for (c, a, b), g in zip(spans, group)]
-    profile = allocation_profile({"positions": positions, "confidence": 1}, [radius, radius])
+    profile = allocation_profile({"positions": positions, "confidence": 1}, [radius, radius],
+                                 separate_group_gaps=split)
     if not profile:
         return None
     return positions, profile, radius, (x, y)
@@ -195,7 +228,9 @@ def vector_allocation(pdf: Path, names, signatures, rays, *, painted=None) -> di
             assignment = "symmetric"
         report = {k: v for k, v in profile.items() if k in (
             "break_centres_deg", "cells_per_side", "groups_per_side", "observed_offset_from_opposite_deg",
-            "cell_count_term_deg", "group_gap_term_deg", "residual_deg")}
+            "cell_count_term_deg", "group_gap_term_deg", "residual_deg", "median_inner_gap_deg",
+            "median_group_gap_deg", "group_gap_by_side_deg", "unequal_spacing_term_deg",
+            "residual_after_spacing_deg")}
         report["count_partition"] = assignment
         # For same-drawing layout trials only. Do not compare occupancy
         # across different grids, including a changed absolute rotation.

@@ -97,12 +97,14 @@ def _cell_positions(edges, counts, n, rx, ry):
     return rows
 
 
-def allocation_profile(cells: dict, radii: list) -> dict:
+def allocation_profile(cells: dict, radii: list, *, separate_group_gaps=False) -> dict:
     """Compare two large breaks to an equal-cell angular allocation.
 
-    This is a conditional measurement of the raster, never an inference
+    This is a conditional measurement of the drawing, never an inference
     about data identity or whether the author anchored a break explicitly.
     Distances are measured in the unstretched circle to avoid ellipse bias.
+    Only a vector caller that has resolved two tight side-specific gap
+    populations may request the separate spacing term.
     """
     positions = cells.get("positions")
     if not positions or len(positions) < 24 or cells.get("confidence", 0) < .8:
@@ -133,7 +135,8 @@ def allocation_profile(cells: dict, radii: list) -> dict:
     interior[[a, b]] = False
     step = float(width.mean() + gaps[~after_group].mean())
     extra = float(gaps[interior].mean() - gaps[~after_group].mean())
-    if extra <= 0 or np.quantile(gaps[interior], .9) > 1.5 * np.quantile(gaps[interior], .1):
+    if extra <= 0 or (not separate_group_gaps and
+                      np.quantile(gaps[interior], .9) > 1.5 * np.quantile(gaps[interior], .1)):
         return {}
     idx = np.arange(len(groups))
     along = (idx - a - 1) % len(groups) < (b - a) % len(groups)
@@ -146,7 +149,21 @@ def allocation_profile(cells: dict, radii: list) -> dict:
     cell_term = .5 * (counts[0] - counts[1]) * step
     block_term = .5 * (blocks[0] - blocks[1]) * extra
     predicted = cell_term + block_term
+    spacing = {}
+    if separate_group_gaps:
+        # Replace all interior separators by their pooled mean, preserving
+        # their total span. Only the allocation of that span changes. Keep
+        # residual_deg relative to the common-spacing model for all callers.
+        left, right = (gaps[interior & m] for m in (along, ~along))
+        if min(len(left), len(right)) < 2:
+            return {}
+        pooled = float(gaps[interior].mean())
+        effect = .5 * float((left - pooled).sum() - (right - pooled).sum())
+        spacing = {"group_gap_by_side_deg": [round(float(x.mean()), 3) for x in (left, right)],
+                   "unequal_spacing_term_deg": round(effect, 2),
+                   "residual_after_spacing_deg": round(float(observed - predicted - effect), 2)}
     return {
+        **spacing,
         "break_centres_deg": [round(float(centres[i]), 2) % 360 for i in (a, b)],
         # The unoccupied interval in this band contains any adjacent
         # separators. It need not equal the painted width on a source band.

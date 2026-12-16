@@ -273,6 +273,27 @@ def _next_action(row: dict, previous: dict, review: dict, repeated: set, persist
     return _style_action(review)
 
 
+def _spacing_hint(coverage) -> str:
+    vector = coverage.get("pdf_cell_allocation") if isinstance(coverage, dict) else None
+    if not isinstance(vector, dict):
+        return ""
+    gaps = vector.get("group_gap_by_side_deg")
+    term = vector.get("unequal_spacing_term_deg")
+    if (isinstance(gaps, list) and len(gaps) == 2 and type(term) in (int, float)
+            and .1 <= abs(term) <= 180 and all(type(v) in (int, float) and 0 < v < 90 for v in gaps)):
+        return (f"PDF 两侧组间距分别约 {gaps[0]:g}° 和 {gaps[1]:g}°，相对统一间距额外改变开口角距 "
+                f"{term:+g}°。检查原方法是否允许两侧不同。若原来等距，恢复同一规则，保留由成员数和组数"
+                "造成的偏移。不要为对齐开口调整分隔宽度。")
+    offset = vector.get("observed_offset_from_opposite_deg")
+    residual = vector.get("residual_deg")
+    if (gaps is None and vector.get("count_partition") in ("positive_first", "nonpositive_first")
+            and type(offset) in (int, float) and 1 <= abs(offset) <= 65
+            and type(residual) in (int, float) and abs(residual) <= .1):
+        return (f"本稿两个开口相对正对位置偏 {offset:+g}°，当前两侧成员及组数按统一间距可解释。"
+                "核实分组、起点、权重和间距。规则一致时保留偏移，不要单独转动或拉伸一侧。")
+    return ""
+
+
 @dataclass
 class RevisionMemory:
     """A fresh, file-bound review is the only source of a new observation."""
@@ -295,6 +316,11 @@ class RevisionMemory:
             return ""
         count, overlap, clipped = values
         self._last_preflight = count, overlap + clipped
+        return (self._label_hint(result, current, previous, count, overlap, clipped)
+                + _spacing_hint(current.get("membership_coverage")))
+
+    @staticmethod
+    def _label_hint(result, current, previous, count, overlap, clipped):
         capacity = current.get("radial_capacity")
         coverage = current.get("membership_coverage")
         # Exact exported slots take precedence. Without them the raster test

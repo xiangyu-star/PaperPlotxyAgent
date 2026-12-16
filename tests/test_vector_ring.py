@@ -20,7 +20,7 @@ class VectorRingTests(unittest.TestCase):
         self.signs = [sig for sig, n in self.groups for _ in range(n)]
         self.names = [f"item{i}" for i in range(len(self.signs))]
 
-    def draw(self, *, missing=False, repeat=False, irregular=False, subdivisions=None):
+    def draw(self, *, missing=False, repeat=False, irregular=False, subdivisions=None, gaps=None):
         def point(angle, radius):
             a = math.radians(angle)
             return 235 + radius * math.sin(a), 249 - radius * math.cos(a)
@@ -30,7 +30,9 @@ class VectorRingTests(unittest.TestCase):
         small, large, width = .65, 2.75, 6.5
         total = len(self.names) * width + (len(self.names) - len(self.groups)) * small
         # Two different openings, one straddles north.
-        extra = (360 - total - 6 * large)
+        gaps = gaps or [large] * 6
+        extra = 360 - total - sum(gaps)
+        separators = iter(gaps)
         first = extra * .53
         angle = first / 2
         rays = {}
@@ -51,7 +53,7 @@ class VectorRingTests(unittest.TestCase):
                         page.draw_polyline(vertices, closePath=True, fill=col, color=None)
                 rays[self.names[k]] = [(angle + width / 2) % 360]
                 k += 1
-                angle += width + (small if j < count-1 else extra - first if i == 2 else large)
+                angle += width + (small if j < count-1 else extra - first if i == 2 else next(separators, 0))
         doc.save(self.path)
         doc.close()
         return rays
@@ -80,6 +82,34 @@ class VectorRingTests(unittest.TestCase):
         self.assertEqual(vector_allocation(self.path, self.names, new, {})["count_partition"], "different_partition")
         new[0] = self.signs[-1]
         self.assertFalse(vector_allocation(self.path, self.names, new, {}))
+
+    def test_side_specific_spacing_is_separate_from_the_counts_and_angular_probe(self):
+        from agent.revision_memory import RevisionMemory
+        def hint(r):
+            pre = dict(available=True, total_labels=56, collision_count=0, clipped_count=0,
+                       membership_coverage={"pdf_cell_allocation": r})
+            return RevisionMemory().preflight_hint(dict(ok=True, pdf_preflight=pre))
+        reference = vector_allocation(self.path, self.names, self.signs, self.draw())
+        self.assertNotIn("group_gap_by_side_deg", reference)
+        self.assertIn("统一间距", hint(reference))
+        for change in (1.5, -.75):
+            gaps = [2.75 + change, 2.75 - change/2]
+            rays = self.draw(gaps=[gaps[0]] * 2 + [gaps[1]] * 4)
+            flipped = {k: [(90 - a[0]) % 360] for k, a in rays.items()}
+            r = vector_allocation(self.path, self.names, self.signs, flipped)
+            for key in ("cell_count_term_deg", "group_gap_term_deg", "cells_per_side", "groups_per_side"):
+                self.assertEqual(r[key], reference[key])
+            self.assertEqual(r["group_gap_by_side_deg"], gaps)
+            self.assertEqual(r["unequal_spacing_term_deg"], change * 2)
+            self.assertEqual(r["residual_deg"], change * 2)
+            self.assertEqual(r["residual_after_spacing_deg"], 0)
+            self.assertEqual(r["angle_convention_probe"]["hypothetical_aligned"], 42)
+            self.assertLess(r["radial_occupancy"]["cells_with_possible_ray"], 42)
+            self.assertIn("假设", hint(r))
+            self.assertIn("组间距分别", hint(r))
+        # The same gap histogram scattered through both arcs is not evidence.
+        noisy = self.draw(gaps=[4.25, 2., 2., 4.25, 2., 2.])
+        self.assertFalse(vector_allocation(self.path, self.names, self.signs, noisy))
 
     def test_segmented_straight_sides_retain_the_same_cells_and_arcs(self):
         reference = vector_allocation(self.path, self.names, self.signs, self.draw())
