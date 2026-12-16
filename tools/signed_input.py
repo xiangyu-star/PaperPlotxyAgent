@@ -426,6 +426,93 @@ def _summary_patterns(histograms, margins):
     return next(iter(summaries.values()))
 
 
+def _pattern_edges(tables, margins):
+    """Reconcile a per-item signed vector with long associations and wide totals.
+
+    The totals include items outside the drawing. Recover displayed counts from
+    the vectors, then verify every identity in the edge list, including absences.
+    Never choose a source column by order or match aliases by similar counts.
+    """
+    vectors, edges, summaries = [], [], []
+    keys = list(margins)
+    for _, fields, rows in tables:
+        item = _one(fields, _ID)
+        pattern = _one(fields, {"pattern", "signature", "direction_pattern"})
+        sign = _one(fields, {"sign", "direction"})
+        sources = [i for i, name in enumerate(fields) if name.casefold() in _SOURCE]
+        if item is not None and sign is not None and sources:
+            edges.append((fields, rows, sign, sources))
+        if item is not None and pattern is not None:
+            vectors.append((item, pattern, fields, rows))
+        elif item is None and pattern is not None:
+            options = _COUNT | {"observed"}
+            count = _one(fields, options)
+            if count is None and any(field.casefold() in options for field in fields):
+                return None
+            if count is not None:
+                show = _one(fields, {"is_displayed"})
+                if show is not None:
+                    flags = [r[show].casefold() for r in rows]
+                    if not set(flags) <= {"0", "1", "false", "true"}:
+                        return None
+                    rows = [r for r, flag in zip(rows, flags) if flag in {"1", "true"}]
+                summaries.append(((pattern, count), fields, rows))
+    if len(vectors) != 1 or len(edges) != 1:
+        return None
+    item, field, columns, records = vectors[0]
+    if not 12 <= len(records) <= 5000 or set(columns) & set(keys):
+        return None
+    net = _one(columns, {"net"})
+    patterns = {}
+    visible = Counter()
+    for row in records:
+        name = row[item]
+        vector = tuple(_SIGN.get(s) for s in row[field].casefold().split("_"))
+        if (name in patterns or len(vector) != len(keys) or None in vector or not any(vector)
+                or net is not None and row[net] != str(sum(vector))):
+            return None
+        patterns[name] = vector
+        visible.update((key, sign) for key, sign in zip(keys, vector) if sign)
+    if summaries and _summary_patterns(summaries, margins) != Counter(patterns.values()):
+        return None
+    totals = {(key, sign): (n, visible[key, sign]) for key, counts in margins.items()
+              for sign, n in zip((1, -1), counts)}
+    fields, rows, side, sources = edges[0]
+    ledger = (keys, totals)
+    if len(sources) == 2:
+        # One column may name a direction-specific sector. Accept only an
+        # explicit source + sign on every row, with a consistent delimiter.
+        main = [j for j in sources if all(row[j] in margins for row in rows)]
+        if len(main) != 1:
+            return None
+        primary, = main
+        alias, = set(sources) - {primary}
+        binding, separators = {}, set()
+        for row in rows:
+            key, label, sign = row[primary], row[alias], _side(row[side])
+            rest = label[len(key):]
+            if (not sign or not label.startswith(key) or len(rest) < 2 or rest[0] not in "._:|/"
+                    or _side(rest[1:]) != sign or binding.setdefault((key, sign), label) != label):
+                return None
+            separators.add(rest[0])
+        if len(separators) != 1 or len(set(binding.values())) != len(binding):
+            return None
+        ledger += ((fields[primary].casefold(), fields[alias].casefold(), binding),)
+    result = _long_edges(fields, rows, ledger)
+    if not result:
+        return None
+    names, signs, _, report = result
+    if dict(zip(names, signs)) != patterns:
+        return None
+    # These counts came from the patterns. They are not a second observed ledger.
+    report.pop("matched_direction_counts", None)
+    report.update(directions_cross_checked=True, pattern_rows_checked=len(names),
+                  display_counts_from_patterns=True)
+    if summaries:
+        report["pattern_counts_checked"] = len(set(signs))
+    return result
+
+
 def _selection_hint(tables, margins):
     """Recognize a full signed selection and a histogram, for planning only.
 
@@ -516,6 +603,8 @@ def signed_input(folder: Path, labels=None, *, rays=None, preview=None, pdf=None
         if counts:
             candidates = [result for _, fields, rows in tables
                           if (result := _directions(fields, rows, counts[0], tables))]
+            if not candidates and (decoded := _pattern_edges(tables, counts[0])):
+                candidates.append(decoded)
         elif long_counts:
             candidates = [result for _, fields, rows in tables
                           if (result := _long_edges(fields, rows, long_counts[0]))]

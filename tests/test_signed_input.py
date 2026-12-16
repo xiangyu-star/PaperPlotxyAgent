@@ -157,6 +157,92 @@ class SignedInputTests(unittest.TestCase):
             run.return_value = Mock(returncode=0, stderr="", stdout="")
             self.assertNotIn("input_layout", execute())
 
+    def _split_inputs(self, qualified=True):
+        # Two sources with equal counts. A swap of identities is invisible
+        # to both the total and the combination histogram.
+        self.counts.write_text("contrast\tpositive\tnegative\nArea.B\t15\t12\nNorth\t15\t12\n")
+        pats = ["up_down"]*3 + ["down_up"]*3 + ["up_up"]*5 + ["down_down"]*4 + ["NA_up"]
+        self.matrix.write_text("item_id\tsignature\n" + "".join(
+            f"Private{i}\t{v}\n" for i, v in enumerate(pats)))
+        self.groups.write_text("signature,observed\nup_down,3\ndown_up,3\nup_up,5\ndown_down,4\nNA_up,1\n")
+        edge = self.data / "relationships.tsv"
+        header = ("source\t" if qualified else "") + "feature\tcontrast\tsign\n"
+        body = [((f"{s}.{v}\t" if qualified else "") + f"Private{i}\t{s}\t{1 if v=='up' else -1}\n")
+                for i, pattern in enumerate(pats)
+                for s, v in zip(("Area.B", "North"), pattern.split("_")) if v != "NA"]
+        edge.write_text(header + "".join(reversed(body)))
+        return edge
+
+    def test_long_edges_with_wide_totals_and_explicit_signed_patterns(self):
+        for qualified in (True, False):
+            edge = self._split_inputs(qualified)
+            result = signed_input(self.data, planning=True)
+            self.assertEqual(result, signed_input(self.data))
+            self.assertEqual(result["input_items"], 16)
+            self.assertEqual(result["pattern_rows_checked"], 16)
+            self.assertEqual(result["pattern_counts_checked"], 5)
+            self.assertTrue(result["display_counts_from_patterns"])
+            self.assertEqual(result["input_signed_links"], 31)
+            self.assertEqual(result["unlinked_counts"], [13, 10])
+            self.assertNotIn("matched_direction_counts", result)
+            self.assertEqual(result.get("directional_ids_cross_checked"), 31 if qualified else None)
+            self.assertNotIn("Private", repr(result))
+            self.assertNotIn("Area.B", repr(result))
+            self.assertFalse(signed_input(self.data, expected_edges={}))
+            self.groups.unlink()
+            self.assertEqual(signed_input(self.data)["pattern_rows_checked"], 16)
+            self.matrix.unlink()
+            self.assertFalse(signed_input(self.data))
+            self.assertTrue(edge.is_file())
+
+    def test_direction_alias_ambiguity_or_individual_disagreement_suppress_coverage(self):
+        edge = self._split_inputs()
+        original = edge.read_text()
+        swap = original.replace("Private0\t", "Swap\t").replace("Private3\t", "Private0\t")
+        for value in (swap.replace("Swap\t", "Private3\t"),
+                      original.replace("Area.B.up", "North.up", 1),
+                      original.replace("Area.B.up", "Area.B.down", 1),
+                      original.replace("North.up", "North_up", 1),
+                      original.replace("North.down", "Other", 1),
+                      original.replace("North.up", "North", 1),
+                      original.replace("Private1\t", "Private0\t", 1),
+                      original + original.splitlines(keepends=True)[2],
+                      original.replace("Private15", "Private33")):
+            edge.write_text(value)
+            self.assertFalse(signed_input(self.data), value[:70])
+        edge.write_text(original)
+        for path, terms in [(self.matrix, [("NA_up","up_NA"), ("up_up","up_0"), ("Private4","Private3")]),
+                            (self.groups, [("up_down,3","up_down,4"), ("down_down","up_up")]),
+                            (self.counts, [("Area.B\t15","Area.B\t1"), ("Area.B","North")])]:
+            original = path.read_text()
+            for a, b in terms:
+                path.write_text(original.replace(a,b,1))
+                self.assertFalse(signed_input(self.data))
+            path.write_text(original)
+        for f in (edge, self.matrix, self.groups, self.counts):
+            second = self.data / ("copy" + f.suffix)
+            second.write_bytes(f.read_bytes())
+            self.assertFalse(signed_input(self.data))
+            second.unlink()
+        self.assertTrue(signed_input(self.data))
+
+    def test_pattern_check_uses_only_explicit_eligible_groups_and_the_declared_net(self):
+        self._split_inputs()
+        orig = self.matrix.read_text()
+        values = orig.splitlines()
+        self.matrix.write_text(values[0]+"\tnet\n"+"".join(
+            f"{row}\t{row.count('up')-row.count('down')}\n" for row in values[1:]))
+        histogram = self.groups.read_text().splitlines()
+        shown = histogram[0]+",is_displayed\n"+"".join(row+",1\n" for row in histogram[1:])
+        self.groups.write_text(shown+"up_NA,14,0\n")
+        self.assertEqual(signed_input(self.data)["pattern_counts_checked"], 5)
+        for row in ("up_NA,14,1", "up_NA,14,?", "up_NA,14,"):
+            self.groups.write_text(shown+row+"\n")
+            self.assertFalse(signed_input(self.data))
+        self.groups.write_text(shown)
+        self.matrix.write_text(self.matrix.read_text().replace("up_up\t2", "up_up\t1", 1))
+        self.assertFalse(signed_input(self.data))
+
     def test_only_a_congested_first_radial_preview_suggests_an_alternative(self):
         memory = RevisionMemory()
         result = dict(ok=True, pdf_preflight=dict(total_labels=150, collision_count=40, clipped_count=0,
