@@ -829,6 +829,31 @@ def audit_pdf_text_collisions(
     }
 
 
+def _text_layout_key(page):
+    """Compare measured characters and poses, without retaining any label strings."""
+    from hashlib import sha256
+
+    try:
+        glyphs = []
+        for run in page.get_texttrace():
+            if run["type"] not in (0, 1) or run["opacity"] <= 0 or not page.rect.intersects(run["bbox"]):
+                continue
+            if len(glyphs) + len(run["chars"]) > 30000:
+                return None
+            family = re.sub(r"^[A-Z]{6}\+", "", run["font"])
+            style = (family, run["flags"], round(run["size"], 3),
+                     tuple(round(x, 5) for x in run["dir"]))
+            for code, _, origin, _ in run["chars"]:
+                if code in (-1, 65533):
+                    return None
+                glyphs.append((code, tuple(round(v, 2) for v in origin), style))
+        if not glyphs:
+            return None
+        return sha256(repr((tuple(page.rect), sorted(glyphs))).encode("utf8")).digest()
+    except (ArithmeticError, AttributeError, KeyError, RuntimeError, TypeError, ValueError):
+        return None
+
+
 def compare_label_layouts(baseline: Path, candidates: list[Path]) -> dict:
     """Rank local variants of the same PDF. This is not a visual release gate."""
     from collections import Counter
@@ -848,11 +873,11 @@ def compare_label_layouts(baseline: Path, candidates: list[Path]) -> dict:
                      if span["text"].strip()]
             chars = Counter(c for span in spans for c in span["text"] if not c.isspace())
             size = median(span["size"] for span in spans) if spans else 0
-            return chars, size, tuple(round(x, 1) for x in page.rect)
+            return chars, size, tuple(round(x, 1) for x in page.rect), _text_layout_key(page)
 
     if not 1 <= len(candidates) <= 12:
         raise ValueError("Compare one to twelve candidate layouts.")
-    chars, size, page = profile(baseline)
+    chars, size, page, baseline_key = profile(baseline)
     if not chars:
         raise ValueError("Baseline has no selectable text. Keep text as text for this diagnostic.")
     base_audit = audit_pdf_text_collisions(baseline)
@@ -916,9 +941,10 @@ def compare_label_layouts(baseline: Path, candidates: list[Path]) -> dict:
                                                    pdf=active, painted=runs)) if runs else {}
         grid = from_spans if from_spans.get("grid_id") == grid["grid_id"] else {}
     results = []
+    designs = {baseline_key: "baseline"} if baseline_key else {}
     for index, path in enumerate(candidates):
         try:
-            observed, font, extent = profile(path)
+            observed, font, extent, key = profile(path)
             audit = audit_pdf_text_collisions(path)
             if not audit.get("ok"):
                 raise ValueError("PDF audit unavailable")
@@ -926,8 +952,15 @@ def compare_label_layouts(baseline: Path, candidates: list[Path]) -> dict:
             missing = sum(removed.values())
             collisions = audit["collision_count"]
             clipped = audit["clipped_count"]
+            repeated = {}
+            if key:
+                if key in designs:
+                    repeated = {"same_measured_text_as": designs[key]}
+                else:
+                    designs[key] = index
             results.append({
                 "candidate": index, "file": path.name, "collisions": collisions, "clipped": clipped,
+                **repeated,
                 **warnings(audit),
                 **(same_grid(path) if not missing and extent == page else {}),
                 **(placement_comparison(spacing, path, audit) if not missing and not added and extent == page else {}),
@@ -982,7 +1015,29 @@ def compare_label_layouts(baseline: Path, candidates: list[Path]) -> dict:
                                         r.get("outward_p90_pt", math.inf),
                                         abs(r["median_pt"] - size),
                                         -min(r.get("near_edge_ink_pt", {}).values(), default=.5)), default=None)
-    return {"ok": True, "best_index": best["candidate"] if best else None, "results": results,
+    # A proof can outrank every other proof and still contain many defects.
+    # Surface this before the per-file list, which may be truncated for context.
+    summary = {}
+    action = ("No strict improvement without regressions. Keep the baseline and inspect "
+              "local glyph bounds, spacing and rotation before another trial.")
+    if best:
+        remaining = {k: best[k] for k in ("collisions", "clipped", "internal_clip_warnings",
+                                           "radial_ink_contacts") if best.get(k)}
+        if remaining:
+            summary["best_remaining"] = remaining
+            action = ("The best local proof is a partial improvement. Check the remaining contacts or "
+                      "clipping in the proof and refine the affected layer before a full render and review.")
+        else:
+            action = ("Check coverage and apply the improved settings to source. Redraw all layers and "
+                      "run visual_critique_figures. This comparison cannot approve a release.")
+    repeated = [r["candidate"] for r in results if "same_measured_text_as" in r]
+    if repeated:
+        summary["repeated_text_layouts"] = repeated
+        action += (" Some variants repeat measured glyph origins, orientations, type and size. "
+                   "Check limits, device rounding or ineffective overrides before repeating this sweep. "
+                   "Colour and non-text layers may differ.")
+    return {"ok": True, "best_index": best["candidate"] if best else None, **summary,
+            "next_action": action, "results": results,
             "baseline_warnings": original,
             "baseline_median_pt": round(size, 2), "baseline_issues": base_total,
             "baseline_collisions": base_audit["collision_count"], "baseline_clipped": base_audit["clipped_count"],
@@ -997,9 +1052,8 @@ def compare_label_layouts(baseline: Path, candidates: list[Path]) -> dict:
                     + ("Where measured, outward_p90_pt is extra ink distance from each cell on unchanged vector "
                        "geometry. Compare type separately. " if spacing else "")
                     + "Check label identity, order, plot size and readability against the original. "
-                    + ("Apply the improved settings to source, redraw and run visual_critique_figures."
-                       if best else "No strict improvement without regressions. Keep the baseline and inspect "
-                       "local glyph bounds, spacing and rotation before another trial.")}
+                    + ("Keep the baseline until a better layout is measured." if not best else
+                       "The ranking only compares the submitted proofs.")}
 
 
 def render_text_collision_grid(

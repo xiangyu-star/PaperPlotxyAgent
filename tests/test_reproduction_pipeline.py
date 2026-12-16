@@ -2057,6 +2057,9 @@ class ReproductionTests(unittest.TestCase):
                    side_effect=[audit(12, 0), audit(8, 0), audit(2, 1)]):
             result = compare_label_layouts(path, [path, path])
             self.assertEqual(result["best_index"], 0)
+            self.assertEqual(result["best_remaining"], {"collisions": 8})
+            self.assertIn("partial improvement", result["next_action"])
+            self.assertNotIn("visual_critique_figures", result["next_action"])
 
         def wheel(count, measured=64, expected=64):
             return {**audit(0, 0), "radial_capacity": {
@@ -2068,18 +2071,49 @@ class ReproductionTests(unittest.TestCase):
                                 {**wheel(0), "internal_clip_warnings": [{"edge": "left"}]}]):
             result = compare_label_layouts(path, [path, path, path, path])
             self.assertEqual(result["best_index"], 2)
+            self.assertNotIn("best_remaining", result)
+            self.assertIn("visual_critique_figures", result["next_action"])
             self.assertIsNone(result["results"][0]["radial_ink_contacts"])
             self.assertEqual(result["results"][3]["internal_clip_warnings"], 1)
         with patch("tools.pdf_text_audit.audit_pdf_text_collisions",
                    side_effect=[wheel(7), wheel(0, 2), wheel(0, 64, 80), wheel(3)]):
             result = compare_label_layouts(path, [path, path, path])
             self.assertEqual(result["best_index"], 2)
+            self.assertEqual(result["best_remaining"], {"radial_ink_contacts": 3})
             self.assertEqual(result["results"][0]["radial_ink_labels"], 2)
         with patch("tools.pdf_text_audit.audit_pdf_text_collisions",
                    side_effect=[{**wheel(0), "internal_clip_warnings": [{"edge": "right"}]},
                                 wheel(0), {**wheel(0), "internal_clip_check_complete": True}]):
             result = compare_label_layouts(path, [path, path])
             self.assertEqual(result["best_index"], 1)
+
+    def test_layout_trials_report_duplicate_placement_despite_colour_or_order(self):
+        import pymupdf
+        from tools.pdf_text_audit import compare_label_layouts
+
+        def draw(name, y=31, family="helv", size=12, color=(0, 0, 0), reverse=False, angle=0):
+            path = self.work / name
+            with pymupdf.open() as doc:
+                page = doc.new_page(width=230, height=190)
+                items = [("WordA", 80), ("WordB", 50+y)]
+                for label, pos in reversed(items) if reverse else items:
+                    page.insert_text((60, pos), label, fontsize=size, fontname=family,
+                                     color=color, rotate=angle)
+                doc.save(path)
+            return path
+
+        base = draw("active.pdf")
+        variants = [draw("copy.pdf", color=(.3, 0, .3)), draw("moved.pdf", y=60),
+                    draw("colour.pdf", y=60, reverse=True, color=(0, .4, .3)),
+                    draw("face.pdf", y=60, family="cour"), draw("size.pdf", y=60, size=12.1),
+                    draw("rotated.pdf", y=60, angle=90), draw("shifted.pdf", y=60.02)]
+        report = compare_label_layouts(base, variants)
+        self.assertEqual(report["repeated_text_layouts"], [0, 2])
+        self.assertEqual(report["results"][0]["same_measured_text_as"], "baseline")
+        self.assertEqual(report["results"][2]["same_measured_text_as"], 1)
+        self.assertIn("device rounding", report["next_action"])
+        self.assertNotIn("WordA", report["next_action"])
+        self.assertNotIn("repeated_text_layouts", compare_label_layouts(base, [variants[1]]))
 
     def test_compare_layouts_ignores_missing_labels_and_other_cases(self):
         import pymupdf
