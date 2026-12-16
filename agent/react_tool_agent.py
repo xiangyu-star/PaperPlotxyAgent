@@ -28,6 +28,7 @@ from typing import Any, Callable
 from urllib.parse import parse_qs, urlsplit
 
 from tools.script_process import run_script
+from tools.pipeline_status import publish_checkpoint
 from agent import layout_plan as drawing_plan
 from agent.revision_memory import RevisionMemory
 from tools.parameter_probe import probe_parameters
@@ -4433,7 +4434,7 @@ class ReActToolAgent:
                 }
                 pending = handoff_path.with_suffix(".tmp")
                 pending.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-                pending.replace(handoff_path)
+                publish_checkpoint(pending, handoff_path)
                 if last["status"] != "completed":
                     break
         finally:

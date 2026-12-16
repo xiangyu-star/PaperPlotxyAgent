@@ -1,6 +1,7 @@
 """Case-local process ownership and progress, independent of CLI stdout and LLM messages."""
 from contextlib import contextmanager
 from contextvars import ContextVar
+import errno
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,25 @@ import time
 
 _provider_sink = ContextVar("pipeline_provider_sink", default=None)
 _download_sink = ContextVar("pipeline_download_sink", default=None)
+
+
+def publish_checkpoint(pending: Path, destination: Path):
+    """Commit an already-written checkpoint while a host may be reading it.
+
+    A Windows reader can briefly deny delete sharing on a Docker bind mount.
+    Linux then sees EACCES on rename even when the writer owns both files.
+    Retry only the atomic replacement, never the enclosing tool or model call.
+    Leave the previous complete file visible and propagate persistent errors.
+    """
+    for delay in (.015, .035, .075, .15, .3, .5):
+        try:
+            pending.replace(destination)
+            return
+        except OSError as exc:
+            if exc.errno not in (errno.EACCES, errno.EBUSY, errno.EPERM):
+                raise
+            time.sleep(delay)
+    pending.replace(destination)
 
 
 def download_event(received, total):
@@ -92,7 +112,7 @@ def pipeline_session(work: Path):
             info.update(events, updated=time.time())
             tmp = work / "progress.json.tmp"
             tmp.write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
-            tmp.replace(work / "progress.json")
+            publish_checkpoint(tmp, work / "progress.json")
 
         def observe(phase, reason, delay):
             nonlocal step_requests
