@@ -29,10 +29,15 @@ def _one(columns, possible):
     return hits[0] if len(hits) == 1 else None
 
 
-def _source_counts(fields, rows):
+def _source_counts(fields, rows, *, selected=False):
     if not 2 <= len(rows) <= 12:
         return {}
-    indices = [_one(fields, options) for options in (_SOURCE, {"positive", "up"}, {"negative", "down"})]
+    pair = ({"positive", "up"}, {"negative", "down"})
+    if selected:
+        if any(k.casefold() in pair[0] | pair[1] for k in fields):
+            return {}
+        pair = ({"selected_up"}, {"selected_down"})
+    indices = [_one(fields, options) for options in (_SOURCE, *pair)]
     if None in indices:
         return {}
     totals = {}
@@ -396,6 +401,31 @@ def _corroborated_subset(tables):
     return result
 
 
+def _summary_patterns(histograms, margins):
+    """Require one summary, optionally corroborated by its column-resolved counterpart."""
+    if not 1 <= len(histograms) <= 2:
+        return {}
+    summaries = {}
+    for (j, k), fields, groups in histograms:
+        columns = [fields.index(name) for name in margins if name in fields]
+        detailed = bool(columns)
+        if (detailed in summaries or not 2 <= len(groups) <= 1024
+                or (detailed and (len(columns) != len(margins) or j in columns or k in columns))):
+            return {}
+        patterns = {}
+        for row in groups:
+            seq = tuple(_SIGN.get(s) for s in row[j].casefold().split("_"))
+            if (len(seq) != len(margins) or None in seq or seq in patterns
+                    or not re.fullmatch("[1-9][0-9]{0,4}", row[k])
+                    or (detailed and tuple(_SIGN.get(row[i].casefold()) for i in columns) != seq)):
+                return {}
+            patterns[seq] = int(row[k])
+        summaries[detailed] = patterns
+    if len(summaries) == 2 and summaries[False] != summaries[True]:
+        return {}
+    return next(iter(summaries.values()))
+
+
 def _selection_hint(tables, margins):
     """Recognize a full signed selection and a histogram, for planning only.
 
@@ -410,22 +440,16 @@ def _selection_hint(tables, margins):
         if None not in edge:
             lists.append((edge, fields, rows))
         if None not in summary and not any(k.casefold() in _ID for k in fields):
-            histograms.append((summary, rows))
-    if len(lists) != 1 or len(histograms) != 1:
+            histograms.append((summary, fields, rows))
+    if not 1 <= len(lists) <= 2:
         return {}
-    (j, k), groups = histograms[0]
-    if not 2 <= len(groups) <= 1024:
+    patterns = _summary_patterns(histograms, margins)
+    if not patterns:
         return {}
-    patterns = {}
-    for row in groups:
-        seq = tuple(_SIGN.get(s) for s in row[j].casefold().split("_"))
-        if (len(seq) != len(margins) or None in seq or seq in patterns
-                or not re.fullmatch("[1-9][0-9]{0,4}", row[k])):
-            return {}
-        patterns[seq] = int(row[k])
     threshold = min(sum(map(abs, v)) for v in patterns)
     if threshold < 2:
         return {}
+    lists.sort(key=lambda entry: len(entry[2]), reverse=True)
     (item, source, side), fields, rows = lists[0]
     vectors, totals = {}, Counter()
     for row in rows:
@@ -459,6 +483,14 @@ def _selection_hint(tables, margins):
     result = _long_edges(fields, subset, (keys, ledger))
     if not result:
         return {}
+    if len(lists) == 2:
+        # Totals and histograms can stay unchanged after two members swap signs.
+        # Compare every displayed triple, including the identity of the member.
+        (i, j, k), columns, shown = lists[1]
+        if (len(shown) != len(subset) or not _long_edges(columns, shown, (keys, ledger))
+                or any(r[i] not in selected or vectors[r[i]].get(r[j]) != _side(r[k]) for r in shown)):
+            return {}
+        result[-1]["subset_rows_checked"] = len(shown)
     return {**result[-1], "planning_only": True, "summary_minimum_degree": threshold,
             "selection_rows": len(rows), "source_aliases_unverified": keys != list(margins)}
 
@@ -489,9 +521,11 @@ def signed_input(folder: Path, labels=None, *, rays=None, preview=None, pdf=None
                           if (result := _long_edges(fields, rows, long_counts[0]))]
         else:
             candidates = [v for v in (_corroborated_subset(tables), _sector_matrix(tables)) if v]
-        if (planning and not candidates and counts
+        if (planning and not candidates and not long_counts
                 and all(arg is None for arg in (labels, rays, preview, pdf, expected_edges, painted))):
-            return _selection_hint(tables, counts[0])
+            margins = counts + [v for _, fields, rows in tables
+                                if (v := _source_counts(fields, rows, selected=True))]
+            return _selection_hint(tables, margins[0]) if len(margins) == 1 else {}
         if len(candidates) != 1:
             return {}
         names, signs, keys, diagnostics = candidates[0]

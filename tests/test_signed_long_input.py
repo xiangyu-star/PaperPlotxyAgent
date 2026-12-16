@@ -77,6 +77,56 @@ class SignedLongInputTests(unittest.TestCase):
         (self.data / "second.tsv").write_text(original)
         self.assertFalse(note())
 
+    def test_selection_and_display_tables_reconcile_triples_for_planning_only(self):
+        totals = "comparison,selected_up,selected_down\nA,7,6\nB,6,7\nC,6,1\n"
+        self.counts.write_text(totals)
+        subset = "feature,source,direction\n" + "".join(
+            f"{k},{source},{'up' if i < 6 else 'down'}\n"
+            for i, k in enumerate(self.labels) for source in ("ABC" if i < 6 else "AB"))
+        self.table.write_text(subset + "only1,A,up\nonly2,B,down\nonly3,C,down\n")
+        shown = self.data / "view.csv"
+        shown.write_text(subset)
+        detailed = self.data / "detailed.csv"
+        original = "C,A,B,n_members,dir\nup,up,up,6,up_up_up\nNA,down,down,6,down_down_NA\n"
+        detailed.write_text(original)
+
+        def hint():
+            return prepared_layout(self.work, "chord")
+
+        result = hint()
+        self.assertEqual(result["selection_rows"], 33)
+        self.assertEqual(result["subset_rows_checked"], 30)
+        self.assertTrue(result["planning_only"])
+        self.assertFalse(result["directions_cross_checked"])
+        self.assertNotIn("Private", repr(result))
+        self.assertFalse(signed_input(self.data))
+        self.assertFalse(signed_input(self.data, planning=True, labels=self.labels))
+        self.assertFalse(signed_input(self.data, planning=True, expected_edges={}))
+        summary = self.data / "summary.csv"
+        summary.write_text("dir,count\ndown_down_NA,6\nup_up_up,6\n")
+        self.assertEqual(hint(), result)
+        for invalid in (original.replace("NA,down", "up,down"),
+                        original.replace("C,A,B", "C,A,X"),
+                        original.replace("up,6", "up,5"),
+                        summary.read_text()):
+            detailed.write_text(invalid)
+            self.assertFalse(hint())
+        detailed.write_text(original)
+        for invalid in (self.table.read_text(), subset.replace("Private0,A,up", "Private6,A,down"),
+                        subset.replace("Private0,A,up", "Private0,A,down").replace(
+                            "Private6,A,down", "Private6,A,up"),
+                        subset.replace("Private0", "only1"), subset.replace("Private0,A,up\n", "")):
+            shown.write_text(invalid)
+            self.assertFalse(hint())
+        shown.write_text(subset)
+        for invalid in (totals.replace("selected_down", "down"), totals.replace("A,7", "A,6"),
+                        totals.replace("selected_up", "selected_down")):
+            self.counts.write_text(invalid)
+            self.assertFalse(hint())
+        self.counts.write_text(totals)
+        shutil.copyfile(shown, self.data / "duplicate.csv")
+        self.assertFalse(hint())
+
     def test_input_widths_use_both_ends_and_all_observed_degrees(self):
         report = signed_input(self.data)
         self.assertEqual(report["items_by_net_sign"], [6, 6])
