@@ -221,7 +221,7 @@ def blocked_layout_trials(work: Path, skill: Path, review: dict, rscript: str, e
         controls = backend._parameters(dict(source_keys=keys, bearing_anchor=anchor,
                                            **{k: defaults[k] for k in backend._FIELDS[1:]}))
         backend._overrides(controls, defaults, len(keys))
-        if (spec["parameters"] != controls or backend._read(active / "main.R") != backend._main(controls)
+        if (spec["parameters"] != controls or not backend._matches_main(backend._read(active / "main.R"), controls)
                 or defaults["label_mode"] != "all" or not defaults["show_marks"]):
             return {}
         # A missing source-context crop cannot justify changing framing.

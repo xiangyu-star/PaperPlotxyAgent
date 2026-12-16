@@ -145,6 +145,59 @@ class MembershipTest(unittest.TestCase):
         self.assertTrue(json.loads(registry.execute(name, {"changes": {"positive_span": 19}}))["ok"])
         self.assertFalse(json.loads(registry.execute(name, {"changes": {"show_grid": 22}}))["ok"])
 
+    def test_json_round_trip_preserves_scalar_controls_but_never_accepts_code_or_drift(self):
+        self.create(defaults={"item_weight": 15.0, "grid_width": .04, "bearing": -30.0})
+        spec = json.loads(self.contract.read_bytes())
+        for row in spec["parameters"]:
+            v = row["default"]
+            if type(v) is float and v.is_integer():
+                row["default"] = int(v)
+        self.contract.write_text(json.dumps(spec), encoding="utf8")
+        original = self.main.read_text("utf8").replace("grid_width = 0.04,", "grid_width = 0.040,")
+        self.main.write_text(original, encoding="utf8")
+        self.assertTrue(renderer._matches_main(original, spec["parameters"]))
+        for literal in ("0.040000000000000000001", "0.4", "0.04 + 0", "4e-2", "0.040 # edit",
+                        "0.04,\n  other = 0.04", "0.040L", '"0.040"', " 0.04", "-0.04"):
+            with self.subTest(literal=literal):
+                changed = original.replace("grid_width = 0.040,", "grid_width = " + literal + ",")
+                self.main.write_text(changed, encoding="utf8")
+                with self.assertRaisesRegex(ValueError, "Manually edited"):
+                    self.change(link_order="rank")
+                self.assertEqual(self.main.read_text("utf8"), changed)
+        self.main.write_text(original, encoding="utf8")
+        self.assertEqual(self.change(link_order="rank")["defaults"]["item_weight"], 15)
+
+    def test_trial_reports_header_conflict_without_reinterpreting_or_copying_rows(self):
+        work = self.folder.parent / "_work"
+        work.mkdir()
+        inputs = self.folder / "example_input"
+        raw = b"item\tA\tB\tC\nprivate_value\t1\t0\t-1\n"
+        (inputs / "members.tsv").write_bytes(raw)
+        (inputs / "totals.tsv").write_bytes(b"source\tup\tdown\nA\t15\t25\n")
+        result = renderer.try_layout(work, LIBRARY, settings=SETTINGS)
+        report = result["input_check"]
+        self.assertTrue(report["blank_active_scaffold"])
+        self.assertEqual(report["tables"]["members.tsv"]["trial"], "absent")
+        self.assertEqual(report["tables"]["totals.tsv"]["active"]["missing_columns"], ["positive", "negative"])
+        trial = work.parent / report["trial_directory"]
+        self.assertEqual(list(trial.iterdir()), [])
+        with self.assertRaisesRegex(ValueError, "does not inherit"):
+            renderer.adopt_trial(work, LIBRARY)
+        (trial / "members.tsv").write_bytes(raw)
+        (trial / "totals.tsv").write_bytes(b"source\tpositive\tnegative\nA\t15\t25\n")
+        report = renderer.trial_inputs(work, LIBRARY)
+        self.assertNotIn("private_value", json.dumps(report))
+        self.assertEqual(report["tables"]["members.tsv"]["comparison"], "identical")
+        self.assertEqual(report["tables"]["totals.tsv"]["comparison"], "header_only")
+        with self.assertRaisesRegex(ValueError, "Only the headers differ"):
+            renderer.adopt_trial(work, LIBRARY)
+        (trial / "totals.tsv").write_bytes(b"source\tpositive\tnegative\nA\t25\t15\n")
+        report = renderer.trial_inputs(work, LIBRARY)
+        self.assertEqual(report["tables"]["totals.tsv"]["comparison"], "different_bytes")
+        with self.assertRaisesRegex(ValueError, "Reconcile observations"):
+            renderer.adopt_trial(work, LIBRARY)
+        self.assertEqual((inputs / "totals.tsv").read_bytes(), b"source\tup\tdown\nA\t15\t25\n")
+
     def test_alternative_is_disposable_and_does_not_copy_current_science_or_approval(self):
         work = self.folder.parent / "_work"
         work.mkdir()

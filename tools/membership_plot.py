@@ -315,6 +315,35 @@ def _main(params):
     return "\n".join(lines)
 
 
+_SCALAR_LINE = re.compile(r"  ([A-Za-z][A-Za-z0-9_]*) = (-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?)(,?)")
+
+
+def _matches_main(main, params):
+    """Accept only extra trailing decimal zeros lost in an R/JSON round trip.
+
+    Both numbers are double literals in R. Compare decimal text exactly,
+    without rounding, ignoring whitespace, parsing expressions or running R.
+    """
+    expected = _main(params)
+    if main == expected:
+        return True
+    actual_lines, wanted_lines = main.split("\n"), expected.split("\n")
+    if len(actual_lines) != len(wanted_lines):
+        return False
+
+    def scalar(line):
+        m = _SCALAR_LINE.fullmatch(line)
+        if not m:
+            return None
+        number = m[2].rstrip("0").rstrip(".") if "." in m[2] else m[2]
+        return m[1], number, m[3]
+
+    for got, want in zip(actual_lines, wanted_lines):
+        if got != want and (scalar(want) is None or scalar(got) != scalar(want)):
+            return False
+    return True
+
+
 def _read(path, limit=1024**2):
     if (not path.is_file() or path.resolve() != path or path.stat().st_nlink != 1
             or not 0 < path.stat().st_size <= limit):
@@ -404,6 +433,59 @@ def _install(folder, contents):
             raise
 
 
+def trial_inputs(work: Path, skill: Path) -> dict:
+    """Describe the two isolated input directories without transferring or inferring any rows."""
+    active = work.parent / "package"
+    trial = work / "membership_trial/package"
+    try:
+        if work.name != "_work" or work.resolve(strict=True) != work:
+            return {}
+        keys = json.loads(_read(trial / "backend_contract.json"))["source_keys"]
+        _vector("source_keys", keys, len(keys))
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError):
+        return {}
+    scaffold = can_initialize(active, skill)
+    notes = {}
+    for name, required in (("members.tsv", ["item", *keys]), ("totals.tsv", ["source", "positive", "negative"])):
+        detail, copies = {}, {}
+        for role, package in (("active", active), ("trial", trial)):
+            path = package / "example_input" / name
+            try:
+                if not path.exists() and not path.is_symlink():
+                    detail[role] = "absent"
+                    continue
+                _read(path, 8 << 20)
+                raw = path.read_bytes()
+                header = raw.partition(b"\n")[0].rstrip(b"\r").decode("utf-8-sig").split("\t")
+                missing = [k for k in required if k not in header]
+                detail[role] = {"missing_columns": missing} if missing else "required_headers_present"
+                copies[role] = raw
+            except (OSError, RuntimeError, ValueError):
+                detail[role] = "unreadable"
+        if len(copies) == 2:
+            a, b = copies["active"], copies["trial"]
+            detail["comparison"] = _input_difference(a, b)
+        if name == "members.tsv" or detail != {"active": "absent", "trial": "absent"}:
+            notes[name] = detail
+    return {"trial_directory": "_work/membership_trial/package/example_input",
+            "blank_active_scaffold": scaffold, "tables": notes,
+            "action": "The trial starts empty. Supply members.tsv there and preserve verified whole-source "
+                      "totals when available. Check column meanings before renaming. "
+                      + ("For adopt_trial, align headers and all rows explicitly. Existing active tables must "
+                         "match byte for byte. Never overwrite observations to resolve a conflict."
+                         if scaffold else "The active implementation is customized. Compare and integrate manually.")}
+
+
+def _input_difference(a: bytes, b: bytes) -> str:
+    if a == b:
+        return "identical"
+    ha, _, ra = a.partition(b"\n")
+    hb, _, rb = b.partition(b"\n")
+    if ha != hb and ra and ra == rb:
+        return "header_only"
+    return "different_bytes"
+
+
 def try_layout(work: Path, skill: Path, settings=None, changes=None) -> dict:
     """Prepare a side-by-side trial without changing the active code or source objects."""
     if (work.name != "_work" or work.resolve(strict=True) != work or not work.is_dir()
@@ -442,7 +524,7 @@ def try_layout(work: Path, skill: Path, settings=None, changes=None) -> dict:
                        "changed. For an empty scaffold, call with adopt_trial=true after checking the trial. "
                        "For existing custom code, transfer the verified mapping, code, input and contract to the "
                        "active package, remove obsolete exports, redraw and obtain a new formal review.")
-    return result
+    return {"input_check": trial_inputs(work, skill), **result}
 
 
 def _blank_scaffold(active: Path, skill: Path) -> dict:
@@ -497,7 +579,8 @@ def adopt_trial(work: Path, skill: Path) -> dict:
         report = prepare(staged, skill, settings)
         fresh = {name: _read(staged / name) for name in initial}
         regenerated = json.loads(fresh["backend_contract.json"])
-        if (any(_read(trial / name) != fresh[name] for name in ("main.R", "plot.R", "package_list.txt"))
+        if (not _matches_main(_read(trial / "main.R"), regenerated["parameters"])
+                or any(_read(trial / name) != fresh[name] for name in ("plot.R", "package_list.txt"))
                 or any(regenerated.get(k) != candidate.get(k) for k in
                        ("source_keys", "bearing_anchor", "parameters", "routine_input", "scientific_rules",
                         "required_outputs", "delivery_profile", "entrypoint", "backend", "success_condition"))):
@@ -507,11 +590,18 @@ def adopt_trial(work: Path, skill: Path) -> dict:
         src, dst = trial/name, active/name
         if not src.exists() and not src.is_symlink() and not entry["required"] and not dst.exists() and not dst.is_symlink():
             continue
+        if not src.exists() and not src.is_symlink():
+            raise ValueError(f"Missing _work/membership_trial/package/{name}. The trial does not inherit "
+                             "active inputs. Supply the verified table there before adopting.")
         _read(src, 8*1024**2)
         raw = src.read_bytes()
         if dst.exists() or dst.is_symlink():
             _read(dst, 8*1024**2)
-            if dst.read_bytes() != raw:
+            diff = _input_difference(dst.read_bytes(), raw)
+            if diff == "header_only":
+                raise ValueError(f"Different active input at {name}. Only the headers differ. Verify column "
+                                 "meanings and align the headers explicitly before adopting. Keep all rows.")
+            if diff != "identical":
                 raise ValueError(f"Different active input at {name}. Reconcile observations explicitly.")
         else:
             fresh[name] = raw
@@ -626,7 +716,7 @@ def prepare(package: Path, skill: Path, settings=None, changes=None):
                                 **{r["name"]: r["default"] for r in params
                                                          if r.get("name") in _FIELDS[1:]}})
         _overrides(expected, {r["name"]: r["default"] for r in params}, len(keys))
-        if expected != params or _main(expected) != main:
+        if expected != params or not _matches_main(main, expected):
             raise ValueError("Manually edited controls detected. Update main and contract together without regenerating.")
         _overrides(params, changes, len(keys))
     output["main.R"] = _main(params)

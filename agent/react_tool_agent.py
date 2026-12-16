@@ -1401,6 +1401,9 @@ def build_default_registry(
                 if work:
                     diagnostics.update(registry.plot_calls.endpoint_advice(work, feedback))
                     diagnostics.update(registry.plot_calls.emphasis_advice(work, feedback))
+                    handoff = membership_plot.trial_inputs(work, bridge.skill_dir)
+                    if handoff:
+                        diagnostics["trial_input_check"] = handoff
                 diagnostics["trial_pdf_preflight"] = feedback
                 diagnostics["trial_next"] = (
                     "Trial only. Compare with the active reference using the actual input. "
