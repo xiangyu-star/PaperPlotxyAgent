@@ -9,7 +9,7 @@ import pymupdf
 import numpy as np
 from PIL import Image
 
-from tools.pdf_text_audit import render_text_collision_grid
+from tools.pdf_text_audit import audit_pdf_text_collisions, render_text_collision_grid
 from tools.radial_row_probe import _disjoint_pairs, _local_clearance, _shift
 from tools.text_clip import inspect_radial_ink
 
@@ -139,6 +139,27 @@ class RadialInkTests(unittest.TestCase):
         x0, y0, x1, y1 = hit["bbox_pt"]
         self.assertTrue(239 < x0 < x1 < 266 and 145 < y0 < y1 < 151)
         self.assertEqual(self.page.read_contents(), before)
+
+    def test_elliptical_positions_still_trigger_the_actual_pdf_ink_check(self):
+        for i in range(84):
+            a = 2 * np.pi * i / 84
+            x, y = np.cos(a), np.sin(a)
+            pt = pymupdf.Point(166 + 118 * x - 1.45 * y, 148 + 106 * y + 1.45 * x)
+            self.page.insert_text(pt, "WW", fontsize=4, morph=(pt, pymupdf.Matrix(-np.degrees(a))))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "drawing.pdf"
+            self.doc.save(path)
+            info = audit_pdf_text_collisions(path)["radial_capacity"]
+            self.assertAlmostEqual(info["estimated_anchor_scale_yx"], 106/118, delta=.01)
+            self.assertEqual(info["ink"]["label_count"], 84)
+            self.assertEqual(info["ink"]["contact_count"], 0)
+            self.page.insert_text((284.1, 151.1), "MM", fontsize=4)
+            self.doc.save(path)
+            result = audit_pdf_text_collisions(path)["radial_capacity"]
+            self.assertEqual(result["ink"]["label_count"], 85)
+            self.assertEqual(result["ink"]["contact_count"], 1)
+            pair = result["ink"]["examples"][0]
+            self.assertEqual({pair["text_a"], pair["text_b"]}, {"WW", "MM"})
 
     def test_skipped_clip_does_not_hide_loss_of_coverage(self):
         for i, y in enumerate((150, 154, 160, 170)):

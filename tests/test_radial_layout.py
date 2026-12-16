@@ -75,6 +75,34 @@ class RadialDiagnostics(unittest.TestCase):
         self.assertEqual(radial_capacity(wheel(120)[:32], {}, 500, 400), {})
         self.assertEqual(radial_capacity([wheel(1)[0]] * 40, {}, 500, 400), {})
 
+    def test_projected_anchor_centres_leave_the_physical_glyphs_untouched(self):
+        for scale in (.93, 1.13):
+            labels = wheel(170)
+            for label in labels:
+                middle = sum(v for _, v in label["corners"]) / 4
+                dy = (middle - 201) * (scale - 1)
+                label["corners"] = [(x, y + dy) for x, y in label["corners"]]
+            original = json.dumps(labels)
+            result = radial_capacity(labels, {}, 500, 400)
+            self.assertEqual(result["center_pt_xy"], [167, 201])
+            self.assertEqual(result["radial_labels"], 170)
+            self.assertEqual(result["estimated_anchor_scale_yx"], scale)
+            self.assertEqual(result["median_text_height_pt"], 4)
+            self.assertFalse(result["systemic_crowding"])
+            self.assertEqual(original, json.dumps(labels))
+            self.assertFalse(radial_capacity(labels[:60], {}, 500, 400))
+        self.assertNotIn("estimated_anchor_scale_yx", radial_capacity(wheel(170), {}, 500, 400))
+
+    def test_projected_fit_rejects_oblique_runs_and_unrelated_centres(self):
+        labels = wheel(170)
+        for i, item in enumerate(labels):
+            x, y = item["dir"]
+            theta = math.radians(5 if i % 3 == 0 else -4)
+            item["dir"] = (x * math.cos(theta) - y * math.sin(theta),
+                           x * math.sin(theta) + y * math.cos(theta))
+        self.assertFalse(radial_capacity(labels, {}, 500, 400))
+        self.assertFalse(radial_capacity(wheel(120) + wheel(120, center=(336, 200)), {}, 500, 400))
+
     def test_empty_interior_requires_contrasting_reference_not_a_donut(self):
         ring = Image.new("RGBA", (400, 360), (0, 0, 0, 0))
         ImageDraw.Draw(ring).ellipse((40, 20, 360, 340), outline="#225a7a", width=12)

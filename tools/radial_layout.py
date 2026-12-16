@@ -99,6 +99,44 @@ def ring_comparison(generated: Image.Image, reference: Image.Image) -> dict:
                  "selection independently. A division is not a sample or proof of a missing label."}}
 
 
+def _projected_anchors(mid, normal, width, height, original_residual):
+    """Recover a centre when axes scale anchor positions but not text angles.
+
+    With y scale s and a baseline normal (u, v), a label midpoint satisfies
+    s*u*(x-cx) + v*(y-cy) = 0. Fit s*cx, cy and s simultaneously. Use this
+    only to find the ring. All ink and distances stay in actual page units.
+    """
+    n = len(mid)
+    if n < 48:
+        return None
+    base = np.median(mid, axis=0)
+    u, v = ((mid - base) * normal).T
+    design = np.column_stack((normal, -u))
+    mask = np.ones(n, dtype=bool)
+    for _ in range(4):
+        coefficients, _, rank, _ = np.linalg.lstsq(design[mask], v[mask], rcond=None)
+        a, b, scale = coefficients
+        if rank < 3 or not .8 <= scale <= 1.25 or abs(scale - 1) < .02:
+            return None
+        err = np.abs(design @ coefficients - v) / np.hypot(scale * normal[:, 0], normal[:, 1])
+        mask = err <= max(.5, 3 * np.median(err[mask]))
+        if mask.sum() < max(48, .7 * n):
+            return None
+    center = base + [a / scale, b]
+    if not (0 < center[0] < width and 0 < center[1] < height):
+        return None
+    xy = mid - center
+    radial = np.linalg.norm(xy, axis=1)
+    radius = np.median(radial[mask])
+    if (radius < .12 * min(width, height) or np.median(err) > .006 * radius
+            or np.median(err) >= .4 * np.median(original_residual)):
+        return None
+    good = (np.abs(radial - radius) < .20 * radius) & (err < .012 * radius)
+    if good.sum() < max(48, .7 * n):
+        return None
+    return center, xy, good, float(scale)
+
+
 def radial_capacity(labels: list[dict], hits: dict, width: float, height: float) -> dict:
     """Infer a radial text ring from live PDF boxes, without assuming a centred plot.
 
@@ -142,8 +180,12 @@ def radial_capacity(labels: list[dict], hits: dict, width: float, height: float)
     # The robust fit may temporarily exclude letters with descenders. Re-test
     # every box against the final centre instead of losing those labels.
     mask = (np.abs(radii - radius) < radius * .20) & (residual < .012 * radius)
+    projection = None
     if mask.sum() < max(24, n * .55):
-        return {}
+        projected = _projected_anchors(mid, normal, width, height, residual)
+        if projected is None:
+            return {}
+        origin, xy, mask, projection = projected
     bearing = np.arctan2(xy[:, 0], -xy[:, 1]) % (2 * np.pi)
     if np.unique(np.floor(bearing[mask] * 6 / np.pi)).size < 9:
         return {}
@@ -168,6 +210,8 @@ def radial_capacity(labels: list[dict], hits: dict, width: float, height: float)
         "tight_neighbors_if_one_row": int(tight.sum()),
         "systemic_crowding": bool(affected >= .2 * len(idx) and tight.mean() >= .2),
     }
+    if projection is not None:
+        result["estimated_anchor_scale_yx"] = round(projection, 4)
     if result["systemic_crowding"]:
         result["next_check"] = ("Verify input population, weights, group boundaries and unused sector spans first. "
                                 "For the same labels, fit measured widths on fixed bearings. Use "
