@@ -316,6 +316,14 @@ class RevisionMemory:
                     "cells", "cells_with_possible_ray", "measured_names"))
                 if (all(type(v) is int for v in (cells, seen, measured))
                         and 24 <= cells == measured <= 3000 and 0 <= seen < .95*cells):
+                    probe = vector.get("angle_convention_probe")
+                    if (isinstance(probe, dict) and probe.get("hypothetical_aligned") == cells
+                            and probe.get("transform") == "(90 - angle) modulo 360"):
+                        return (f"当前 PDF 至少 {cells-seen}/{cells} 格没有名称基线指向。仅对文字试算 "
+                                f"(90 - 角度) %% 360 后，按本稿分组顺序可有 {cells}/{cells} 格对齐。"
+                                "先排查数学角与从正上方顺时针方位是否重复换算。circlize 的角度可直接传给 "
+                                "radial_labels 的 theta。该结果是假设，检查实际锚点和引线，保留数据及扇区，"
+                                "修正代码后重绘并核对名称和标注。")
                     return (f"同一份 PDF 的 {cells} 个格子中，至少 {cells-seen} 个没有任何名称基线指向。"
                             "这只说明排布需核查，不能据此判断缺数据。检查是否有引线、共享标签或非径向标注。"
                             "若名称应逐格对应，固定格中心角，只调整径向排布，比较时不要只看碰撞总数。")

@@ -44,7 +44,10 @@ class SignedChordsTests(unittest.TestCase):
             self.assertFalse(write(radial)["ok"])
             for name in ("radial-labels.R", "signed-profile.R"):
                 shutil.copyfile(SOURCE.with_name(name), library / name)
-            self.assertEqual(write(radial)["included"], "radial-labels.R")
+            added = write(radial)
+            self.assertEqual(added["included"], "radial-labels.R")
+            self.assertIn("mathematical degrees", added["radial_units"])
+            self.assertIn("unchanged", added["radial_units"])
             code = dest.read_text("utf8")
             self.assertIn("pack_item_rays <- function", code)
             self.assertIn("radial_labels <- function", code)
@@ -132,6 +135,14 @@ bad <- function(...) inherits(try(radial_labels(..., draw=FALSE),silent=TRUE),"t
 stopifnot(bad(theta,keys,.7,5,group=group,mark=c("*", stars[-1])),
           bad(theta,keys,.7,5,group=rep(c("A","B"),150),mark=rep("*",300)),
           bad(c(1,2),keys,.7,5), bad(theta,keys,.7,NA_real_))
+stopifnot(bad(theta,keys,.7,5,group=group,mark=stars,mark_pt=c(5,rep(6,299))),
+          bad(theta,keys,.7,5,group=group,mark=stars,mark_col=c("black","red")))
+tiny <- function(...) radial_labels(c(170,165,30,25), paste0("N",1:4), .65, 5,
+                                    group=c("a","a","b","b"), mark=c("*","*","NS","NS"),
+                                    draw=FALSE, ...)
+one <- tiny(mark_pt=c(b=9,a=6), mark_face=c(b=1L,a=2L), mark_col=c(a="red",b="black"))
+two <- tiny(mark_pt=c(6,6,9,9), mark_face=c(2L,2L,1L,1L), mark_col=c("red","red","black","black"))
+stopifnot(identical(one,two), one$outer > tiny(mark_pt=6)$outer)
 dev.off()
 """
         with tempfile.TemporaryDirectory() as tmp:

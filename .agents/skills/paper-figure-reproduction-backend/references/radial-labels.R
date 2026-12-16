@@ -1,5 +1,7 @@
 # Radial text for an existing base-R plot with equal x/y scale and origin (0,0).
 # theta is the mathematical angle in degrees, as in circlize cell metadata.
+# Pass circlize(x,y)[,1] unchanged. Only for bearings clockwise from north,
+# convert once to theta = (90 - bearing) %% 360 before calling this function.
 # The anchor radius is in plot coordinates. All clearances are in points.
 radial_labels <- function(theta, labels, radius, pt, face = 1L, col = "black",
                           family = par("family"), upright = TRUE, paired = TRUE,
@@ -68,6 +70,22 @@ radial_labels <- function(theta, labels, radius, pt, face = 1L, col = "black",
     }
     par(family = mark_family)
     group <- as.character(group)
+    # Resolve style vectors by label or by an explicit group key. Never
+    # silently reuse the first colour, font or size for the other groups.
+    mark_values <- function(v) {
+      if (length(v) == 1L && is.null(names(v))) return(rep(v, n))
+      if (!is.null(names(v)) && !anyDuplicated(names(v)) &&
+          setequal(names(v), unique(group))) return(unname(v[group]))
+      if (length(v) == n) return(unname(v))
+      stop("Supply one annotation style, one per name or a named value per group.")
+    }
+    sizes <- mark_values(mark_pt)
+    fonts <- mark_values(mark_face)
+    colors <- mark_values(mark_col)
+    if (!is.numeric(sizes) || any(!is.finite(sizes) | sizes <= 0) ||
+        !is.numeric(fonts) || any(!fonts %in% 1:5) || anyNA(colors)) {
+      stop("Check the sizes, faces and colours of group annotations.")
+    }
     # A group may cross the seam but cannot occupy disconnected arcs.
     ring <- rle(group[order(a)])$values
     if (length(ring) > 1L && ring[1] == tail(ring, 1)) ring <- ring[-1]
@@ -82,7 +100,13 @@ radial_labels <- function(theta, labels, radius, pt, face = 1L, col = "black",
       begin <- rays[seam %% length(rays) + 1L]
       mid <- begin + max((rays - begin) %% 360) / 2
       candidates <- unique(c(mid %% 360, rays))
-      m <- measure(value, mark_pt, mark_face)
+      size_g <- unique(sizes[rows])
+      font_g <- unique(fonts[rows])
+      color_g <- unique(colors[rows])
+      if (length(size_g) != 1L || length(font_g) != 1L || length(color_g) != 1L) {
+        stop("Inconsistent annotation styles within a group.")
+      }
+      m <- measure(value, size_g, font_g)
       margin <- unname(angle_pad(m["height"] + space_pt, base))
       offsets <- vapply(candidates, function(b) {
         d <- abs(b - c(a, symbols$angle))
@@ -93,7 +117,7 @@ radial_labels <- function(theta, labels, radius, pt, face = 1L, col = "black",
       excess <- pmax(0, offsets + m["width"] - room)
       distance <- abs((candidates - mid + 180) %% 360 - 180)
       j <- order(excess, distance, offsets)[1L]
-      paint(value, candidates[j], offsets[j], mark_pt, mark_face, mark_col)
+      paint(value, candidates[j], offsets[j], size_g, font_g, color_g)
       symbols[nrow(symbols) + 1L, ] <- list(id, candidates[j], offsets[j],
                                            offsets[j] + m["width"], margin, room[j])
     }

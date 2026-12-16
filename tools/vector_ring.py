@@ -127,6 +127,27 @@ def _occupied_cells(positions, measured, radius):
             "allowance_deg": round(tol, 5)}
 
 
+def _axis_convention(positions, measured, radius, occupied, current):
+    """Try the standard compass/math conversion, only as a falsifiable diagnostic.
+
+    Compare against the very same measured band. Require both a unique
+    compatible cyclic assignment after reflection and a real loss of
+    occupied slots on the page. Never feed this fit into the actual counts.
+    """
+    n = len(positions)
+    if (not 24 <= n == len(measured) <= 3000 or not occupied
+            or occupied["cells_with_possible_ray"] >= .95 * n
+            or current.get("best_rays_over_cells", 0) >= .95 * n):
+        return {}
+    converted = [((90 - a) % 360, sign) for a, sign in measured]
+    alternative = _alignment(positions, converted, min(radius / .025, 10000))
+    if (alternative.get("ordered_pattern_fits") != 1 or alternative.get("best_rays_over_cells") != n
+            or alternative["best_median_offset_deg"] > .15 * alternative["median_slot_step_deg"]):
+        return {}
+    return {"transform": "(90 - angle) modulo 360", "hypothetical_aligned": n,
+            "median_error_deg": alternative["best_median_offset_deg"]}
+
+
 def vector_allocation(pdf: Path, names, signatures, rays, *, painted=None) -> dict:
     """Measure separation and alignment, abstaining on uncertain or multiple bands."""
     if not isinstance(pdf, Path) or not 24 <= len(names) == len(signatures) <= 3000:
@@ -199,6 +220,8 @@ def vector_allocation(pdf: Path, names, signatures, rays, *, painted=None) -> di
             fit = _alignment(positions, measured, min(radius / .025, 10000))
             if fit:
                 report["conditional_name_alignment"] = {"text_basis": basis, **fit}
+            if hint := _axis_convention(positions, measured, radius, occupancy, fit):
+                report["angle_convention_probe"] = hint
         return report
     except (OSError, KeyError, RuntimeError, ImportError, AttributeError, TypeError, ValueError, IndexError,
             ArithmeticError, np.linalg.LinAlgError):

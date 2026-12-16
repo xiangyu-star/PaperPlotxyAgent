@@ -1012,6 +1012,12 @@ def build_default_registry(
                   **({"included": ", ".join(stem + ".R" for stem in helpers)} if helpers else {}),
                   **({"replaced_once": True} if replace_once is not None else {}),
                   "total_bytes": target.stat().st_size}
+        if "radial-labels" in helpers:
+            result["radial_units"] = (
+                "radial_labels(theta, ...) expects mathematical degrees, zero at right, counterclockwise. "
+                "Pass circlize angular coordinates unchanged. Convert clockwise bearings from top once with "
+                "(90 - bearing) %% 360. Radius is in plot units, sizes and clearances in points. "
+                "Supply one group and one mark per name, repeating a group's symbol.")
         if registry.active_work and render_sources.changed(_active_case() / "package", edited=target):
             result["preview_notice"] = (
                 "This script differs from the last default render. Finish related edits together, "

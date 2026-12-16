@@ -129,6 +129,26 @@ class VectorRingTests(unittest.TestCase):
         del rays[self.names[3]]
         self.assertNotIn("radial_occupancy", check())
 
+    def test_angle_conversion_is_only_a_conditional_diagnosis_never_a_repair(self):
+        from agent.revision_memory import RevisionMemory
+        rays = self.draw()
+        original = vector_allocation(self.path, self.names, self.signs, rays)
+        self.assertNotIn("angle_convention_probe", original)
+        flipped = {k: [(90 - coord[0]) % 360] for k, coord in rays.items()}
+        observed = vector_allocation(self.path, self.names, self.signs, flipped)
+        self.assertLess(observed["radial_occupancy"]["cells_with_possible_ray"], 40)
+        self.assertEqual(observed["angle_convention_probe"]["hypothetical_aligned"], 42)
+        self.assertNotEqual(observed["conditional_name_alignment"].get("best_rays_over_cells"), 42)
+        pre = dict(available=True, total_labels=56, collision_count=0, clipped_count=0,
+                   membership_coverage={"pdf_cell_allocation": observed})
+        text = RevisionMemory().preflight_hint(dict(ok=True, pdf_preflight=pre))
+        self.assertIn("42/42", text)
+        self.assertIn("假设", text)
+        self.assertIn("radial_labels", text)
+        flipped[self.names[1]][0] += 2 * 6.5
+        bad = vector_allocation(self.path, self.names, self.signs, flipped)
+        self.assertNotIn("angle_convention_probe", bad)
+
     def test_local_trial_cannot_trade_a_caption_collision_for_the_loss_of_a_cell(self):
         from tools.pdf_text_audit import compare_label_layouts
         root = self.path.parent

@@ -808,6 +808,9 @@ def critique_figure_pair(
                     "allowance. It is an upper bound on one-to-one placement, even with no cyclic match. "
                     "Inspect shared rays, empty slots and leader lines before diagnosing displacement. "
                     "conditional_name_alignment additionally assumes unchanged cyclic order. "
+                    "angle_convention_probe, if present, shows a hypothetical conversion between mathematical "
+                    "angles and compass bearings that would recover the full alignment. Check for double "
+                    "conversion of text angles, never credit the hypothetical positions to this page. "
                     "A missing fit is inconclusive. A larger nested_selection_rows table is a candidate "
                     "selection set; it does not establish the upstream method.")
             if text_audit["membership_coverage"].get("pdf_label_styles"):
