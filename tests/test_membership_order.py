@@ -111,6 +111,37 @@ class NativeOrderTests(unittest.TestCase):
             self.assertEqual(self.snapshot(), before)
         self.assertEqual(self.src.read_text(), EDGES)
 
+    def test_local_annotation_edits_survive_ordering_but_changed_link_logic_is_refused(self):
+        path = self.folder/"plot.R"
+        profile = path.read_text(encoding="utf8")
+        custom = profile.replace("      if (!nzchar(mark)) next",
+                                 "      if (!nzchar(mark)) next\n      mark <- toupper(mark)")
+        custom = custom.replace("  offsets <- numeric(length(counts))",
+                                "  # Source interval\n  offsets <- numeric(length(counts))")
+        custom = custom.replace("plot_signed_layout <- function(",
+                                "local_clearance <- function(x) x * 1.01\nplot_signed_layout <- function(")
+        custom = custom.replace("  anchors <- label_r", "  anchors <- local_clearance(label_r)")
+        self.assertNotEqual(custom, profile)
+        path.write_text(custom, encoding="utf8")
+        original = path.read_bytes()
+        proof = dict(rank=[6, 5, 4, 3, 2, 1], paint="reverse_rank", version="test",
+                     offsets={"b0": 8, "b1": 7, "b2": 5, "b3": 7})
+        with patch("tools.membership_order._compute", return_value=proof) as run:
+            self.assertTrue(self.call()["custom_text_layout_preserved"])
+            self.assertEqual(path.read_bytes(), original)
+            self.assertIn("rank.A", (self.inp/"members.tsv").read_text())
+            for bad in [custom.replace("p$link_order", "p$other_order"),
+                        custom.replace("layout$edge", "layout$other"),
+                        custom.replace("offsets <- numeric", "offsets <- integer"),
+                        custom + "\n# changed entry\n", custom.replace("if (p$show_marks)", "if (FALSE)"),
+                        custom + "\n  if (p$show_marks) {\n"]:
+                path.write_text(bad, encoding="utf8")
+                before = self.snapshot()
+                with self.assertRaisesRegex(ValueError, "customizing plot"):
+                    self.call()
+                self.assertEqual(self.snapshot(), before)
+            run.assert_called_once()
+
     def test_unconfirmed_binding_and_custom_code_are_not_overwritten(self):
         shutil.copytree(LIB, self.root / SKILL)
         registry = build_default_registry(self.root)

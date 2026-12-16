@@ -771,7 +771,15 @@ def critique_figure_pair(
                 "source instead fixes both anchors or uses different weights, check the layout code. "
                 "Never force sectors to opposite positions just to copy a reference or change the data.")
         capacity = text_audit.get("radial_capacity") or {}
-        if capacity.get("tight_neighbors_if_one_row"):
+        if capacity.get("one_row_probe"):
+            user_prompt += (
+                "\none_row_probe is a counterfactual, never an observed collision. It translates the current "
+                "individual name masks at fixed bearings to align their inner ink edges at the declared rim "
+                "inset. It excludes titles and annotations. Compare hypothetical pairs with actual contact_count. "
+                "Many hypothetical contacts can explain a stagger when this input is denser than the paper. "
+                "Judge excess radial travel, uneven spacing, legibility and attachment to the correct cell. "
+                "Do not require a single row in spite of measured contacts. No particular arrangement is proven optimal.")
+        elif capacity.get("tight_neighbors_if_one_row"):
             user_prompt += (
                 "\nThe one-row capacity estimate tests the current text on a shared baseline. "
                 "It includes different text roles and is neither an observed collision count nor proof "

@@ -182,6 +182,37 @@ def _compute(directory, skill, native, args, rscript, env):
     return json.loads(backend._read(directory / "order.json", 2 << 20))
 
 
+def _compatible_order_renderer(plot, profile):
+    """Allow editable type helpers, label placement and annotation formatting.
+
+    The order tool never evaluates this R file. Require the original reader,
+    layout, ribbons, emitters and entry points, then leave the file untouched.
+    This is a compatibility check for the update, not an execution boundary
+    or proof of the script's behaviour. The full PDF still requires review.
+    """
+    if plot == profile:
+        return True
+    def fixed_parts(text):
+        text = "\n".join(line for line in text.split("\n") if not line.startswith("  #"))
+        pieces = []
+        # The only omitted ranges implement typography. Require the same
+        # boundaries, in the same order, exactly once.
+        for start, stop in (
+                ("angle_pad <- function(", "plot_signed_layout <- function("),
+                ("  measured <- vapply(seq_along(item_size),", "  item_end <- anchors +"),
+                ("  if (p$show_marks) {\n", "  banks <- list(which(s$source > 0")):
+            if text.count(start) != 1 or text.count(stop) != 1:
+                return None
+            left, _, tail = text.partition(start)
+            if stop not in tail:
+                return None
+            pieces.append(left)
+            text = tail[tail.index(stop):]
+        return (*pieces, text)
+    expected = fixed_parts(profile)
+    return expected is not None and fixed_parts(plot) == expected
+
+
 def apply_order(work, skill, args, rscript, env, *, trial=False):
     """Install layout metadata atomically only after an exact, signed join."""
     if work.name != "_work" or work.resolve(strict=True) != work:
@@ -190,8 +221,10 @@ def apply_order(work, skill, args, rscript, env, *, trial=False):
     source = _validated(work, args)
     files = ("main.R", "backend_contract.json", "plot.R", "example_input/members.tsv", "example_input/totals.tsv")
     originals = {name: backend._read(folder / name, 8 << 20) for name in files}
-    if originals["plot.R"] != backend.profile_source(skill):
-        raise ValueError("Apply native order before customizing plot.R, or keep the native method in your own code.")
+    profile = backend.profile_source(skill)
+    if not _compatible_order_renderer(originals["plot.R"], profile):
+        raise ValueError("Apply native order before customizing plot.R outside the text layout blocks, "
+                         "or keep the native method in your own code.")
     spec = json.loads(originals["backend_contract.json"])
     keys = spec["source_keys"]
     members = _table(originals[files[3]], ["item", *keys])
@@ -236,6 +269,7 @@ def apply_order(work, skill, args, rscript, env, *, trial=False):
             raise ValueError("Source or renderer changed during the check. Nothing installed.")
         backend._install(folder, updates)
     return {"ok": True, "trial_only": trial, "visible_edges": len(edges), "items": len(members),
+            "custom_text_layout_preserved": originals["plot.R"] != profile,
             "ordered_table_sha256": digest, "item_ties": args["item_ties"],
             "native_version": proof["version"], "padded_banks": len(native)-len(edges),
             "paint_order": proof["paint"], "next": "Only layout metadata and tie order were updated. "

@@ -481,6 +481,37 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual(budget.visual_repair_window(current), 10)
         self.assertEqual(budget.visual_repair_window(current), 0)
 
+    def test_repaired_final_render_gets_its_own_review_but_no_third_window_or_bitmap_replay(self):
+        from agent.react_tool_agent import repair_snapshot
+        from agent.step_budget import PREVIEW_PDF, PREVIEW_PNG
+
+        current, digests = self._pending_render()
+        budget = self.agent._budget
+        budget.remember(current)
+        blocked = {"ok": True, "overall_score": 95, "reviewed_files": digests,
+                   "text_collision_audit": {"available": True}, "blocking_defects": [{"id": "axis"}],
+                   "reviewed_pdf_content": current[PREVIEW_PDF], "convergence_status": "REFINING"}
+        pkg = self.agent._case / "package"
+        with patch.object(self.agent.registry, "execute", return_value=json.dumps(blocked)) as send:
+            self.agent._review_pending_render({"status": "max_steps_reached", "steps_used": 80}, "goal")
+            self.assertEqual(budget.visual_repair_window(current), 10)
+            self.write_pdf(pkg / PREVIEW_PDF, label_x=31)
+            fresh = repair_snapshot(self.agent._case, budget.stage)
+            self.assertFalse(budget.pending_revision(fresh))
+            budget.used += 10
+            self.assertFalse(budget.pending_revision(current))
+            self.assertFalse(budget.pending_revision({**current, PREVIEW_PNG: "encoding-only"}))
+            self.assertTrue(budget.pending_revision(fresh))
+            send.return_value = json.dumps({**blocked, "reviewed_pdf_content": fresh[PREVIEW_PDF]})
+            result = {"status": "max_steps_reached", "steps_used": 10}
+            self.agent._review_pending_render(result, "goal")
+            self.assertEqual(send.call_count, 2)
+            self.assertNotEqual(result["status"], "completed")
+            self.assertEqual(budget.visual_repair_window(fresh), 0)
+            budget.used += 1
+            self.assertFalse(budget.pending_revision({**fresh, PREVIEW_PDF: "third"}))
+            self.assertEqual(len([e for e in budget.events if e["event"] == "handoff_review"]), 2)
+
     def test_stall_reopens_only_after_fresh_actionable_handoff_review(self):
         from agent.step_budget import PREVIEW_PDF
 

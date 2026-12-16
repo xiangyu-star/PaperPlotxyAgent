@@ -6,9 +6,11 @@ import unittest
 from unittest.mock import patch
 
 import pymupdf
+import numpy as np
 from PIL import Image
 
 from tools.pdf_text_audit import render_text_collision_grid
+from tools.radial_row_probe import _shift
 from tools.text_clip import inspect_radial_ink
 
 
@@ -28,6 +30,38 @@ class RadialInkTests(unittest.TestCase):
         origin = pymupdf.Point(x, y)
         self.page.insert_text(origin, label, fontsize=12,
                               morph=(origin, pymupdf.Matrix(angle)), **options)
+
+    def test_sub_byte_shifts_preserve_mask_bits_in_both_directions(self):
+        bits = np.array([[3, 155, 199], [100, 109, 210]], dtype=np.uint8)
+        y, x = np.nonzero(np.unpackbits(bits, axis=1))
+        for dx in range(-22, 23):
+            left, top, moved = _shift(bits, 11, 43, dx, -9)
+            v, u = np.nonzero(np.unpackbits(moved, axis=1))
+            np.testing.assert_array_equal(u + 8 * left, x + 88 + dx)
+            np.testing.assert_array_equal(v + top, y + 34)
+
+    def test_shadow_alignment_never_counts_as_an_observed_contact_or_discloses_labels(self):
+        self.write("WWW", 240, 154)
+        self.write("MMM", 280, 154)
+        before = self.page.read_contents()
+        slots = {"WWW": (1, 0, 130.5), "MMM": (1, 0, 130.5)}
+        def probe(data):
+            return inspect_radial_ink(self.page, pymupdf, self.center,
+                                      row_probe={"slots": data, "center": self.center})
+        result = probe(slots)
+        self.assertEqual(result["contact_count"], 0)
+        self.assertEqual(result["examples"], [])
+        self.assertEqual(result["one_row_probe"]["hypothetical_contact_pairs"], 1)
+        self.assertEqual(result["one_row_probe"]["hypothetical_names_in_contact"], 2)
+        self.assertNotIn("WWW", str(result))
+        self.assertEqual(self.measure(), {k: v for k, v in result.items() if k != "one_row_probe"})
+        self.assertNotIn("one_row_probe", probe(dict(slots, absent=(1, 0, 125))))
+        self.assertNotIn("one_row_probe", probe(dict(slots, MMM=(0, 1, 130))))
+        self.assertEqual(before, self.page.read_contents())
+        self.write("ANA", 239, 154)
+        result = probe(slots)
+        self.assertGreater(result["contact_count"], 0)
+        self.assertNotIn("one_row_probe", result)
 
     def test_multiple_rotated_spans_in_one_text_paint_are_measured_separately(self):
         self.write("WW", 240, 150)

@@ -6,6 +6,8 @@ import time
 
 import numpy as np
 
+from tools.radial_row_probe import measure_single_row
+
 
 def _label(m, text):
     """Accept one continuous baseline. A text object can hold unrelated labels."""
@@ -298,7 +300,7 @@ def _individual_spans(m, text):
         raw = raw.next
 
 
-def inspect_radial_ink(page, fitz, center_pt_xy) -> dict:
+def inspect_radial_ink(page, fitz, center_pt_xy, *, row_probe=None) -> dict:
     """Count intersections of independently rendered radial label strokes.
 
     The center must be in displayed page points. A contact requires both label
@@ -359,5 +361,11 @@ def inspect_radial_ink(page, fitz, center_pt_xy) -> dict:
     if hits is None:
         return absent
     count, examples, spread = hits
+    # Report the hypothetical count separately. It must not enter the
+    # contacts, examples or approval check for the actual page.
+    if row_probe and not count:
+        scenario = measure_single_row(rows, row_probe, _INK_SCALE, _contacts)
+        if scenario:
+            spread["one_row_probe"] = scenario
     return {"available": True, "label_count": len(rows), "contact_count": count,
             "examples": examples, **spread}

@@ -325,13 +325,24 @@ class StepBudget:
         return True
 
     def pending_revision(self, files: dict[str, str]) -> bool:
-        """Review a real revision once at handoff, never a replay or a provider retry."""
+        """Review a fresh render, including the result of one last repair window."""
         if (self.stage != "stage2_reconstruction" or not self.remaining or self.review_unavailable
                 or not (self._reviewed_candidate or self.resumed_review_pairs)
-                or (self._reviewed_candidate and not all(self._reviewed_candidate))
-                or any(row.get("event") == "handoff_review" for row in self.events)):
+                or (self._reviewed_candidate and not all(self._reviewed_candidate))):
             return False
         candidate = tuple(files.get(name) for name in (PREVIEW_PNG, PREVIEW_PDF, REFERENCE_PNG))
+        # The first automatic review can itself trigger the bounded repair.
+        # Its verdict cannot cover the corrected files. Allow one further
+        # handoff only after more planner work, with a new rendered PDF
+        # or a corrected reference. A re-encoded bitmap alone is not a repair.
+        handoffs = [i for i, event in enumerate(self.events) if event.get("event") == "handoff_review"]
+        if handoffs:
+            last = handoffs[-1]
+            if (len(handoffs) >= 2 or self.events[last].get("outcome") != "REFINING"
+                    or self.used <= self.events[last].get("step", self.used)
+                    or any(pdf == candidate[1] and ref == candidate[2]
+                           for _, pdf, ref in self._reviewed_candidates)):
+                return False
         # Older receipts have PDF byte hashes only. Across restarts require a
         # changed PNG or reference, never a new PDF timestamp or a restored pair.
         return (all(candidate) and candidate not in self._reviewed_candidates
