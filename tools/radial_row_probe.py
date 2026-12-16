@@ -65,7 +65,7 @@ def projected_slots(pdf: Path, n: int, width: float, height: float) -> dict:
                 slots[row["item"].replace("\u2212", "-")] = (
                     x / length, y / length, rim * length + p["item_pad_pt"])
             if len(slots) == n:
-                return {"center": (cx, cy), "slots": slots}
+                return {"center": (cx, cy), "slots": slots, "declared_inset_pt": p["item_pad_pt"]}
     except (ArithmeticError, OSError, RuntimeError, KeyError, IndexError, ValueError, TypeError, AttributeError):
         pass
     return {}
@@ -82,6 +82,49 @@ def _shift(mask, x, y, dx, dy):
     return x + left, y + dy, mask
 
 
+def _local_clearance(rows, moves, deadline):
+    """Probe individual outward names against the stationary name layer.
+
+    These are independent alternatives. A clear move can still be too
+    close for legibility, change the reading order or meet other ink.
+    """
+    if not moves:
+        return {}
+    rect = np.array([(x, y, x + bits.shape[1], y + bits.shape[0]) for x, y, bits in rows])
+    x0, y0, x1, y1 = rect.T
+    budget = 16_000_000
+
+    def touches(i, shifted):
+        nonlocal budget
+        a, b, bits = shifted
+        c, d = a + bits.shape[1], b + bits.shape[0]
+        for j in np.flatnonzero((x1 > a) & (x0 < c) & (y1 > b) & (y0 < d)):
+            if i == j:
+                continue
+            x, y, mask = rows[j]
+            left, right = max(a, x), min(c, x + mask.shape[1])
+            top, bottom = max(b, y), min(d, y + mask.shape[0])
+            budget -= (right - left) * (bottom - top)
+            if budget < 0:
+                return None
+            if (bits[top-b:bottom-b, left-a:right-a] & mask[top-y:bottom-y, left-x:right-x]).any():
+                return True
+        return False
+
+    quarter = baseline = both = 0
+    for i, first, full in moves:
+        if time.monotonic() > deadline:
+            return {}
+        a, b = touches(i, first), touches(i, full)
+        if a is None or b is None:
+            return {}
+        quarter += a
+        baseline += b
+        both += a and b
+    return {"tested": len(moves), "quarter_contacts": quarter, "baseline_contacts": baseline,
+            "both_contacts": both}
+
+
 def measure_single_row(rows, probe, scale, contacts):
     """Align inner ink edges, keeping the local baseline direction and the exact label mask."""
     if not probe:
@@ -93,6 +136,7 @@ def measure_single_row(rows, probe, scale, contacts):
         shifted = {}
         closer = []
         offsets = []
+        stationary, moves = [], []
         remaining = 65_000_000
         for x, y, mask, text in rows:
             key = text.replace("\u2212", "-")
@@ -123,6 +167,11 @@ def measure_single_row(rows, probe, scale, contacts):
             travel = max(0., gap - 1) / 4
             closer.append((*_shift(mask, x, y, round(-travel * ux * scale),
                                    round(-travel * uy * scale)), ""))
+            # Reuse the same two integer translations but leave every other
+            # name at its original location. Test only substantial offsets.
+            if gap >= 4:
+                moves.append((len(stationary), closer[-1][:3], shifted[key][:3]))
+            stationary.append((x, y, mask))
         if not slots or len(shifted) != len(slots) or sum(abs(v) <= 1.5 for v in offsets) * 10 < len(slots):
             return {}
         result = contacts(list(shifted.values()), deadline, (cx, cy))
@@ -135,6 +184,10 @@ def measure_single_row(rows, probe, scale, contacts):
             if packed is not None:
                 local = {"quarter_inset_contact_pairs": packed[0],
                          "quarter_inset_names_in_contact": packed[2].get("contacted_spans", 0)}
+        if single := _local_clearance(stationary, moves, deadline):
+            local["individual_insets_from_4pt"] = single
+        if "declared_inset_pt" in probe:
+            local["declared_inset_pt"] = probe["declared_inset_pt"]
         return {"names": len(slots), "hypothetical_contact_pairs": count,
                 "hypothetical_names_in_contact": groups.get("contacted_spans", 0),
                 "current_names_within_1pt_of_baseline": sum(abs(v) <= 1 for v in offsets),

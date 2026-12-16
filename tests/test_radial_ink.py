@@ -10,7 +10,7 @@ import numpy as np
 from PIL import Image
 
 from tools.pdf_text_audit import render_text_collision_grid
-from tools.radial_row_probe import _shift
+from tools.radial_row_probe import _local_clearance, _shift
 from tools.text_clip import inspect_radial_ink
 
 
@@ -55,6 +55,8 @@ class RadialInkTests(unittest.TestCase):
         self.assertEqual(result["one_row_probe"]["hypothetical_names_in_contact"], 2)
         self.assertEqual(result["one_row_probe"]["quarter_inset_contact_pairs"], 1)
         self.assertEqual(result["one_row_probe"]["quarter_inset_names_in_contact"], 2)
+        self.assertEqual(result["one_row_probe"]["individual_insets_from_4pt"],
+                         dict(tested=1, quarter_contacts=1, baseline_contacts=1, both_contacts=1))
         self.assertNotIn("WWW", str(result))
         self.assertEqual(self.measure(), {k: v for k, v in result.items() if k != "one_row_probe"})
         self.assertNotIn("one_row_probe", probe(dict(slots, absent=(1, 0, 125))))
@@ -74,6 +76,22 @@ class RadialInkTests(unittest.TestCase):
         self.assertEqual(result["contact_count"], 0)
         self.assertEqual(result["one_row_probe"]["quarter_inset_contact_pairs"], 0)
         self.assertEqual(result["one_row_probe"]["hypothetical_contact_pairs"], 1)
+        self.assertEqual(result["one_row_probe"]["individual_insets_from_4pt"],
+                         dict(tested=1, quarter_contacts=0, baseline_contacts=1, both_contacts=0))
+
+    def test_hypothetical_local_moves_keep_the_other_name_stationary(self):
+        # Two outward labels move together with no touch. Moving just the
+        # second one to the first one's current box has a different result.
+        mask = np.array([[255, 255]], dtype=np.uint8)
+        rows = [(0, 1, mask), (4, 1, mask), (8, 1, mask)]
+        moves = [(1, (3, 1, mask), (0, 1, mask)), (2, (5, 1, mask), (0, 1, mask))]
+        before = [r[2].copy() for r in rows]
+        self.assertEqual(_local_clearance(rows, moves, float("inf")),
+                         dict(tested=2, quarter_contacts=1, baseline_contacts=2, both_contacts=1))
+        self.assertEqual(_local_clearance(rows, moves, 0), {})
+        self.assertEqual(_local_clearance(rows, [], float("inf")), {})
+        for original, row in zip(before, rows):
+            np.testing.assert_array_equal(original, row[2])
 
     def test_multiple_rotated_spans_in_one_text_paint_are_measured_separately(self):
         self.write("WW", 240, 150)

@@ -799,6 +799,16 @@ def critique_figure_pair(
                     "not a limit on local reflow. Separate unavoidable density from visually demonstrable "
                     "misalignment, avoidable whitespace or lost readability. Support any spacing defect with "
                     "a specific visible example and a feasible local correction.")
+            if "individual_insets_from_4pt" in capacity["one_row_probe"]:
+                user_prompt += (
+                    "\nindividual_insets_from_4pt tests each name displaced at least 4 pt beyond the "
+                    "declared inset, one at a time. Other names stay fixed. quarter_contacts and "
+                    "baseline_contacts count names touching another name under the quarter move or a "
+                    "full return to the inset. both_contacts counts names failing both alternatives. "
+                    "These are separate hypothetical moves, not collisions on the page, proof of optimality "
+                    "or instructions to move all clear names together. Check the chosen inset itself, "
+                    "readability, non-name layers and whether the extra spacing is visibly avoidable. "
+                    "Distinguish a larger input requiring staggered rows from an actual alignment defect.")
         elif capacity.get("tight_neighbors_if_one_row"):
             user_prompt += (
                 "\nThe one-row capacity estimate tests the current text on a shared baseline. "
