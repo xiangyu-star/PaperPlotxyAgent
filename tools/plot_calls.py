@@ -84,6 +84,35 @@ def compare_calls(inspected: dict, current: dict) -> dict:
     return {}
 
 
+def _repeated_draws(code: str) -> bool:
+    """Recognize a completed reshape inside a repeated, unweighted R sample.
+
+    The caller still has to establish the sampling unit, sign order and null.
+    Do not infer them from names or from two calls in unrelated functions.
+    """
+    if "replicate" not in code or "pivot_wider" not in code:
+        return False
+    tokens = [t[0] if t[0][0] not in "\"'`" else "?" for t in _R_TOKEN.finditer(code)
+              if not t[0].startswith("#")]
+    depth = 0
+    start = None
+    for i, token in enumerate(tokens):
+        if token == "(":
+            depth += 1
+            if start is None and i and tokens[i-1] == "replicate":
+                start = i, depth
+        elif token == ")":
+            if start and depth == start[1]:
+                body = " ".join(tokens[start[0]+1:i])
+                if ("pivot_wider (" in body and "group_by (" in body
+                        and len(re.findall(r"\bsample(?:\.int)? \(", body)) >= 2
+                        and not re.search(r"\b(?:prob =|replace = (?!FALSE\b))", body)):
+                    return True
+                start = None
+            depth -= 1
+    return False
+
+
 def _encounter_levels(code: str) -> bool:
     """Detect an explicit factor in encounter order, ignoring R strings and comments."""
     tokens = " ".join(m[0] if m[0][0] not in "\"'\x60" else "?" for m in _R_TOKEN.finditer(code)
@@ -218,6 +247,7 @@ class PlotCallHistory:
         self._seen = {}
         self._methods = {}
         self._distinct = {}
+        self._sampling = {}
         self._row_sorts = {}
         self._pivot_sorts = {}
 
@@ -252,8 +282,22 @@ class PlotCallHistory:
                 self._distinct[path, fact["consumer_line"]] = (stat.st_mtime_ns, stat.st_size, fact)
                 if len(self._distinct) > 8:
                     self._distinct.pop(next(iter(self._distinct)))
+        hint = {}
+        if path.suffix.lower() == ".r" and "replicate" in excerpt:
+            stamp = (stat.st_mtime_ns, stat.st_size)
+            if self._sampling.get(path) != stamp and _repeated_draws(excerpt):
+                self._sampling[path] = stamp
+                if len(self._sampling) > 8:
+                    self._sampling.pop(next(iter(self._sampling)))
+                hint["sampling_review"] = (
+                    "已读循环每次抽样都分组并转宽表。大量重复前先用少量轮次计时，保存拟合后的完整总体。"
+                    "若为有方向集合的无放回抽样，同名项按出现序号对应，可在 _work 的 R 脚本独立一行写 "
+                    "# @plotxy-include signed-draws。signed_draw_counts(pools, sizes, patterns, draws, sampling) "
+                    "接收有序具名字符向量列表、以来源为行的 positive/negative 抽样数矩阵、来源列同序的 "
+                    "1/-1/0 组合矩阵、轮数和 separate 或 disjoint。返回轮次×组合计数。"
+                    "先确认方法适用，固定相同种子，与原循环逐次比较。另核对尾部和分母，勿改总体或减少正式轮数。")
         if not calls.keys() & _ANCHORS:
-            return {}
+            return hint
         self._seen.pop((path, start), None)
         guarded = (path.suffix.lower() == ".r" and {"chordDiagram", "circos.text"} <= calls.keys()
                    and _has_filtered_membership(excerpt))
@@ -262,7 +306,7 @@ class PlotCallHistory:
         if len(self._seen) > 8:
             self._seen.pop(next(iter(self._seen)))
         target = root.parent / "package" / ("plot.R" if path.suffix.lower() == ".r" else "plot.py")
-        return self.check(root, target)
+        return {**hint, **self.check(root, target)}
 
     @staticmethod
     def _live(records, root, extension):

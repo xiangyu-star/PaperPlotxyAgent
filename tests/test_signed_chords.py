@@ -68,6 +68,64 @@ class SignedChordsTests(unittest.TestCase):
             report = json.loads(registry.execute("write_job_file", task))
             self.assertEqual(report["included"], "chord-endpoints.R")
             self.assertIn("native_chord_order <- function", (registry.active_work / "prepare.R").read_text())
+            draws = "# @plotxy-include signed-draws"
+            shutil.copyfile(SOURCE.with_name("signed-draws.R"), library / "signed-draws.R")
+            self.assertFalse(write(draws)["ok"])
+            self.assertEqual(old, dest.read_bytes())
+            task["content"] = draws
+            report = json.loads(registry.execute("write_job_file", task))
+            self.assertEqual(report["included"], "signed-draws.R")
+            self.assertIn("signed_draw_counts <- function", (registry.active_work / "prepare.R").read_text())
+
+    @unittest.skipUnless(shutil.which("Rscript"), "Rscript unavailable")
+    def test_signed_draws_preserve_order_repeated_rows_and_next_rng_state(self):
+        script = SOURCE.with_name("signed-draws.R").read_text("utf8") + """
+pools <- list(z = c("x", "x", "a", "x", "q"), a = c("a", "b", "x", "x"),
+              b = c("x", "a", "q", "q", "x", "x"))
+s <- matrix(c(2L, 3L, 1L, 0L, 0L, 4L), 3, 2, dimnames = list(names(pools), c("positive","negative")))
+patterns <- as.matrix(expand.grid(z = -1:1, a = -1:1, b = -1:1))
+patterns <- patterns[rowSums(abs(patterns)) > 0, ]
+reference <- function(sizes, method) {
+  names.drawn <- signs <- vector("list", length(pools))
+  for (j in seq_along(pools)) {
+    m <- sizes[j, ]
+    a <- pools[[j]]
+    hit <- if (method == "separate") c(sample(a, m[1]), sample(a, m[2])) else sample(a, sum(m))
+    names.drawn[[j]] <- paste(hit, ave(seq_along(hit), hit, FUN = seq_along), sep = "|")
+    signs[[j]] <- rep(ifelse(names(m) == "positive", 1L, -1L), m)
+  }
+  rows <- unique(unlist(names.drawn))
+  matrix <- sapply(seq_along(pools), function(j) signs[[j]][match(rows, names.drawn[[j]])])
+  matrix[is.na(matrix)] <- 0L
+  keys <- function(mat) apply(mat, 1L, paste, collapse = ",")
+  tabulate(match(keys(matrix), keys(patterns)), nrow(patterns))
+}
+for (method in c("separate", "disjoint")) for (sizes in list(s, s[, 2:1])) {
+  set.seed(346)
+  expected <- t(replicate(60L, reference(sizes, method)))
+  next_expected <- runif(4)
+  set.seed(346)
+  got <- signed_draw_counts(pools, sizes, patterns, 60L, method)
+  stopifnot(identical(unname(got), unname(expected)), identical(runif(4), next_expected))
+}
+fails <- function(x = pools, m = s, p = patterns, n = 2L, method = "separate")
+  inherits(try(signed_draw_counts(x, m, p, n, method), silent = TRUE), "try-error")
+bad <- pools
+bad$b[3] <- NA_character_
+too_many <- s
+too_many[1, ] <- 4L
+stopifnot(fails(x = bad), fails(x = rev(pools)), fails(m = s[3:1, ]),
+          fails(m = too_many, method = "disjoint"), fails(n = 1.5), fails(n = Inf),
+          fails(method = "replace"), fails(p = rbind(patterns, patterns[1, ])),
+          fails(p = patterns[, 3:1]), fails(p = patterns + 1L), fails(p = rbind(patterns, 0)))
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "draw.R"
+            path.write_text(script, encoding="utf8")
+            result = subprocess.run(["Rscript", "--vanilla", path.name], cwd=tmp, timeout=40,
+                                    capture_output=True, text=True, encoding="utf8")
+            self.assertEqual(result.returncode, 0, result.stderr[:600])
+            self.assertEqual(list(path.parent.iterdir()), [path])
 
     @unittest.skipUnless(shutil.which("Rscript"), "Rscript unavailable")
     def test_native_ties_and_unconnected_weights_are_measured_on_both_ends(self):

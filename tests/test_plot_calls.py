@@ -44,6 +44,39 @@ class PlotCallTests(unittest.TestCase):
         self.assertEqual(hint, self.write(code)["plot_call_check"])
         self.assertNotIn("plot_call_check", self.write(source.read_text(), replace_once=code))
 
+    def test_ordered_sampling_option_requires_a_complete_loop_and_is_offered_once(self):
+        source = self.repo / "sets.R"
+        loop = ("sim <- replicate(draws, {\n"
+                "  a <- sample(pool, nA, replace = FALSE)\n"
+                "  b <- sample(pool, nB, replace = FALSE)\n"
+                "  combine(a, b) |> group_by(id) |> pivot_wider(names_from = layer)\n"
+                "}, simplify = FALSE)\n")
+        source.write_text(loop)
+        self.assertNotIn("sampling_review", self.read(source, end_line=4))
+        hint = self.read(source)["sampling_review"]
+        self.assertIn("# @plotxy-include signed-draws", hint)
+        self.assertIn("逐次比较", hint)
+        self.assertNotIn("sampling_review", self.read(source))
+        source.write_text(loop + "print(summary(sim))\n")
+        self.assertIn("sampling_review", self.read(source))
+        for other in (self.work / "local.R", self.repo / "other.py"):
+            other.write_text(loop)
+            self.assertNotIn("sampling_review", self.read(other))
+
+    def test_sampling_does_not_infer_a_null_from_unrelated_or_weighted_calls(self):
+        from tools.plot_calls import _repeated_draws
+
+        reshape = "group_by(x, id) |> pivot_wider(names_from = source)"
+        calls = "sample(a,n)\nsample(b,m)"
+        self.assertTrue(_repeated_draws(f"replicate(r, {{ {calls}\n {reshape} }})"))
+        for code in (f"replicate(r, {{ {calls} }})\n{reshape}",
+                     f"replicate(r, {{ sample(a,n)\n {reshape} }})\nsample(b,m)",
+                     f"replicate(r, {{ {calls}\n # {reshape}\n }})",
+                     f'replicate(r, {{ {calls}\n "{reshape}" }})',
+                     f"replicate(r, {{ sample(a,n,prob=w)\n sample(b,m)\n {reshape} }})",
+                     f"replicate(r, {{ sample(a,n)\n sample(b,m,replace=TRUE)\n {reshape} }})"):
+            self.assertFalse(_repeated_draws(code), code)
+
     def test_group_levels_can_change_actual_order_even_with_identical_argument_names(self):
         source = self.repo / "grouped.R"
         call = "chordDiagram(d, order=keys, group=classes)"

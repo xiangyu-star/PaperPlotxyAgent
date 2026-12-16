@@ -356,6 +356,7 @@ class BlindTrialTests(unittest.TestCase):
                     blind.SKILL+"/references/signed-chords.R",
                     blind.SKILL+"/references/radial-labels.R",
                     blind.SKILL+"/references/chord-endpoints.R",
+                    blind.SKILL+"/references/signed-draws.R",
                     blind.SKILL+"/references/signed-profile.R"]
         denied = ["jobs/b01/main.py", "workflow_training_v0/agent/demo.py", ".env", "tools/cache/data.tsv",
                   "examples/plot.R", "tools/../answer.py", "data/output.zip", "tests/test.py",
