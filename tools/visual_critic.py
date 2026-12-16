@@ -855,6 +855,11 @@ def critique_figure_pair(
                     "the paper's measurements, the intended formula, individual link paths or actual visibility. "
                     "Compare the drawing with the current inputs under the supported mapping. Separate changes "
                     "in count-dependent spans and ribbon density from incorrect widths or misplaced labels.")
+                if text_audit["membership_coverage"].get("display_counts_from_matrix"):
+                    user_prompt += (
+                        "\nDisplayed counts here come from a matrix cross-checked against each signed link. "
+                        "The sector ledger supplies upper bounds only. This is internal consistency, "
+                        "not independent confirmation of population sizes or published values.")
             if text_audit["membership_coverage"].get("conditional_grid_alignment"):
                 user_prompt += (
                     "\nconditional_grid_alignment compares this draft's PDF text rays with its own PNG cells. "

@@ -69,7 +69,7 @@ from tools.reference_outline import outline_issues, parameter_table_issues, refe
 from tools.visual_critic import critique_figure_pair, orientation_check
 from tools.visual_candidates import RenderSources, matches_review_inputs
 from tools.column_profile import changed_key_profiles, first_column_profile, table_stamps
-from tools.signed_input import layout_options, prepared_layout, signed_input
+from tools.signed_input import chord_family, layout_options, prepared_layout, signed_input
 from tools.pdf_text_audit import audit_pdf_text_collisions, compare_label_layouts
 from tools.table_witness import build_witness, current_witness
 from agent.step_budget import PREVIEW_PDF, PREVIEW_PNG, REFERENCE_PNG, StepBudget
@@ -179,6 +179,7 @@ class ToolRegistry:
     def __init__(self):
         self.reference_package = ""
         self.scaffold_citations: dict[Path, tuple[str, str]] = {}
+        self.pending_chord_layout: tuple[Path, str] | None = None
         self.active_work: Path | None = None
         self.paper_query = ""
         self.figure_id = ""
@@ -1373,7 +1374,10 @@ def build_default_registry(
             previous_preview = _preview_stamp()
             previous_trial = _preview_stamp(trial=True)
             work = registry.active_work
-            snapshot = table_stamps(work) if work and sp.is_relative_to(work) else None
+            pending = registry.pending_chord_layout
+            family = pending[1] if pending and pending[0] == work else ""
+            snapshot = (table_stamps(work, panel_folders=bool(family))
+                        if work and sp.is_relative_to(work) else None)
             duration = min(max(int(timeout_seconds), 5), 300)
             started = time.monotonic()
             proc = run_script(
@@ -1406,13 +1410,21 @@ def build_default_registry(
                 if keys:
                     diagnostics["key_column_warnings"] = keys
                 inputs = _active_case() / "package/example_input"
-                if (not current_preview and not current_trial and (inputs.parent / "main.R").is_file()
-                        and any(p.parent == inputs and snapshot.get(p) != stamp
-                                for p, stamp in table_stamps(work).items())):
-                    layout = signed_input(inputs)
+                if not current_preview and not current_trial and (inputs.parent / "main.R").is_file():
+                    after = table_stamps(work, panel_folders=bool(family))
+                    changed_input = any(p.parent == inputs and snapshot.get(p) != stamp
+                                        for p, stamp in after.items())
+                    layout = signed_input(inputs) if changed_input else {}
+                    key = "input_layout"
+                    if family and not layout and not changed_input:
+                        layout = prepared_layout(work, family, before=snapshot, after=after)
+                        key = "prepared_input_layout"
                     if layout:
-                        diagnostics["input_layout"] = layout
-                        diagnostics["layout_options"] = layout_options(layout)
+                        diagnostics[key] = layout
+                        blank = membership_plot.can_initialize(inputs.parent, bridge.skill_dir)
+                        diagnostics["layout_options"] = layout_options(layout, trial_only=not blank)
+                        if family:
+                            registry.pending_chord_layout = None
             if not proc.returncode and current_preview and current_preview != previous_preview:
                 pdf = current_preview[0]
                 render_sources.remember(pdf.parent.parent)
@@ -1564,6 +1576,7 @@ def build_default_registry(
             args.extend(["--reference-package", reference_package.strip()])
         res = bridge.run_new_case(args)
         notes = {}
+        registry.pending_chord_layout = None
         if res.get("returncode") == 0:
             registry.scaffold_citations[dest] = (doi, paper)
             if layout_plan is not None and registry.active_work is not None:
@@ -1571,9 +1584,14 @@ def build_default_registry(
             if signed_membership is not None and registry.active_work is not None:
                 notes["membership_backend"] = _membership_backend(settings=signed_membership)
             elif (registry.active_work is not None and language == "R" and delivery_profile == "compact"
-                  and (layout := prepared_layout(registry.active_work, plot_family))):
-                notes["prepared_input_layout"] = layout
-                notes["layout_options"] = layout_options(layout)
+                  and chord_family(plot_family)):
+                notes.update(registry.plot_calls.chord_order_check(registry.active_work))
+                if layout := prepared_layout(registry.active_work, plot_family):
+                    notes["prepared_input_layout"] = layout
+                    notes["layout_options"] = layout_options(
+                        layout, trial_only=not membership_plot.can_initialize(dest, bridge.skill_dir))
+                else:
+                    registry.pending_chord_layout = (registry.active_work, plot_family)
         return {
             **notes,
             "package_dir": str(dest),
@@ -4065,6 +4083,7 @@ class ReActToolAgent:
         outline = {}
         if isinstance(self.registry, ToolRegistry):
             self.registry._paper_evidence.clear()
+            self.registry.pending_chord_layout = None
             self.registry.resolved_citation.clear()
             self.registry.discovery_status = ""
             self.registry.table_downloads.clear()
@@ -4343,6 +4362,7 @@ class ReActToolAgent:
         finally:
             if isinstance(self.registry, ToolRegistry):
                 self.registry._paper_evidence.clear()
+                self.registry.pending_chord_layout = None
                 self.registry.resolved_citation.clear()
                 self.registry.discovery_status = ""
                 self.registry.probe_receipts.clear()

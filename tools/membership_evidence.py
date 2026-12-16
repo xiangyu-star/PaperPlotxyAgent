@@ -504,6 +504,7 @@ def membership_evidence(pdf: Path, labels: list[str], *, runs=None, center=None,
                 extra = _input_coverage(pdf, labels, runs, center, expected_edges=edges, painted=painted)
                 for name in ("conditional_grid_alignment", "matched_direction_counts", "equal_total_item_width",
                              "input_item_weight", "input_endpoint_examples", "nested_selection_rows",
+                             "directional_ids_cross_checked", "directions_cross_checked", "display_counts_from_matrix",
                              "pdf_cell_allocation", "items_by_net_sign", "whole_source_counts"):
                     if name in extra:
                         summary[name] = extra[name]

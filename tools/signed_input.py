@@ -268,6 +268,70 @@ def _matrix_agreement(tables, items, sources, subset):
     return keys
 
 
+def _sector_matrix(tables):
+    """Reconcile a directed-sector ledger, two-ended links and a separate item matrix.
+
+    Sector identifiers are opaque. Never split them on punctuation, infer a
+    direction from a suffix or count an unused sector as a missing member.
+    Require a single whole graph and compare all item/source/sign triples.
+    """
+    ledgers, links = [], []
+    for _, fields, rows in tables:
+        sector = [_one(fields, keys) for keys in (
+            _SOURCE, {"direction", "sign"}, {"sector", "sector_id"},
+            {"count", "total", "n_total", "selected_rows", "source_total"})]
+        if None not in sector:
+            if any(_VISIBILITY_COUNT.fullmatch(k) or k.casefold() in {
+                    "n_overlap", "n_visible", "displayed", "n_links", "shared_links",
+                    "shared_gene_links", "shared_item_links"} for k in fields):
+                return None  # An explicit displayed margin needs its own independent check.
+            ledgers.append((sector, rows))
+        edge = [_one(fields, keys) for keys in (
+            {"from", "from_sector"}, {"to", "target"}, {"value", "value1", "from_width"},
+            {"value2", "to_width"})]
+        if None not in edge:
+            links.append((edge, rows))
+    if len(ledgers) != 1 or len(links) != 1:
+        return None
+    (indices, sectors), (edge, rows) = ledgers[0], links[0]
+    if not 4 <= len(sectors) <= 24:
+        return None
+    lookup, totals = {}, {}
+    for row in sectors:
+        source, raw, sector, count = (row[i] for i in indices)
+        sign = _side(raw)
+        if (not sign or sector in lookup or (source, sign) in totals
+                or any(not x or x != x.strip() or x.casefold() in {"na", "null"} for x in (source, sector))
+                or not re.fullmatch(r"[0-9]{1,12}", count)):
+            return None
+        lookup[sector] = source, sign
+        totals[source, sign] = int(count)
+    keys = list(dict.fromkeys(k for k, _ in totals))
+    if len(totals) != 2*len(keys):
+        return None
+    pairs, mapped, displayed = {}, [], Counter()
+    for row in rows:
+        sector, name, a, b = (row[i] for i in edge)
+        if sector not in lookup or name in lookup:
+            return None
+        source, sign = lookup[sector]
+        if (name, source) in pairs:
+            return None
+        pairs[name, source] = sign
+        displayed[source, sign] += 1
+        mapped.append((name, source, str(sign), a, b))
+    if any(displayed[k] > totals[k] for k in totals):
+        return None
+    if not _matrix_agreement(tables, {item for item, _ in pairs}, set(keys), pairs):
+        return None
+    margins = {k: (n, displayed[k]) for k, n in totals.items()}
+    result = _long_edges(("item", "source", "sign", "from_width", "to_width"), mapped, (keys, margins))
+    if result:
+        result[-1].update(directions_cross_checked=True, directional_ids_cross_checked=len(mapped),
+                          display_counts_from_matrix=True)
+    return result
+
+
 def _corroborated_subset(tables):
     """A signed matrix and matching subset can witness a larger selection table.
 
@@ -337,8 +401,7 @@ def signed_input(folder: Path, labels=None, *, rays=None, preview=None, pdf=None
             candidates = [result for _, fields, rows in tables
                           if (result := _long_edges(fields, rows, long_counts[0]))]
         else:
-            nested = _corroborated_subset(tables)
-            candidates = [nested] if nested else []
+            candidates = [v for v in (_corroborated_subset(tables), _sector_matrix(tables)) if v]
         if len(candidates) != 1:
             return {}
         names, signs, keys, diagnostics = candidates[0]
@@ -376,19 +439,25 @@ def signed_input(folder: Path, labels=None, *, rays=None, preview=None, pdf=None
         return {}
 
 
-def prepared_layout(work: Path, family: str) -> dict:
+def chord_family(family: str) -> bool:
+    return isinstance(family, str) and bool(re.search(
+        r"(?<![A-Za-z])(?:circos|chords?|chorddiagram|circlize)(?![A-Za-z])|弦图", family, re.I))
+
+
+def prepared_layout(work: Path, family: str, *, before=None, after=None) -> dict:
     """Offer a compatible first implementation before custom backend work starts.
 
     Limit this to the current job's direct derivation folders. File names and
     memberships stay local. No chart family is inferred from tables alone.
     """
     from tools.column_profile import table_stamps
-    if not isinstance(family, str) or not re.search(
-            r"(?<![A-Za-z])(?:circos|chords?|chorddiagram|circlize)(?![A-Za-z])|弦图", family, re.I):
+    if not chord_family(family):
         return {}
-    folders = Counter(p.parent for p in table_stamps(work) if p.is_relative_to(work)
-                      and p.suffix.lower() in {".tsv", ".csv"})
-    suitable = [p for p, number in folders.items() if number >= 2]
+    stamps = table_stamps(work, panel_folders=True) if after is None else after
+    files = [p for p in stamps if p.is_relative_to(work) and p.suffix.lower() in {".tsv", ".csv"}]
+    changed = {p.parent for p in files if before is None or before.get(p) != stamps[p]}
+    folders = Counter(p.parent for p in files)
+    suitable = [p for p, number in folders.items() if number >= 2 and p in changed]
     if not 1 <= len(suitable) <= 6:
         return {}
     options = [report for folder in suitable if (report := signed_input(folder))]
@@ -397,7 +466,7 @@ def prepared_layout(work: Path, family: str) -> dict:
     return options[0]
 
 
-def layout_options(report: dict) -> str:
+def layout_options(report: dict, *, trial_only=False) -> str:
     """A table-based capability hint, never an author method or review result."""
     if report.get("equal_total_item_width") is False:
         return ("The declared endpoints do not share a single equal-item scale. Verify the width units "
@@ -409,13 +478,21 @@ def layout_options(report: dict) -> str:
     basis = ("Each displayed association reconciles with a matrix and a strictly larger selection table. "
              "Confirm the larger table supplies the source counts. "
              if report.get("nested_selection_rows") else "The signed memberships and source counts reconcile. ")
+    if report.get("display_counts_from_matrix"):
+        basis = ("The sector IDs and displayed signs agree between the edge table and the item matrix. "
+                 "The supplied sector totals bound these counts. Verify the totals against the selection rule. ")
+    first = ("Keep the current implementation. For comparison use only "
+             "configure_membership_chords(settings=..., trial_only=true) in the separate trial. "
+             if trial_only else
+             "On the empty scaffold, first render a full candidate with "
+             "configure_membership_chords(settings=...) before hand-writing the controls. ")
     return (basis + "This does not establish the chart type. "
-            + detail + "For two source banks and equal total item widths, first render a full candidate with "
-            "configure_membership_chords(settings=...) on an empty scaffold, before hand-writing the controls. "
+            + detail + "For two source banks and equal total item widths, check compatibility. " + first +
             "It includes editable R functions, 100 controls, fixed-angle label packing, both endpoint tables "
             "and exports. Read radial_layout for the input format. Before the first render compare the "
             "source call's visible row order, unused counts, tie rules and painting order with the tables. "
             "When the original uses circlize with compatible sorting, apply native_order to a verified "
             "ordered edge table after preparing inputs. A different member count can change the arc lengths "
-            "and separation without changing the plotting rule. For an existing backend use trial_only. If the author "
+            "and separation without changing the plotting rule. Match final typography and colors against "
+            "the publication. If the author "
             "layout requires a different encoding, preserve it and check name-to-cell angles separately.")

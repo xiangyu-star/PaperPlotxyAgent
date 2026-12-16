@@ -18,6 +18,8 @@ _KEY_NAME = re.compile(r"(?:(?:gene|protein|item|feature|entity|sample|subject|m
 _WORK_TABLES = re.compile(r"(?:stage|step|phase)[0-9]{1,2}|(?:(?:stage|step|phase)[0-9]+[-_])?"
                           r"(?:analysis|data|derived|prepared|processed|reconstructed|results|statistics|layers|"
                           r"tables|intermediate|inputs|normalized)(?:[-_](?:data|tables|inputs|layers))?", re.I)
+_PANEL_TABLES = re.compile(r"(?:figure|fig|panel|part|plot|block|group|table|layer)[-_]?"
+                           r"(?:[0-9]{1,5}[a-z]{0,3}|[a-z]{1,2}[0-9]{0,5})", re.I | re.ASCII)
 
 
 def first_column_profile(path: Path) -> dict:
@@ -105,7 +107,7 @@ def first_column_profile(path: Path) -> dict:
         return {}
 
 
-def table_stamps(work: Path) -> dict:
+def table_stamps(work: Path, *, panel_folders=False) -> dict:
     """Track only direct work tables and shallow prepared data in this job."""
     stamps = {}
     try:
@@ -121,6 +123,10 @@ def table_stamps(work: Path) -> dict:
                 if checked > 512:
                     return stamps
                 if folder == work and len(folders) < 22 and _WORK_TABLES.fullmatch(p.name):
+                    folders.append(p)
+                    continue
+                if (panel_folders and folder.parent == work and len(folders) < 22
+                        and _PANEL_TABLES.fullmatch(p.name)):
                     folders.append(p)
                     continue
                 if (p.suffix.lower() not in {".csv", ".tsv", ".tab", ".txt"} or p.resolve() != p

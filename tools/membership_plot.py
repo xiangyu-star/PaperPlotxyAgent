@@ -414,15 +414,7 @@ def try_layout(work: Path, skill: Path, settings=None, changes=None) -> dict:
     return result
 
 
-def adopt_trial(work: Path, skill: Path) -> dict:
-    """Regenerate a matching template on a blank scaffold. Never copy work scripts or previews."""
-    if work.name != "_work" or work.resolve(strict=True) != work or not work.is_dir():
-        raise ValueError("Use the active case work directory.")
-    trial = work / "membership_trial/package"
-    active = work.parent / "package"
-    inputs = active / "example_input"
-    if inputs.resolve(strict=True) != inputs or not inputs.is_dir():
-        raise ValueError("Expected an unmodified active input directory.")
+def _blank_scaffold(active: Path, skill: Path) -> dict:
     template = skill / "assets/protected-template"
     initial = {}
     for name in ("main.R", "plot.R", "package_list.txt"):
@@ -438,6 +430,28 @@ def adopt_trial(work: Path, skill: Path) -> dict:
     spec = json.loads(initial["backend_contract.json"])
     if "source_keys" in spec or spec.get("scientific_rules"):
         raise ValueError("Retain the existing scientific rules and integrate the trial manually.")
+    return initial
+
+
+def can_initialize(active: Path, skill: Path) -> bool:
+    """Use a separate trial for any existing implementation, even a partial one."""
+    try:
+        _blank_scaffold(active, skill)
+        return True
+    except (OSError, RuntimeError, ValueError, TypeError, AttributeError):
+        return False
+
+
+def adopt_trial(work: Path, skill: Path) -> dict:
+    """Regenerate a matching template on a blank scaffold. Never copy work scripts or previews."""
+    if work.name != "_work" or work.resolve(strict=True) != work or not work.is_dir():
+        raise ValueError("Use the active case work directory.")
+    trial = work / "membership_trial/package"
+    active = work.parent / "package"
+    inputs = active / "example_input"
+    if inputs.resolve(strict=True) != inputs or not inputs.is_dir():
+        raise ValueError("Expected an unmodified active input directory.")
+    initial = _blank_scaffold(active, skill)
     candidate = json.loads(_read(trial / "backend_contract.json"))
     values = {row["name"]: row["default"] for row in candidate["parameters"]}
     settings = dict(source_keys=candidate["source_keys"], bearing_anchor=candidate["bearing_anchor"],
