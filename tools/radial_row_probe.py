@@ -26,6 +26,18 @@ def probe_slots(pdf: Path, matching: dict, width: float, height: float) -> dict:
                 or styles["unique_labels_checked"] != n or styles["matching_defaults"]["size"] != n
                 or not ribbons["exported"] == ribbons["both_ends_match"] == matching["input_signed_links"]):
             return {}
+        return projected_slots(pdf, n, width, height)
+    except (KeyError, TypeError, AttributeError):
+        return {}
+
+
+def projected_slots(pdf: Path, n: int, width: float, height: float) -> dict:
+    """Return baseline coordinates only. No assertion that any ribbon or text was drawn.
+
+    The full-page probe verifies the vector endpoints first. Isolated type
+    proofs omit ribbons and use these coordinates only for comparing spacing.
+    """
+    try:
         spec = _specification(pdf.parent.parent)
         p = {v["name"]: v["default"] for v in spec["parameters"]}
         if not (p["show_tracks"] is True and p["label_mode"] == "all" and p["show_grid"] is True):

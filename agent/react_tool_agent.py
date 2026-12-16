@@ -3106,9 +3106,10 @@ def _review_excerpt(content: str) -> str:
         lines.append(drift)
     trials = row.get("layout_proofs")
     if isinstance(trials, dict) and isinstance(trials.get("options"), list) and trials["options"]:
-        lines.append("Local type proofs, no links or approval. Rerender and review. Changes: " +
-                     _short_review_text([o.get("changes") for o in trials["options"][:2]
-                                         if isinstance(o, dict)], 340))
+        choices = [{k: o[k] for k in ("changes", "outward_p90_pt") if k in o}
+                   for o in trials["options"][:2] if isinstance(o, dict)]
+        lines.append("Local type proofs, no links or approval. Rerender and review. "
+                     "Compare p90 extra name distance and letter width: " + _short_review_text(choices, 400))
     allowance = min(1100, 1400 - len("\n".join(lines)))
     lines.extend(_review_fix_lines(issues, allowance))
     if row.get("expected_data_differences"):

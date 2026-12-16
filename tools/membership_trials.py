@@ -7,6 +7,7 @@ runs, on a fresh copy of the two explicitly declared input tables.
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 import subprocess
 import tempfile
@@ -14,7 +15,9 @@ import tempfile
 from tools import membership_plot as backend
 from tools.membership_layout_check import primary_matrix
 from tools.pdf_text_audit import audit_pdf_text_collisions
+from tools.radial_row_probe import projected_slots
 from tools.script_process import run_script
+from tools.text_clip import inspect_radial_ink
 
 
 # One R process, one immutable sector layout and the same device for every
@@ -79,6 +82,36 @@ def _variants(defaults, fidelity):
     return choices
 
 
+def _attachment(path, audit, expected):
+    """Measure actual name ink relative to the trial's projected baseline.
+
+    The temporary device deliberately skips ribbon painting. Never supply
+    this measurement as evidence about a full page, a verdict or a new data
+    mapping. With incomplete ink evidence, do not infer a zero offset.
+    """
+    try:
+        import pymupdf
+        match = audit["membership_coverage"]
+        style = match["pdf_label_styles"]
+        if (style["unique_labels_checked"] != expected or style["matching_defaults"]["size"] != expected
+                or match["signed_links_matched_in_export"] != match["input_signed_links"]):
+            return {}
+        with pymupdf.open(path) as doc:
+            page = doc[0]
+            probe = projected_slots(path, expected, page.rect.width, page.rect.height)
+            if not probe:
+                return {}
+            ink = inspect_radial_ink(page, pymupdf, probe["center"], row_probe=probe)
+        result = ink["one_row_probe"]
+        if (result["names"] == expected and ink["contact_count"] == 0
+                and ink["label_count"] == audit["radial_capacity"]["ink"]["label_count"]):
+            return {"outward_p90_pt": result["current_outward_p90_pt"],
+                    "names_within_1pt": result["current_names_within_1pt_of_baseline"]}
+    except (OSError, KeyError, ValueError, IndexError, TypeError, ArithmeticError, ImportError, RuntimeError):
+        pass
+    return {}
+
+
 def _clean(path: Path, expected: int, narrow: bool):
     """Reject incomplete measurements, misplaced marks and lost labels."""
     if narrow:
@@ -99,7 +132,46 @@ def _clean(path: Path, expected: int, narrow: bool):
                 or rays.get("marked_groups_in_place") != match["input_marked_patterns"]))):
         return None
     return {"ink_runs": ink["label_count"], "names_in_own_slot": expected,
-            "group_marks_in_place": rays.get("marked_groups_in_place")}
+            "group_marks_in_place": rays.get("marked_groups_in_place"),
+            **_attachment(path, audit, expected)}
+
+
+def _shortlist(options, defaults):
+    """Prefer measured attachment, with a larger, regular-width alternative.
+
+    Every candidate already passed the same mandatory text checks. The
+    narrow face may trade letter width for proximity, so keep that choice
+    visible. Without measurements retain the smallest edit as a fallback.
+    """
+    def size(row):
+        return row["changes"].get("item_pt", defaults["item_pt"])
+
+    def narrow(row):
+        return row["changes"].get("item_layout", defaults["item_layout"]) == "paired_narrow"
+
+    def distance(row):
+        value = row.get("outward_p90_pt")
+        return value if type(value) in (float, int) and math.isfinite(value) else math.inf
+
+    if not options:
+        return []
+    if not any(math.isfinite(distance(x)) for x in options):
+        compact = min(options, key=lambda x: len(x["changes"]))
+        other = max(options, key=size)
+    else:
+        best = min(map(distance, options))
+        # Prefer fuller lettering when the difference is less than a tenth
+        # of an em. Fractional side bearings alone can cause such a delta.
+        near = [x for x in options if distance(x) <= best + defaults["item_pt"] / 10]
+        compact = min(near, key=lambda x: (narrow(x), -size(x), distance(x), len(x["changes"])))
+        # Give the model an option without condensed lettering, even when
+        # the nearest-to-track sample uses larger narrow text.
+        candidates = [x for x in options if x is not compact]
+        if not candidates:
+            return [compact]
+        other = min(candidates, key=lambda x: (narrow(x) and narrow(compact), -size(x),
+                                               distance(x), len(x["changes"])))
+    return [compact] if other == compact else [compact, other]
 
 
 def blocked_layout_trials(work: Path, skill: Path, review: dict, rscript: str, env: dict,
@@ -125,6 +197,12 @@ def blocked_layout_trials(work: Path, skill: Path, review: dict, rscript: str, e
         if (type(count) is not int or not 24 <= count <= 900 or not audit.get("available")
                 or not (type_finding or audit["clipped_count"] or audit["collision_count"]
                         or ring.get("ink", {}).get("contact_count"))):
+            return {}
+        # A proof without the missing annotation layer cannot establish
+        # clearance for it. Reserve the bounded attempt until it is present.
+        if (not audit["membership_coverage"].get("input_marked_patterns")
+                and any(isinstance(d, dict) and d.get("category") == "annotations_and_significance"
+                        for d in review["blocking_defects"])):
             return {}
         active = work.parent / "package"
         profile = backend.profile_source(skill)
@@ -158,7 +236,11 @@ def blocked_layout_trials(work: Path, skill: Path, review: dict, rscript: str, e
             totals = active / "example_input/totals.tsv"
             if totals.exists() or totals.is_symlink():
                 (src / "totals.tsv").write_text(backend._read(totals), encoding="utf8")
-            settings = {"parameters": controls, "source_keys": keys, "bearing_anchor": anchor}
+            # Only reproduce the validated active column binding. Additional
+            # descriptive columns must not become extra data sources here.
+            settings = {"parameters": controls, "source_keys": keys, "bearing_anchor": anchor,
+                        "routine_input": [{"path": "example_input/members.tsv", "role": "signed_membership",
+                                           "required": True, "columns": ["item", *keys]}]}
             for file, data in (("backend_contract.json", settings), ("variants.json", variants)):
                 (pkg / file).write_text(json.dumps(data, allow_nan=False), encoding="utf8")
             (pkg / "profile.R").write_text(profile, encoding="utf8")
@@ -175,18 +257,24 @@ def blocked_layout_trials(work: Path, skill: Path, review: dict, rscript: str, e
                     continue
                 proof = out / "preview.pdf"
                 page.replace(proof)
+                # The device, projected rim and type sizes may differ by
+                # sample. Bind its own defaults before reading the PDF.
+                values = {**patch, "show_links": False}
+                current = [{**r, "default": values.get(r["name"], r["default"])} for r in controls]
+                (pkg / "backend_contract.json").write_text(
+                    json.dumps({**settings, "parameters": current}, allow_nan=False), encoding="utf8")
                 mode = patch.get("item_layout", defaults["item_layout"])
                 evidence = _clean(proof, count, mode == "paired_narrow")
                 if evidence:
                     options.append({"changes": patch, **evidence})
             if not options:
                 return {}
-            small = min(options, key=lambda x: len(x["changes"]))
-            large = max(options, key=lambda x: x["changes"].get("item_pt", defaults["item_pt"]))
             return {"tested": len(variants), "clean_layouts": len(options),
-                    "options": [small] if large == small else [small, large],
+                    "options": _shortlist(options, defaults),
                     "scope": "Temporary text proofs only, with links omitted. Fixed data, weights, layout angles and page "
                              "size. No detected text overlap, clipping or glyph contact in these options. "
+                             "outward_p90_pt measures the 90th percentile of extra name distance from the intended "
+                             "track inset. Compare with current_outward_p90_pt and judge letter width separately. "
                              "For a suitable option use configure_membership_chords(changes=...), then render "
                              "all layers and obtain a new visual review. No package or score changed."}
     except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, ArithmeticError,

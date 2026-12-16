@@ -14,7 +14,7 @@ from unittest.mock import patch
 from agent.react_tool_agent import _review_excerpt
 from scripts.blind_trial import SKILL
 from tools import membership_plot as profile
-from tools.membership_trials import blocked_layout_trials, _variants, _clean
+from tools.membership_trials import blocked_layout_trials, _variants, _clean, _shortlist
 
 
 LIB = Path(__file__).resolve().parents[1] / SKILL
@@ -101,6 +101,35 @@ class LayoutProofs(unittest.TestCase):
         samples["generated"]["rim_aspect_xy"] = .85
         self.assertFalse(any("body_aspect" in patchset for patchset in _variants(self.defaults, samples)))
 
+    def test_rank_by_measured_ink_distance_and_keep_a_readable_alternative(self):
+        tiny_edit = {"changes": {"item_pt": 4.7}, "outward_p90_pt": 32}
+        compact = {"changes": {"item_layout": "paired_narrow", "item_pt": 4.7, "accent_pt": 4.9},
+                   "outward_p90_pt": 14.7}
+        regular = {"changes": {"item_layout": "paired", "item_pt": 4.7}, "outward_p90_pt": 19}
+        missing = {"changes": {"item_layout": "packed"}}
+        self.assertEqual(_shortlist([tiny_edit, missing, regular, compact], self.defaults), [compact, regular])
+        self.assertEqual(_shortlist([compact], self.defaults), [compact])
+        self.assertEqual(_shortlist([missing], self.defaults), [missing])
+        self.assertEqual(_shortlist([], self.defaults), [])
+        tied = dict(regular, outward_p90_pt=14.7)
+        self.assertIs(_shortlist([compact, tied], self.defaults)[0], tied)
+        close = dict(regular, outward_p90_pt=15.0)
+        self.assertIs(_shortlist([compact, close], self.defaults)[0], close)
+        unknown = dict(missing, outward_p90_pt=float("nan"))
+        self.assertIs(_shortlist([unknown, regular], self.defaults)[0], regular)
+
+    def test_missing_blocked_annotation_layer_does_not_consume_the_layout_attempt(self):
+        review = {**self.review, "blocking_defects": [{"category": "annotations_and_significance"}]}
+        used = set()
+        with patch("tools.membership_trials.run_script", side_effect=subprocess.TimeoutExpired("Rscript", 1)) as run:
+            self.assertFalse(blocked_layout_trials(self.work, LIB, review, "Rscript", {}, attempted=used))
+            run.assert_not_called()
+            self.assertFalse(used)
+            review["text_collision_audit"]["membership_coverage"]["input_marked_patterns"] = 4
+            self.assertFalse(blocked_layout_trials(self.work, LIB, review, "Rscript", {}, attempted=used))
+            run.assert_called_once()
+            self.assertEqual(used, {self.work})
+
     def test_type_defect_can_trigger_trials_without_intersections_only_with_verified_extent(self):
         audit = dict(self.review["text_collision_audit"], clipped_count=0)
         with patch("tools.membership_trials.run_script", side_effect=subprocess.TimeoutExpired("Rscript", 1)) as run:
@@ -155,6 +184,12 @@ class LayoutProofs(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("Rscript") and importlib.util.find_spec("pymupdf"), "R and PDF required")
     def test_offline_trials_measure_all_names_and_leave_no_files_or_verdict(self):
+        # The renderer uses named columns. The temporary proof must bind
+        # the same matrix even if the caller keeps extra descriptions.
+        path = self.pkg / "example_input/members.tsv"
+        rows = path.read_text(encoding="utf8").splitlines()
+        rows[0] += "\tpattern"
+        path.write_text("\n".join([rows[0]] + [r + "\tcategory" for r in rows[1:]]) + "\n", encoding="utf8")
         before = self.snapshot()
         res = self.check()
         self.assertTrue(res, "Expected a complete scratch proof on the current inputs")
@@ -164,6 +199,8 @@ class LayoutProofs(unittest.TestCase):
             self.assertEqual(opt["group_marks_in_place"], 4)
             self.assertAlmostEqual(opt["changes"]["body_radius"], .322)
             self.assertGreaterEqual(opt["ink_runs"], 292)
+            self.assertGreaterEqual(opt["outward_p90_pt"], 0.)
+            self.assertGreater(opt["names_within_1pt"], 0)
         self.assertNotIn("verdict", res)
         self.assertNotIn("Name27", json.dumps(res))
         self.assertEqual(self.snapshot(), before)
