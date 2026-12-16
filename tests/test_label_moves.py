@@ -114,6 +114,49 @@ class LabelMoves(unittest.TestCase):
             self.assertGreater(crossing["ink_beyond_pt"], .1)
             self.assertLess(crossing["ink_beyond_pt"], .5)
 
+    def test_equal_repairs_prefer_visible_clearance_without_creating_a_blocker(self):
+        from tools.pdf_text_audit import compare_label_layouts
+
+        with tempfile.TemporaryDirectory() as folder:
+            def draw(y):
+                pdf = Path(folder) / f"{y}.pdf"
+                with pymupdf.open() as doc:
+                    page = doc.new_page(width=150, height=100)
+                    page.insert_text((10, y), "HHH", fontsize=10)
+                    # A border touches every edge. Only live text should count.
+                    page.draw_rect(page.rect, width=3)
+                    doc.save(pdf)
+                return pdf
+
+            base, tight, almost, good, farther = [draw(y) for y in (101, 99.9, 99.66, 98, 94)]
+            variants = [tight, almost, good, farther]
+            result = compare_label_layouts(base, variants)
+            self.assertEqual(result["baseline_clipped"], 1)
+            self.assertEqual(result["best_index"], 2)
+            self.assertEqual([r["clipped"] for r in result["results"]], [0] * 4)
+            for row, margin in zip(result["results"], [.1, .34]):
+                self.assertAlmostEqual(row["near_edge_ink_pt"]["bottom"], margin, delta=.04)
+            self.assertNotIn("near_edge_ink_pt", result["results"][2])
+            self.assertEqual(compare_label_layouts(base, [good, tight])["best_index"], 0)
+            self.assertEqual(compare_label_layouts(base, [tight, almost])["best_index"], 1)
+            self.assertIsNone(compare_label_layouts(tight, [good])["best_index"])
+
+    def test_rotated_text_clearance_is_measured_at_the_ink_edge(self):
+        with tempfile.TemporaryDirectory() as folder:
+            pdf = Path(folder) / "rotated.pdf"
+            with pymupdf.open() as doc:
+                page = doc.new_page(width=180, height=120)
+                page.insert_text((179.85, 90), "HHH", fontsize=10, rotate=90)
+                page.insert_text((.20, 50), "HHH", fontsize=10, rotate=270)
+                page.insert_text((55, .25), "HHH", fontsize=10, rotate=180)
+                doc.save(pdf)
+            result = audit_pdf_text_collisions(pdf)
+            self.assertEqual(result["clipped_count"], 0)
+            near = result["near_edge_ink_pt"]
+            self.assertEqual(set(near), {"top", "right", "left"})
+            for edge, value in (("top", .25), ("right", .15), ("left", .2)):
+                self.assertAlmostEqual(near[edge], value, delta=.04)
+
     def test_exported_font_sizes_are_measured_from_pdf_labels(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "text.pdf"

@@ -1434,6 +1434,9 @@ def build_default_registry(
                 "available": True,
                 "total_labels": result.get("total_labels"),
                 **({"edge_repair": edge, "edge_advice": _edge_advice(edge)} if edge else {}),
+                **({"near_edge_ink_pt": result["near_edge_ink_pt"],
+                    "edge_note": "字形距页边不足 0.5 pt，未测到越界。对照原图留白，等效试排可优先选边距稍宽的一份。"}
+                   if result.get("near_edge_ink_pt") else {}),
                 **({"radial_capacity": result["radial_capacity"]} if result.get("radial_capacity") else {}),
                 **({"membership_coverage": result["membership_coverage"]} if result.get("membership_coverage") else {}),
                 "collision_count": result["collision_count"],

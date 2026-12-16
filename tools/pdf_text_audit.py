@@ -564,7 +564,7 @@ def _page_text(page, fitz, *, raw):
     return data
 
 
-def _edge_ink(page, raw, fitz) -> dict:
+def _edge_ink(page, raw, fitz, *, nearby=None) -> dict:
     """Test just the glyph outlines that can cross an edge within box tolerance.
 
     Text boxes include blank bearings. Rendering a narrow strip of only the
@@ -572,13 +572,16 @@ def _edge_ink(page, raw, fitz) -> dict:
     No document scripts, images or external references are copied to the strip.
     """
     w, h = page.rect.width, page.rect.height
+    # Keep the half point immediately inside the page for a tie-break between
+    # equally clean trials. A narrow positive margin is not a clipping error.
+    inset = .5 if nearby is not None else 0.
     candidates = {}
     for block in raw.get("blocks", []):
         for line in block.get("lines", []):
             for span in line.get("spans", []):
                 for ch in span.get("chars", []):
                     x0, y0, x1, y1 = ch["bbox"]
-                    if not ch["c"].strip() or min(x0, y0, w-x1, h-y1) > .1:
+                    if not ch["c"].strip() or min(x0, y0, w-x1, h-y1) > max(.1, inset):
                         continue
                     origin = tuple(round(v, 2) for v in ch["origin"])
                     candidates[origin] = (x0, y0, x1, y1)
@@ -598,16 +601,16 @@ def _edge_ink(page, raw, fitz) -> dict:
         x0, y0, x1, y1 = candidates[origin]
         width, height = min(64., x1-x0+2), min(64., y1-y0+2)
         for edge, gap in (("left", x0), ("right", w-x1), ("top", y0), ("bottom", h-y1)):
-            if gap > .1:
+            if gap > max(.1, inset):
                 continue
             # A one-point strip misses entire leading or trailing glyphs.
             depth_pt = min(64, max(1, math.ceil(1 - gap)))
             if edge in {"left", "right"}:
-                x, y = (-depth_pt if edge == "left" else w), y0-1
-                dx, dy = depth_pt, height
+                x, y = (-depth_pt if edge == "left" else w-inset), y0-1
+                dx, dy = depth_pt+inset, height
             else:
-                x, y = x0-1, (-depth_pt if edge == "top" else h)
-                dx, dy = width, depth_pt
+                x, y = x0-1, (-depth_pt if edge == "top" else h-inset)
+                dx, dy = width, depth_pt+inset
             strip = (f'<svg xmlns="http://www.w3.org/2000/svg" width="{dx}" height="{dy}" '
                      f'viewBox="{x} {y} {dx} {dy}"><path d="{outlines[key]}" '
                      f'transform="matrix({matrix})"/></svg>')
@@ -618,9 +621,12 @@ def _edge_ink(page, raw, fitz) -> dict:
             box = alpha.point(lambda v: 255 if v >= 128 else 0).getbbox()
             if box:
                 depth = {"left": pix.width-box[0], "right": box[2],
-                         "top": pix.height-box[1], "bottom": box[3]}[edge]
+                         "top": pix.height-box[1], "bottom": box[3]}[edge] - int(inset * scale)
                 if depth >= 2:
                     hits.setdefault(origin, {})[edge] = round(depth / scale, 3)
+                elif nearby is not None:
+                    margin = max(0., round(-depth / scale, 3))
+                    nearby[edge] = min(nearby.get(edge, inset), margin)
     return hits
 
 
@@ -652,10 +658,12 @@ def audit_pdf_text_collisions(
         trace_dirs = _trace_directions(page, painted)
         clip_coverage = {}
         internal_clips = inspect_text_clips(page, fitz, coverage=clip_coverage)
+        near_edges = {}
         try:
-            edge_ink = _edge_ink(page, raw, fitz)
+            edge_ink = _edge_ink(page, raw, fitz, nearby=near_edges)
         except (RuntimeError, ValueError, AttributeError):
             edge_ink = {}
+            near_edges.clear()
         try:
             strokes = _stroke_candidates(page)
         except (RuntimeError, ValueError):
@@ -807,6 +815,7 @@ def audit_pdf_text_collisions(
         "label_sizes_pt": [{"pt": value, "count": count} for value, count in sorted(sizes.items())],
         "collision_count": len(collisions),
         "clipped_count": len(clipped),
+        **({"near_edge_ink_pt": near_edges} if near_edges and not clipped else {}),
         "internal_clip_check_complete": clip_coverage["complete"],
         **({"internal_clip_warnings": internal_clips} if internal_clips else {}),
         "clipped_labels": clipped[:15],
@@ -856,7 +865,8 @@ def compare_label_layouts(baseline: Path, candidates: list[Path]) -> dict:
         ink = ring.get("ink", {})
         measured = ink.get("label_count") if ink.get("available") else None
         expected = ring.get("radial_labels")
-        return {"internal_clip_warnings": len(audit.get("internal_clip_warnings", [])),
+        return {**({"near_edge_ink_pt": audit["near_edge_ink_pt"]} if audit.get("near_edge_ink_pt") else {}),
+                "internal_clip_warnings": len(audit.get("internal_clip_warnings", [])),
                 "internal_clip_check_complete": audit.get("internal_clip_check_complete", False),
                 "radial_ink_labels": measured, "radial_labels": expected,
                 "radial_ink_contacts": ink.get("contact_count") if measured else None}
@@ -970,7 +980,8 @@ def compare_label_layouts(baseline: Path, candidates: list[Path]) -> dict:
                                         r["internal_clip_warnings"], r["radial_ink_contacts"] is None,
                                         r["radial_ink_contacts"] or 0,
                                         r.get("outward_p90_pt", math.inf),
-                                        abs(r["median_pt"] - size)), default=None)
+                                        abs(r["median_pt"] - size),
+                                        -min(r.get("near_edge_ink_pt", {}).values(), default=.5)), default=None)
     return {"ok": True, "best_index": best["candidate"] if best else None, "results": results,
             "baseline_warnings": original,
             "baseline_median_pt": round(size, 2), "baseline_issues": base_total,
@@ -981,6 +992,8 @@ def compare_label_layouts(baseline: Path, candidates: list[Path]) -> dict:
                     "Fewer occupied cells are not recommended. Inspect leaders and mark associations. "
                     "Glyph counts alone cannot establish label identity. "
                     "Reduced measurement coverage is not evidence of better spacing. "
+                    + ("Near-edge ink is within 0.5 pt of the page, not necessarily clipped. "
+                       "Prefer a little space in a tie. " if any(r.get("near_edge_ink_pt") for r in results) else "")
                     + ("Where measured, outward_p90_pt is extra ink distance from each cell on unchanged vector "
                        "geometry. Compare type separately. " if spacing else "")
                     + "Check label identity, order, plot size and readability against the original. "
