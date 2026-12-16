@@ -1211,6 +1211,11 @@ class ReproductionTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             folder = self.root / lang
             self.assertEqual((folder / "report_style.css").read_text(), "/* css */")
+            readme = (folder / "README.md").read_text("utf8")
+            runner, suffix = ("Rscript", "R") if lang == "R" else ("python", "py")
+            self.assertIn(f"`{runner} main.{suffix}`", readme)
+            self.assertIn(f"`{runner} plot.{suffix} --config settings.json`", readme)
+            self.assertNotRegex(readme, r"scaffold|placeholder|maintainer|__CASE_")
             doc = (folder / f"sample_cn.{ext}").read_text("utf8")
             self.assertIn("main.R 参数区" if lang == "R" else "main.py 参数区", doc)
             self.assertNotIn("old-title", doc)

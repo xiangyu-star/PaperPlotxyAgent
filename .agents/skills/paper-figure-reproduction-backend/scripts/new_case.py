@@ -424,7 +424,20 @@ def _populate_case(args: argparse.Namespace, source: Path, destination: Path):
         contract["sources"] = {"state": "__CASE_SOURCE_RECORDS__"}
         path.write_text(json.dumps(contract, indent=2), encoding="utf-8")
         readme = destination / "README.md"
-        readme.write_text(f"# {args.plot_family} — {args.paper} {args.panel}\n\nRun `{runner} {main_file}` after replacing scaffold placeholders. Read the bilingual manuals for input schema, figure interpretation and the backend interface. Sources and scientific rules belong in `backend_contract.json` for this compact profile. Keep maintainer execution evidence outside the end-user package.\n", encoding="utf-8")
+        readme.write_text(
+            f"# {args.plot_family}\n\n"
+            f"{args.paper} · {args.panel}\n\n"
+            "## 运行示例\n\n"
+            f"在解压后的包目录中运行 `{runner} {main_file}`。"
+            "输入文件位于 `example_input/`，图形和结果表写入 `example_output/`。\n\n"
+            f"需要调整参数时，编辑 `{main_file}` 中的分组设置，"
+            f"或将覆盖值保存为 JSON 文件并运行 `{runner} {backend_file} --config settings.json`。\n\n"
+            "## 文件说明\n\n"
+            "中文和英文 HTML 手册说明输入字段、读图方法与复现范围。"
+            "`backend_contract.json` 记录参数和文件约定。"
+            "`package_list.txt` 和 `sessionInfo.txt` 列出依赖与运行环境。\n",
+            encoding="utf-8",
+        )
     if args.reference_package:
         css = args.reference_package.resolve() / "report_style.css"
         (destination / "report_style.css").write_bytes(css.read_bytes())
