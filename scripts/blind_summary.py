@@ -527,7 +527,7 @@ def _summary(case):
             status = {"ACCESS": "来源访问受限", "MISSING_EVIDENCE": "缺少可核实材料",
                       "PANEL_MISMATCH": "图号或范围待核实"}.get(str(code), status)
     status = {"ERROR": "执行异常", "MAX_STEPS_REACHED": "步数用尽", "INCOMPLETE": "交接未完成",
-              "QUOTA_EXHAUSTED": "服务端报告额度耗尽", "TOKEN_BUDGET_REACHED": "本次用量达到上限",
+              "QUOTA_EXHAUSTED": "服务端报告本次请求额度不足", "TOKEN_BUDGET_REACHED": "本次用量达到上限",
               "STALLED": "连续重复操作，已停止",
               "BLOCKED": "图号冲突，已停止" if review_label == "已核实图号冲突" else "任务受阻，已停止"}.get(status, status)
     counts = "，".join(f"{k} × {v}" for k, v in events.most_common())

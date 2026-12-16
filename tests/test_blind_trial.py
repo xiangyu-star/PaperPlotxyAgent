@@ -64,7 +64,7 @@ class BlindTrialTests(unittest.TestCase):
             work.mkdir(parents=True)
             for status, issue, expected in (("ERROR", "HTTP 409", "接口冲突"),
                                             ("ERROR", "HTTP 429", "接口限流"),
-                                            ("QUOTA_EXHAUSTED", "", "额度耗尽"),
+                                            ("QUOTA_EXHAUSTED", "", "本次请求额度不足"),
                                             ("TOKEN_BUDGET_REACHED", "", "本次用量")):
                 (work / "stage_handoff.json").write_text(json.dumps({
                     "stages": {"stage1_discovery": {"issue": issue}}}))

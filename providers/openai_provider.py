@@ -142,6 +142,10 @@ def _transport_label(exc):
     return _connection_interruption(exc) or "connection_error"
 
 
+_BALANCE_CODES = frozenset({"insufficient_quota", "insufficient_user_quota", "insufficient_token_quota",
+                            "billing_hard_limit_reached"})
+
+
 def _denial_category(response):
     """Record only a fixed category. Never copy a provider message or retry a denial."""
     if response.status_code == 401:
@@ -162,7 +166,7 @@ def _denial_category(response):
     groups = {
         "authentication_required": {"invalid_api_key", "authentication_error", "token_expired"},
         "insufficient_permissions": {"permission_denied", "insufficient_permissions", "model_not_allowed"},
-        "billing_restriction": {"insufficient_quota", "quota_exceeded", "billing_hard_limit_reached"},
+        "billing_restriction": _BALANCE_CODES,
         "request_policy": {"content_policy_violation", "policy_violation", "content_filter"},
         "request_size": {"payload_too_large", "request_too_large", "context_length_exceeded"},
         "rate_limit": {"rate_limit_exceeded", "rate_limit_error"},
@@ -182,10 +186,15 @@ def _observed_post(endpoint, request):
     reason = ""
     try:
         response = requests.post(endpoint, allow_redirects=False, **request)
+        if response.status_code in (400, 401, 402, 403, 429):
+            category = _denial_category(response)
+            if category == "billing_restriction":
+                reason = category
+                raise QuotaExhausted("Insufficient provider quota for this request. Check billing before retrying.")
+            if response.status_code in (401, 403):
+                reason = category
         if response.status_code == 429:
             reason = "rate_limit"
-        elif response.status_code in (401, 403):
-            reason = _denial_category(response)
         elif response.status_code in (500, 502, 503, 504):
             reason = "server_error"
         return response
@@ -232,7 +241,7 @@ def _post_with_rate_limit(endpoint: str, *, usage=None, planner_preview=None, **
         if response.status_code in (400, 402, 403, 429) and re.search(
                 r"insufficient_quota|billing_hard_limit|quota exhausted|insufficient balance|"
                 r"insufficient credits|余额不足|额度已用尽", response.text, re.I):
-            raise QuotaExhausted("Provider quota exhausted. Check billing before retrying.")
+            raise QuotaExhausted("Insufficient provider quota for this request. Check billing before retrying.")
         if extra and response.status_code in (400, 413, 415, 422, 429):
             extra = None
             if usage is not None:

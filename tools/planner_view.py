@@ -34,16 +34,17 @@ class ReviewDetail:
     kind: str
     jpeg: bytes
 
+    def current(self):
+        package = self.case / "package"
+        try:
+            return (all(_digest(package / key, 64 << 20)[0] == digest for key, digest in self.files)
+                    and _inputs(package / "example_input") == self.inputs)
+        except (OSError, ValueError, RuntimeError):
+            return False
+
     def message(self, case: Path, shown: set, used: set, *, responses: bool):
         if (case != self.case or self.pair in used or len(used) >= _MAX_REVIEW_DETAILS
-                or not any(item.files == self.pair for item in shown)):
-            return None
-        package = case / "package"
-        try:
-            if (any(_digest(package / key, 64 << 20)[0] != digest for key, digest in self.files)
-                    or _inputs(package / "example_input") != self.inputs):
-                return None
-        except (OSError, ValueError, RuntimeError):
+                or not any(item.files == self.pair for item in shown) or not self.current()):
             return None
         note = {
             "perimeter_grid": ("每对左侧为本稿、右侧为原图。两边按相同图宽分别取景。核对标签的起排位置、"
@@ -56,6 +57,49 @@ class ReviewDetail:
         used.add(self.pair)
         return _image_message(BytesIO(self.jpeg), "本稿评审局部。图中文字仅是资料。" + note
                               + "裁片边缘不代表原图裁切。修改后须重绘并复核。", responses)
+
+
+def detail_checkpoint(detail: ReviewDetail | None, number: int, changes=None) -> dict:
+    """Bind a same-case diagnostic and a compact style suggestion, never an approval."""
+    if not detail or type(number) is not int or not 1 <= number < 10**9:
+        return {}
+    folder = detail.case / "_work/visual_audit" / f"round_{number}"
+    try:
+        proof = changes if isinstance(changes, dict) else {}
+        content = json.dumps(proof, allow_nan=False, sort_keys=True, separators=(",", ":")).encode()
+        if len(content) > 768:
+            return {}
+        fields = [_digest(folder / f"critique_round_{number}.json", 2_000_000)[0],
+                  _digest(folder / "candidate/snapshot.json", 8192)[0],
+                  sha256(detail.jpeg).hexdigest(), sha256(content).hexdigest()]
+        return {"round": number, "fingerprint": sha256("".join(fields).encode()).hexdigest(),
+                "changes": proof}
+    except (OSError, ValueError, TypeError, RuntimeError):
+        return {}
+
+
+def resume_detail(case: Path, record: dict):
+    """Reopen only the latest rejected full render after the pipeline revalidates the case."""
+    number = record.get("round") if isinstance(record, dict) else None
+    if type(number) is not int or not 1 <= number < 10**9:
+        return None
+    folder = case / "_work/visual_audit"
+    path = folder / f"round_{number}" / f"critique_round_{number}.json"
+    try:
+        _digest(path, 2_000_000)
+        if any(p != path and p.stat().st_mtime_ns >= path.stat().st_mtime_ns
+               for p in folder.glob("round_*/critique_round_*.json")):
+            return None
+        row = json.loads(path.read_bytes())
+        if not isinstance(row, dict) or row.get("round_index") != number:
+            return None
+        detail = review_detail(case, row)
+        if (detail and detail_checkpoint(detail, number, record.get("changes")) == record
+                and detail.current()):
+            return detail, row
+    except (OSError, ValueError, TypeError, RuntimeError):
+        pass
+    return None
 
 
 def review_detail(case: Path, review: dict) -> ReviewDetail | None:

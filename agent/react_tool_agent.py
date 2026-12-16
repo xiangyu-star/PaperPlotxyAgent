@@ -59,9 +59,9 @@ from tools.notebook_report_renderer import (
 )
 from tools.repo_checkout import checkout, checkout_info
 from tools.repo_scanner import figure_filename_token, figure_key, find_figure, scan_repository
-from tools.planner_view import (checkpoint_overviews, downloaded_overview, drawing_overview, measurement_message,
+from tools.planner_view import (checkpoint_overviews, detail_checkpoint, downloaded_overview, drawing_overview, measurement_message,
                                 prepare_source_panel, preview_message, reference_message, review_detail,
-                                source_panel_message, unique_overview)
+                                resume_detail, source_panel_message, unique_overview)
 from tools.source_document import prepare_source_pdf
 from tools.published_panel import LABEL_FIELDS, measure_panel, pdf_labels
 from tools.parameter_bindings import r_lookup_hints
@@ -3100,6 +3100,7 @@ def repair_context(case: Path, stage: str) -> str:
         tasks.append("当前默认图已通过复核。只修复缺失字段与接口，不要更改已核准的画面。")
     else:
         tasks.append(feedback)
+        moves = []
         pdf = package / "example_output" / "preview.pdf"
         if pdf.is_file():
             from tools.pdf_text_audit import audit_pdf_text_collisions
@@ -3113,9 +3114,10 @@ def repair_context(case: Path, stage: str) -> str:
                     moves = audit.get("candidate_moves", [])
             except (OSError, RuntimeError, ValueError):
                 moves = []
-            if moves:
-                tasks.append("文字框避让候选值，单位 pt，右和下为正。每个候选单独计算，优先移动注释并保留刻度锚点。"
-                             "不要同时套用，须重画核对非文字图层与其他标注。" + json.dumps(moves, ensure_ascii=False))
+        if moves:
+            move_advice = ("文字框避让候选值，单位 pt，右和下为正。每个候选单独计算，优先移动注释并保留刻度锚点。"
+                           "不要同时套用，须重画核对非文字图层与其他标注。" + json.dumps(moves, ensure_ascii=False))
+            tasks.append(move_advice)
         folder = case / "_work" / "visual_audit"
         reviews = list(folder.glob("round_*/critique_round_*.json"))
         if reviews:
@@ -3137,6 +3139,10 @@ def repair_context(case: Path, stage: str) -> str:
                 if feedback == BLOCKED_VISUAL_REVIEW and review.get("ok") is True:
                     # visual_issue verified all three files and any table evidence.
                     # Reconstruct advice only. Do not seed progress, scores or release eligibility.
+                    if constraint := row_guidance(review.get("metrics")):
+                        if moves:
+                            tasks.remove(move_advice)
+                        tasks.append(constraint)
                     memory = RevisionMemory()
                     memory.record(review["reviewed_files"][REFERENCE_PNG], review, 0)
                     tasks.append(memory.hint())
@@ -3270,12 +3276,12 @@ def _draft_changes(review: dict) -> str:
     return "同输入前稿对比，需复核。" + "。".join(hints[:2])
 
 
-def _layout_proof_action(row: dict) -> str:
-    """Offer a tested control change, never a script, data edit or inferred pass."""
+def _layout_proof_changes(row: dict) -> dict:
+    """Select only tested appearance controls, never script text or data edits."""
     proofs = row.get("layout_proofs")
     if (row.get("verdict") != "NEEDS_REFINEMENT" or not row.get("blocking_defects")
             or not isinstance(proofs, dict) or not isinstance(proofs.get("options"), list)):
-        return ""
+        return {}
     allowed = {"item_pt", "accent_pt", "body_radius", "body_aspect", "item_pad_pt", "item_space_pt",
                "item_row_gap_pt", "figure_width", "figure_height", "title_pt", "mark_pt", "tick_pt", "title_face",
                "mark_min_offset_pt"}
@@ -3289,8 +3295,15 @@ def _layout_proof_action(row: dict) -> str:
             continue
         if proofs.get("reference_single_row") and not patch.get("item_layout", "aligned").startswith("aligned"):
             continue
-        return "configure_membership_chords(" + json.dumps({"changes": patch}, separators=(",", ":")) + ")"
-    return ""
+        return dict(patch)
+    return {}
+
+
+def _layout_proof_action(row: dict) -> str:
+    """Offer a tested control change, never a script, data edit or inferred pass."""
+    patch = _layout_proof_changes(row)
+    return ("configure_membership_chords(" + json.dumps({"changes": patch}, separators=(",", ":")) + ")"
+            if patch else "")
 
 
 def _review_excerpt(content: str) -> str:
@@ -3555,6 +3568,7 @@ class ReActToolAgent:
         self._shown_pairs = set()
         self._shown_details = set()
         self._pending_detail = None
+        self._repair_checkpoint = {}
         self._shown_trials = set()
         self._trial_pending = False
         self._shown_references = set()
@@ -3746,6 +3760,11 @@ class ReActToolAgent:
         event["outcome"] = "rendered"
         return True
 
+    def _remember_review(self, review: dict) -> None:
+        self._pending_detail = review_detail(self._case, review)
+        self._repair_checkpoint = detail_checkpoint(self._pending_detail, review.get("round_index"),
+                                                    _layout_proof_changes(review))
+
     def _review_pending_render(self, result: dict, goal: str) -> None:
         """Close the gap between a planner's final redraw and its handoff."""
         budget = self._budget
@@ -3786,7 +3805,7 @@ class ReActToolAgent:
             return
         fresh = budget.fresh_review(review)
         if fresh:
-            self._pending_detail = review_detail(case, review)
+            self._remember_review(review)
         budget.observe_layout(review)
         event["round"] = review.get("round_index")
         event["outcome"] = review.get("convergence_status")
@@ -4090,7 +4109,7 @@ class ReActToolAgent:
                             guidance += ("视觉评审执行完毕，图仍未通过。优先解决 blocking_defects 后重画并复核。"
                                         "不要开始编写手册或交付审计。")
                         if fresh_review:
-                            self._pending_detail = review_detail(self._case, outcome)
+                            self._remember_review(outcome)
                             budget.last_completed_check = budget.used
                             pending_revision = None
                             if outcome.get("blocking_defects"):
@@ -4433,6 +4452,7 @@ class ReActToolAgent:
         self._shown_pairs.clear()
         self._shown_details.clear()
         self._pending_detail = None
+        self._repair_checkpoint = {}
         self._shown_trials.clear()
         self._trial_pending = False
         self._shown_references.clear()
@@ -4536,6 +4556,18 @@ class ReActToolAgent:
                 previous = {}
                 self.reset()
                 self._budget.start_stage(stage_name)
+                if (stage_name == "stage2_reconstruction" and resume and earlier
+                        and saved.get("case_name") == slug and pending_issue == BLOCKED_VISUAL_REVIEW
+                        and stages_summary.get("stage1_discovery", {}).get("revalidated")):
+                    pointer = earlier.get("repair_checkpoint")
+                    if restored := resume_detail(case, pointer):
+                        self._pending_detail, rejected = restored
+                        self._repair_checkpoint = pointer
+                        proof = {"options": [{"changes": pointer["changes"]}],
+                                 "reference_single_row": bool(row_guidance(rejected.get("metrics")))}
+                        if action := _layout_proof_action({**rejected, "layout_proofs": proof}):
+                            prompt += ("\n上次中断前同一稿的文字试排见下。核对原图行数、画幅与自定义文字后再试用。"
+                                       + action + "。试排未画弦线，也未运行自定义排版。修改后重绘全部图层并重新评审。")
                 if (stage_name == "stage2_reconstruction" and resume and earlier
                         and saved.get("case_name") == slug and pending_issue == STALE_VISUAL_REVIEW
                         and stages_summary.get("stage1_discovery", {}).get("revalidated")
@@ -4698,6 +4730,8 @@ class ReActToolAgent:
                     stages_summary[stage_name]["source_notes_truncated"] = len(answer) > 24000
                 if stage_name == "stage2_reconstruction":
                     stages_summary[stage_name]["revisions"] = self._budget.revisions.snapshot()
+                    if last["status"] != "completed" and self._repair_checkpoint:
+                        stages_summary[stage_name]["repair_checkpoint"] = self._repair_checkpoint
                 if last["status"] != "completed":
                     overall_status = last["status"].upper()
                 elif stage_name == "stage4_audit_release":
@@ -4727,6 +4761,7 @@ class ReActToolAgent:
                     break
         finally:
             self._pending_detail = None
+            self._repair_checkpoint = {}
             if isinstance(self.registry, ToolRegistry):
                 self.registry._paper_evidence.clear()
                 self.registry.render_sources = RenderSources()

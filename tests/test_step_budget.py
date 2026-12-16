@@ -370,6 +370,47 @@ class BudgetTests(unittest.TestCase):
             "status": "completed", "steps_used": 1, "final_answer": "No new verdict."})
         return current
 
+    def test_explicit_resume_restores_rejected_evidence_without_replaying_or_approving(self):
+        from PIL import Image
+        from tools.visual_candidates import archive_candidate
+        current = self._resume_redraw()
+        package = self.work.parent / "package"
+        (package / "example_input").mkdir()
+        (package / "example_input/table.tsv").write_text("key\nA\n")
+        folder = self.work / "visual_audit/round_5"
+        folder.mkdir()
+        image = folder / "perimeter_grid.png"
+        Image.new("RGB", (160, 110), "green").save(image)
+        row = {"ok": True, "round_index": 5, "reviewed_files": current, "reference_extent": "complete",
+               "verdict": "NEEDS_REFINEMENT", "convergence_status": "REFINING", "overall_score": 70,
+               "blocking_defects": [{"category": "labels_and_typography", "fix_instruction": "Inspect the type."}],
+               "artifacts": {"perimeter_grid": str(image)}}
+        row.update(archive_candidate(package, folder, row))
+        (folder / "critique_round_5.json").write_text(json.dumps(row))
+        self.agent._remember_review(row)
+        handoff = self.work / "stage_handoff.json"
+        saved = json.loads(handoff.read_bytes())
+        checkpoint = self.agent._repair_checkpoint
+        self.assertEqual(checkpoint["round"], 5)
+        saved["stages"]["stage2_reconstruction"] = {"status": "ERROR", "repair_checkpoint": checkpoint}
+        handoff.write_text(json.dumps(saved))
+        seen = []
+        def plan(*args, **kwargs):
+            seen.append(self.agent._pending_detail.kind if self.agent._pending_detail else None)
+            return {"status": "stalled", "steps_used": 1, "final_answer": "No change."}
+        self.agent.chat_turn = Mock(side_effect=plan)
+        with patch("agent.react_tool_agent.critique_figure_pair") as critic:
+            first = self.agent.run_staged_reproduction("paper", "Fig. 7", "demo", resume=True, verbose=False)
+            self.assertEqual(seen, ["perimeter_grid"])
+            self.assertEqual(first["stages"]["stage2_reconstruction"]["repair_checkpoint"], checkpoint)
+            self.assertNotIn("stage3_manuals", first["stages"])
+            (package / "plot.py").write_text("# Changed after checkpoint")
+            second = self.agent.run_staged_reproduction("paper", "Fig. 7", "demo", resume=True, verbose=False)
+            self.assertEqual(seen, ["perimeter_grid", None])
+            self.assertNotIn("repair_checkpoint", second["stages"]["stage2_reconstruction"])
+            self.assertNotIn("stage3_manuals", second["stages"])
+            critic.assert_not_called()
+
     def test_resume_reviews_unseen_render_once_without_reusing_an_old_pass(self):
         current = self._resume_redraw()
 

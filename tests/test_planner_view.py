@@ -15,7 +15,7 @@ from agent.step_budget import StepBudget
 from providers.llm_provider import APIError, QuotaExhausted
 from providers.openai_provider import OpenAIProvider
 from tools.planner_view import checkpoint_overviews, downloaded_overview, prepare_source_panel, preview_message, unique_overview
-from tools.planner_view import review_detail
+from tools.planner_view import detail_checkpoint, resume_detail, review_detail
 from tools.visual_candidates import archive_candidate
 
 
@@ -70,6 +70,45 @@ class PlannerViewTests(unittest.TestCase):
             Image.new("RGB", (512, 280), "green").save(path)
             review["artifacts"][name] = str(path)
         return review
+
+    def test_interrupted_repair_keeps_a_bound_detail_and_no_user_text_or_approval(self):
+        row = self.blocked_detail()
+        row["summary_zh"] = "private-review"
+        folder = self.case / "_work/visual_audit/round_1"
+        path = folder / "critique_round_1.json"
+        path.write_text(json.dumps(row))
+        self.agent._remember_review({**row, "layout_proofs": {"options": [
+            {"changes": {"untrusted": "private-text"}}, {"changes": {"item_pt": 5.2}}]}})
+        record = self.agent._repair_checkpoint
+        self.assertEqual(set(record), {"round", "fingerprint", "changes"})
+        self.assertEqual(record["changes"], {"item_pt": 5.2})
+        self.assertNotIn("private-", json.dumps(record))
+        detail, check = resume_detail(self.case, record)
+        self.assertEqual(check, row)
+        self.assertEqual(detail, self.agent._pending_detail)
+        for change in ({"round": False}, {"fingerprint": "0" * 64}, {"changes": {"item_pt": 2.5}}):
+            self.assertIsNone(resume_detail(self.case, {**record, **change}))
+        for f in [path, folder / "candidate/snapshot.json", self.ref, self.gen, self.gen.with_suffix(".pdf"),
+                  *(self.case / "package" / n for n in ("main.R", "plot.R", "backend_contract.json",
+                                                       "example_input/file.tsv"))]:
+            with self.subTest(file=f.name):
+                old = f.read_bytes()
+                f.write_bytes(old + b" ")
+                self.assertIsNone(resume_detail(self.case, record))
+                f.write_bytes(old)
+        self.assertIsNotNone(resume_detail(self.case, record))
+        grid = Path(row["artifacts"]["perimeter_grid"])
+        old = grid.read_bytes()
+        Image.new("RGB", (512, 280), "yellow").save(grid)
+        self.assertIsNone(resume_detail(self.case, record))
+        grid.write_bytes(old)
+        newer = folder.parent / "round_2/critique_round_2.json"
+        newer.parent.mkdir()
+        newer.write_text("{}")
+        self.assertIsNone(resume_detail(self.case, record))
+        self.agent._remember_review({**row, "verdict": "PASS", "blocking_defects": []})
+        self.assertEqual(self.agent._repair_checkpoint, {})
+        self.assertFalse(detail_checkpoint(None, 1))
 
     def test_blocked_pair_shows_original_detail_once_on_a_normal_planning_call(self):
         review = self.blocked_detail()

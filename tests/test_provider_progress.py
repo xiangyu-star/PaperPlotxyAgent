@@ -82,6 +82,37 @@ class ProviderProgressTests(unittest.TestCase):
                 self.assertEqual(post.call_count, 1)
                 self.assertEqual(self.read()["provider_stats"]["last_issue"], reason)
 
+    def test_precharge_failure_is_a_billing_stop_even_if_small_requests_succeeded(self):
+        from providers.llm_provider import QuotaExhausted
+        for status, code in ((403, "insufficient_user_quota"), (429, "insufficient_token_quota"),
+                             (402, "billing_hard_limit_reached"), (400, "insufficient_quota")):
+            r = reply(status)
+            r._content = json.dumps({"error": {"code": code, "type": "new_api_error",
+                                               "message": "private-precharge-amount"}}).encode()
+            with self.subTest(code=code), pipeline_session(self.work), \
+                    patch("providers.openai_provider.requests.post", side_effect=[reply(200), r]) as post, \
+                    patch("providers.openai_provider.time.sleep") as wait:
+                _post_with_rate_limit("https://private-host", json={"input": []})
+                with self.assertRaises(QuotaExhausted) as caught:
+                    _post_with_rate_limit("https://private-host", json={"input": []},
+                                          planner_preview={"content": "private-image"})
+                self.assertNotIn("private-", str(caught.exception))
+                self.assertEqual(post.call_count, 2)
+                self.assertEqual(self.read()["provider_stats"]["last_issue"], "billing_restriction")
+                wait.assert_not_called()
+
+    def test_generic_quota_code_does_not_turn_a_rate_limit_into_a_billing_stop(self):
+        r = reply(429)
+        r._content = b'{"error":{"code":"quota_exceeded","type":"rate_limit_error"}}'
+        with pipeline_session(self.work), \
+                patch("providers.openai_provider.requests.post", side_effect=[r, reply(200)]) as post, \
+                patch("providers.openai_provider.time.sleep") as wait:
+            observed = _post_with_rate_limit("https://private-host", json={"input": []})
+        self.assertEqual(observed.status_code, 200)
+        self.assertEqual(post.call_count, 2)
+        wait.assert_called_once()
+        self.assertEqual(self.read()["provider_stats"]["last_issue"], "rate_limit")
+
     def test_real_wait_boundaries_are_timed_without_publishing_content_or_new_steps(self):
         responses = iter((requests.ReadTimeout("private-read"), requests.ConnectionError("private-host"),
                           reply(429), reply(200)))

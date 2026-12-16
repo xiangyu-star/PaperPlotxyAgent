@@ -1605,6 +1605,35 @@ class ReproductionTests(unittest.TestCase):
                     self.assertIn("has changed", prompt)
                     path.write_bytes(b"current")
 
+    def test_repair_reuses_verified_row_geometry_instead_of_conflicting_local_moves(self):
+        from agent.react_tool_agent import repair_context
+        files = {}
+        for rel in ("example_output/preview.png", "example_output/preview.pdf", "figure_ref/original_figure.png"):
+            path = self.package / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"current")
+            files[rel] = hashlib.sha256(path.read_bytes()).hexdigest()
+        path = self.work / "visual_audit/round_3/critique_round_3.json"
+        path.parent.mkdir(parents=True)
+        row = {"ok": True, "reviewed_files": files, "overall_score": 60,
+               "blocking_defects": [{"category": "labels_and_typography"}]}
+        band = {"reference_compact": True, "reference": {"measured": 90}}
+        with patch("tools.pdf_text_audit.audit_pdf_text_collisions",
+                   return_value={"candidate_moves": ["move-individual-name"]}):
+            self.assertIn("move-individual-name", repair_context(self.case, "stage2_reconstruction"))
+            path.write_text(json.dumps(row))
+            self.assertIn("move-individual-name", repair_context(self.case, "stage2_reconstruction"))
+            row["metrics"] = {"ring_geometry": {"label_bands": {"names": band, "marks": band}}}
+            path.write_text(json.dumps(row))
+            hint = repair_context(self.case, "stage2_reconstruction")
+            self.assertIn("Do not stagger", hint)
+            self.assertIn("separate common outer row", hint)
+            self.assertNotIn("move-individual-name", hint)
+            (self.package / "example_output/preview.pdf").write_bytes(b"new")
+            hint = repair_context(self.case, "stage2_reconstruction")
+            self.assertNotIn("Do not stagger", hint)
+            self.assertIn("move-individual-name", hint)
+
     def test_extra_repair_turn_requires_changed_artifacts(self):
         from agent.react_tool_agent import repair_context
         self.package.mkdir()
