@@ -5,7 +5,6 @@ import re
 import random
 import ssl
 import time
-from urllib.parse import urlsplit
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 
@@ -13,6 +12,7 @@ import requests
 from dotenv import load_dotenv
 from urllib3.exceptions import SSLError as Urllib3SSLError
 
+from tools.network_routes import valid_proxy
 from tools.pipeline_status import provider_event
 from .kimi_vision import FIGURE_ANALYSIS_SYSTEM_PROMPT
 from .llm_provider import LLMProvider, ConfigurationError, APIError, QuotaExhausted, TokenBudgetReached
@@ -267,15 +267,7 @@ class OpenAIProvider(LLMProvider):
         )
         self._model_proxy = os.environ.get("OPENAI_HTTPS_PROXY", "").strip()
         if self._model_proxy and not self.disable_proxy:
-            try:
-                addr = urlsplit(self._model_proxy)
-                valid = (addr.scheme in {"http", "https"} and addr.hostname and addr.port
-                         and addr.username is None and addr.password is None
-                         and addr.path in ("", "/") and not addr.query and not addr.fragment
-                         and not any(c.isspace() for c in self._model_proxy))
-            except ValueError:
-                valid = False
-            if not valid or not self.base_url.lower().startswith("https://"):
+            if not valid_proxy(self._model_proxy) or not self.base_url.lower().startswith("https://"):
                 raise ConfigurationError("Use an HTTPS model endpoint and a proxy URL with host and port only.")
 
     def _routing(self):

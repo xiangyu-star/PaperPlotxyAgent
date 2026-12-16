@@ -3,6 +3,7 @@ from contextlib import nullcontext
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -171,6 +172,29 @@ class DownloadWatchTests(unittest.TestCase):
                 watch = DownloadWatch(initial, total, True)
                 self.assertFalse(watch.too_slow(initial + 480000))
                 self.assertTrue(watch.too_slow(initial + 960000))
+
+    def test_file_proxy_is_opt_in_separate_from_model_and_invisible_to_analysis(self):
+        from tools.notebook_report_renderer import analysis_environment
+        model = "http://model.invalid:8443"
+        data = "http://files.invalid:8000"
+        response = Mock(status_code=200, headers={"Content-Length": "4"}, url=self.args["url"])
+        response.iter_content.return_value = [b"test"]
+        for proxy in ("", data):
+            with patch.dict(os.environ, {"OPENAI_HTTPS_PROXY": model, "PAPERPLOT_DOWNLOAD_PROXY": proxy}), \
+                    patch("requests.get", return_value=nullcontext(response)) as get:
+                result = json.loads(self.registry.execute("download_to_job", self.args))
+                self.assertTrue(result["ok"])
+                self.assertNotIn(data, str(result))
+                self.assertNotIn(model, str(get.call_args))
+                self.assertEqual(get.call_args.kwargs.get("proxies"), {"https": data} if proxy else None)
+                self.assertIsNot(get.call_args.kwargs.get("verify"), False)
+                self.assertNotIn("PAPERPLOT_DOWNLOAD_PROXY", analysis_environment(r=True))
+        with patch.dict(os.environ, {"PAPERPLOT_DOWNLOAD_PROXY": "http://confidential:secret@host:80"}), \
+                patch("requests.get") as get:
+            result = json.loads(self.registry.execute("download_to_job", self.args))
+            self.assertEqual(result["failure_kind"], "configuration")
+            self.assertNotIn("confidential", str(result))
+            get.assert_not_called()
 
     def test_retry_pre_header_interruption_once_without_losing_range_or_revision(self):
         response = Mock(status_code=200, headers={"Content-Length": "6", "ETag": '"r1"'},

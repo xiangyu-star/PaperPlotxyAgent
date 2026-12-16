@@ -28,6 +28,7 @@ from typing import Any, Callable
 from urllib.parse import parse_qs, urlsplit
 
 from tools.script_process import run_script
+from tools.network_routes import valid_proxy
 from tools.pipeline_status import publish_checkpoint
 from agent import layout_plan as drawing_plan
 from agent.revision_memory import RevisionMemory
@@ -1113,10 +1114,20 @@ def build_default_registry(
                                    "a large catalogue. Use hits as leads only. No hit cannot rule out a match.")
             return result
 
+        # Keep per-download routing independent of the model, discovery and
+        # analysis environment. Never take proxy credentials from the model.
+        route = {}
+        proxy = os.environ.get("PAPERPLOT_DOWNLOAD_PROXY", "").strip()
+        if proxy and target_url.startswith("https://"):
+            if not valid_proxy(proxy):
+                return {"ok": False, "failure_kind": "configuration",
+                        "error": "Configure a download proxy URL with host and port only."}
+            route["proxies"] = {"https": proxy}
+
         # A TLS EOF before headers has no byte checkpoint. Give this idempotent
         # GET one more chance without consuming a planning turn or losing Range.
         def open_stream():
-            return requests.get(target_url, headers=headers, timeout=(15, 60), stream=True)
+            return requests.get(target_url, headers=headers, timeout=(15, 60), stream=True, **route)
 
         opening_retry = {}
         opened = False

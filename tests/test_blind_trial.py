@@ -383,7 +383,8 @@ class BlindTrialTests(unittest.TestCase):
         proxy = "http://proxy.invalid:1234"
         with tempfile.TemporaryDirectory() as tmp:
             dest = Path(tmp)/"check"
-            with patch.dict(os.environ, {"OPENAI_HTTPS_PROXY": proxy, "OPENAI_API_KEY": "private-key"}, clear=True), \
+            with patch.dict(os.environ, {"OPENAI_HTTPS_PROXY": proxy, "OPENAI_API_KEY": "private-key",
+                                         "PAPERPLOT_DOWNLOAD_PROXY": "http://files.invalid:81"}, clear=True), \
                     patch.object(blind, "git", return_value=b"abc"), \
                     patch.object(blind.subprocess, "check_output", return_value=b"image"), \
                     patch.object(blind, "snapshot", return_value={}), \
@@ -393,8 +394,11 @@ class BlindTrialTests(unittest.TestCase):
                 blind.trial("paper", "Fig. 2", None, dest)
             record = json.loads((dest/"inputs.json").read_bytes())
             self.assertTrue(record["model_https_proxy"])
+            self.assertTrue(record["download_https_proxy"])
+            self.assertEqual(json.loads(run.call_args.kwargs["input"])["PAPERPLOT_DOWNLOAD_PROXY"],
+                             "http://files.invalid:81")
             self.assertEqual(json.loads(run.call_args.kwargs["input"])["OPENAI_HTTPS_PROXY"], proxy)
-            for private in (proxy, "private-key"):
+            for private in (proxy, "private-key", "files.invalid"):
                 self.assertNotIn(private, str(record))
                 self.assertNotIn(private, str(run.call_args.args[0]))
 
