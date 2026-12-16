@@ -78,6 +78,7 @@ class RenderSources:
 
     def __init__(self):
         self._last = None
+        self._default = None
 
     @staticmethod
     def _source(package):
@@ -92,13 +93,37 @@ class RenderSources:
     def _images(package):
         return tuple(_digest(package / k, _LIMIT)[0] for k in (_PNG, _PDF))
 
-    def remember(self, package: Path):
+    def begin_script(self, entry: Path):
+        """An attempted entry point must not be retried after a failure."""
+        if self._default and self._default[0] == entry:
+            self._default = None
+
+    def remember(self, package: Path, *, default_entry: Path | None = None):
         self._last = None
+        self._default = None
         try:
             if package.name == "package" and package.resolve(strict=True) == package:
                 self._last = package, self._images(package), self._source(package)
+                if (default_entry and default_entry.parent == package
+                        and default_entry.name in {"main.R", "main.py"}
+                        and default_entry.name in self._last[2]):
+                    self._default = default_entry, _digest(package / "backend_contract.json", 4 << 20)[0]
         except (OSError, RuntimeError, ValueError):
             pass
+
+    def unfinished_plot(self, package: Path) -> Path | None:
+        """A last edit can finish only via the same previously run default."""
+        if not self._default:
+            return None
+        entry, contract = self._default
+        if entry.parent != package or self.changed(package) != ["plot" + entry.suffix]:
+            return None
+        try:
+            if _digest(package / "backend_contract.json", 4 << 20)[0] == contract:
+                return entry
+        except (OSError, RuntimeError, ValueError):
+            pass
+        return None
 
     def changed(self, package: Path, *, edited=None) -> list[str]:
         if not self._last or package != self._last[0]:

@@ -326,6 +326,16 @@ class StepBudget:
                             "blockers": len(defects)})
         return True
 
+    def unfinished_redraw(self, files: dict[str, str]) -> bool:
+        """Allow one final default render of a previously rejected, still visible pair."""
+        if (self.stage != "stage2_reconstruction" or self.remaining < 1 or self.review_unavailable
+                or not self._last_review or not self._last_review[2]
+                or self.used - self.stage_start < WINDOWS[self.stage][1]
+                or any(row.get("event") == "handoff_redraw" for row in self.events)):
+            return False
+        current = tuple(files.get(name) for name in (PREVIEW_PNG, PREVIEW_PDF, REFERENCE_PNG))
+        return bool(all(current) and current == self._reviewed_candidate)
+
     def pending_revision(self, files: dict[str, str]) -> bool:
         """Review a fresh render, including the result of one last repair window."""
         if (self.stage != "stage2_reconstruction" or not self.remaining or self.review_unavailable

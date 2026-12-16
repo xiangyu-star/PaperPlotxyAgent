@@ -234,6 +234,92 @@ class BudgetTests(unittest.TestCase):
                    for key in (PREVIEW_PNG, PREVIEW_PDF, REFERENCE_PNG)}
         return current, digests
 
+    def _plot_only_edit(self):
+        from agent.step_budget import PREVIEW_PDF
+
+        current, digests = self._pending_render()
+        pkg = self.work.parent / "package"
+        (pkg / "example_input").mkdir()
+        (pkg / "example_input/table.tsv").write_text("key\nA\n")
+        self.agent._budget.observe_layout({
+            "ok": True, "overall_score": 91, "reviewed_files": digests,
+            "reviewed_pdf_content": current[PREVIEW_PDF], "blocking_defects": [{"id": "labels"}]})
+        self.agent.registry.render_sources.remember(pkg, default_entry=pkg / "main.py")
+        (pkg / "plot.py").write_text("# revised layout")
+        return pkg, current
+
+    def test_last_plot_edit_runs_the_observed_default_then_checks_the_new_image(self):
+        from hashlib import sha256
+        from agent.step_budget import PREVIEW_PDF, PREVIEW_PNG, REFERENCE_PNG
+        from PIL import Image
+
+        pkg, _ = self._plot_only_edit()
+        result = {"status": "max_steps_reached", "steps_used": 80}
+        before = self.agent._budget.remaining
+
+        def render(cmd, **kwargs):
+            self.assertEqual(Path(cmd[-1]), pkg / "main.py")
+            self.assertEqual(Path(kwargs["cwd"]), pkg)
+            self.write_pdf(pkg / PREVIEW_PDF, label_x=37)
+            Image.new("RGB", (40, 30), "orange").save(pkg / PREVIEW_PNG)
+            return Mock(returncode=0, stdout="", stderr="")
+
+        def critique(**kwargs):
+            receipt = {"ok": True, "reviewed_files": {
+                k: sha256((pkg / k).read_bytes()).hexdigest() for k in (PREVIEW_PDF, PREVIEW_PNG, REFERENCE_PNG)},
+                "round_index": 5, "blocking_defects": [], "verdict": "PASS", "convergence_status": "PASSED"}
+            folder = kwargs["output_dir"] / "round_5"
+            folder.mkdir()
+            (folder / "critique_round_5.json").write_text(json.dumps(receipt))
+            return receipt
+
+        with patch("agent.react_tool_agent.run_script", side_effect=render) as run, \
+                patch("agent.react_tool_agent.critique_figure_pair", side_effect=critique) as check:
+            self.agent._review_pending_render(result, "goal")
+            self.agent._review_pending_render(result, "goal")
+        run.assert_called_once()
+        check.assert_called_once()
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual([r["calls"][0]["tool"] for r in result["trace"] if r["automatic"]],
+                         ["run_job_script", "visual_critique_figures"])
+        self.assertEqual(before, self.agent._budget.remaining)
+
+    def test_last_plot_edit_never_retries_a_failure_or_starts_an_unneeded_default(self):
+        from agent.step_budget import REFERENCE_PNG
+
+        pkg, current = self._plot_only_edit()
+        budget = self.agent._budget
+        result = {"status": "max_steps_reached", "steps_used": 80}
+        self.assertFalse(budget.unfinished_redraw({**current, REFERENCE_PNG: "different"}))
+        with patch.object(self.agent.registry, "execute", return_value='{"ok":false}') as execute:
+            for status in ("completed", "stalled", "ERROR"):
+                self.agent._review_pending_render(dict(result, status=status), "goal")
+            self.agent._review_pending_render(dict(result, final_answer="STATUS: BLOCKED"), "goal")
+            for budget.used in (103, budget.limit):
+                self.agent._review_pending_render(result, "goal")
+            budget.used = 104
+            budget.review_unavailable = True
+            self.agent._review_pending_render(result, "goal")
+            budget.review_unavailable = False
+            execute.assert_not_called()
+            self.agent._review_pending_render(result, "goal")
+            self.agent._review_pending_render(result, "goal")
+            execute.assert_called_once()
+            self.assertEqual(execute.call_args[0][0], "run_job_script")
+        self.assertEqual(result["status"], "max_steps_reached")
+        self.assertEqual(budget.events[-1]["outcome"], "render_failed")
+        self.assertTrue((pkg / "main.py").is_file())
+
+    def test_handoff_does_not_spend_a_visual_call_on_detected_ink_contacts(self):
+        self._pending_render()
+        evidence = {"ok": True, "available": True, "collision_count": 0, "clipped_count": 0,
+                    "radial_capacity": {"ink": {"available": True, "partial_coverage": True,
+                                               "label_count": 220, "contact_count": 1}}}
+        with patch.object(self.agent.registry, "execute") as run, \
+                patch("agent.react_tool_agent.audit_pdf_text_collisions", return_value=evidence):
+            self.agent._review_pending_render({"status": "max_steps_reached", "steps_used": 80}, "goal")
+        run.assert_not_called()
+
     def test_last_redraw_at_stage_ceiling_receives_one_formal_review(self):
         from agent.react_tool_agent import stage_issue
 

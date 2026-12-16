@@ -48,6 +48,30 @@ class CandidateTests(unittest.TestCase):
         tracker.remember(self.package)
         self.assertFalse(tracker.changed(self.package))
 
+    def test_unfinished_plot_requires_the_same_default_and_no_other_changes(self):
+        tracker = RenderSources()
+        for ext in (".R", ".py"):
+            if ext == ".py":
+                for stem in ("main", "plot"):
+                    (self.package / f"{stem}.R").rename(self.package / f"{stem}.py")
+            main = self.package / ("main" + ext)
+            plot = self.package / ("plot" + ext)
+            for entry in (None, plot, self.case / "_work" / main.name, main):
+                tracker.remember(self.package, default_entry=entry)
+                self.assertIsNone(tracker.unfinished_plot(self.package))
+                plot.write_bytes(plot.read_bytes() + b" edit")
+                self.assertEqual(tracker.unfinished_plot(self.package), main if entry == main else None)
+            for other in (main, self.table, self.package / "backend_contract.json",
+                          self.package / self.png, self.package / self.pdf):
+                before = other.read_bytes()
+                other.write_bytes(before + b" change")
+                self.assertIsNone(tracker.unfinished_plot(self.package))
+                other.write_bytes(before)
+            tracker.begin_script(self.case / "_work" / main.name)
+            self.assertEqual(tracker.unfinished_plot(self.package), main)
+            tracker.begin_script(main)
+            self.assertIsNone(tracker.unfinished_plot(self.package))
+
     @patch("agent.react_tool_agent.critique_figure_pair", return_value={"ok": True})
     @patch("agent.react_tool_agent.audit_pdf_text_collisions", return_value={"available": False})
     @patch("agent.react_tool_agent.run_script")

@@ -31,7 +31,7 @@ from tools.script_process import run_script
 from tools.network_routes import valid_proxy
 from tools.pipeline_status import publish_checkpoint
 from agent import layout_plan as drawing_plan
-from agent.revision_memory import RevisionMemory
+from agent.revision_memory import RevisionMemory, radial_ink_count
 from tools.parameter_probe import probe_parameters
 from tools import membership_order, membership_plot, pattern_null
 from tools.membership_trials import blocked_layout_trials
@@ -209,6 +209,7 @@ class ToolRegistry:
         self.table_downloads: dict[Path, str] = {}
         self.image_downloads: dict[Path, str] = {}
         self.resume_images: dict[Path, str] = {}
+        self.render_sources = RenderSources()
         self.plot_calls = PlotCallHistory()
         self._schemas: dict[str, dict] = {}
         self._handlers: dict[str, Callable[..., Any]] = {}
@@ -425,7 +426,7 @@ def build_default_registry(
     jobs_root = (root / "jobs").resolve()
     registry = ToolRegistry()
     bridge = BackendSkillBridge(root)
-    render_sources = RenderSources()
+    render_sources = registry.render_sources
     _vision_provider_holder: list[OpenAIProvider | None] = [provider]
 
     def _preview_disabled() -> bool:
@@ -1507,6 +1508,7 @@ def build_default_registry(
             snapshot = (table_stamps(work, panel_folders=bool(family))
                         if work and sp.is_relative_to(work) else None)
             duration = min(max(int(timeout_seconds), 5), 300)
+            render_sources.begin_script(sp)
             started = time.monotonic()
             proc = run_script(
                 cmd,
@@ -1559,7 +1561,7 @@ def build_default_registry(
                             registry.pending_chord_layout = None
             if not proc.returncode and current_preview and current_preview != previous_preview:
                 pdf = current_preview[0]
-                render_sources.remember(pdf.parent.parent)
+                render_sources.remember(pdf.parent.parent, default_entry=sp if wd == sp.parent and not args else None)
                 diagnostics["render_command_seconds"] = round(elapsed, 2)
                 if elapsed >= 60:
                     diagnostics["replay_hint"] = (
@@ -3693,29 +3695,9 @@ class ReActToolAgent:
             return set()
         return pairs
 
-    def _review_pending_render(self, result: dict, goal: str) -> None:
-        """Close the gap between a planner's final redraw and its handoff."""
-        budget = self._budget
-        case = self._case
-        package = case / "package"
-        if (result["status"] not in {"completed", "max_steps_reached", "stalled"}
-                or BLOCKED_PATTERN.search(result.get("final_answer") or "")
-                or not budget.pending_revision(repair_snapshot(case, budget.stage))
-                or reconstruction_issue(package)):
-            return
-        try:
-            audit = audit_pdf_text_collisions(package / PREVIEW_PDF)
-        except (OSError, RuntimeError, ValueError):
-            return
-        if not audit.get("ok") or audit.get("collision_count") != 0 or audit.get("clipped_count") != 0:
-            return
-        name = "visual_critique_figures"
-        args = {"generated_image": str(package / PREVIEW_PNG),
-                "reference_image": str(package / REFERENCE_PNG),
-                "output_dir": str(case / "_work/visual_audit"),
-                "figure_context": goal}
-        event = {"stage": budget.stage, "step": budget.used, "event": "handoff_review"}
-        budget.events.append(event)
+    def _handoff_tool(self, result: dict, event: dict, name: str, args: dict) -> str:
+        """Record an automatic action separately from the planner's final turn."""
+        self._budget.events.append(event)
         if self.progress_callback:
             self.progress_callback(tool=name, budget=self._budget_summary())
         raw = self.registry.execute(name, args)
@@ -3724,6 +3706,61 @@ class ReActToolAgent:
         record = {"step": result["steps_used"], "automatic": True, "calls": [call]}
         self.trace.append(record)
         result.setdefault("trace", []).append(record)
+        return raw
+
+    def _finish_pending_plot(self, result: dict, package: Path) -> bool:
+        """Finish a plot-only edit once, using the regular job runner and no new planning step."""
+        entry = self.registry.render_sources.unfinished_plot(package)
+        if not entry or self.registry.active_work != package.parent / "_work":
+            return False
+        budget = self._budget
+        args = {"script_path": str(entry), "language": "r" if entry.suffix == ".R" else "python",
+                "timeout_seconds": 300}
+        event = {"stage": budget.stage, "step": budget.used, "event": "handoff_redraw",
+                 "entry": entry.name}
+        raw = self._handoff_tool(result, event, "run_job_script", args)
+        try:
+            response = json.loads(raw)
+        except ValueError:
+            response = None
+        if (not isinstance(response, dict) or response.get("ok") is not True
+                or not isinstance(response.get("pdf_preflight"), dict)):
+            event["outcome"] = "render_failed"
+            return False
+        budget.revisions.note("run_job_script", response)
+        event["outcome"] = "rendered"
+        return True
+
+    def _review_pending_render(self, result: dict, goal: str) -> None:
+        """Close the gap between a planner's final redraw and its handoff."""
+        budget = self._budget
+        case = self._case
+        package = case / "package"
+        if (result["status"] not in {"completed", "max_steps_reached", "stalled"}
+                or BLOCKED_PATTERN.search(result.get("final_answer") or "")
+                or reconstruction_issue(package)):
+            return
+        current = repair_snapshot(case, budget.stage)
+        if result["status"] == "max_steps_reached" and budget.unfinished_redraw(current):
+            if not self._finish_pending_plot(result, package) or reconstruction_issue(package):
+                return
+            current = repair_snapshot(case, budget.stage)
+        if not budget.pending_revision(current):
+            return
+        try:
+            audit = audit_pdf_text_collisions(package / PREVIEW_PDF)
+        except (OSError, RuntimeError, ValueError):
+            return
+        if (not audit.get("ok") or audit.get("collision_count") != 0 or audit.get("clipped_count") != 0
+                or radial_ink_count(audit)):
+            return
+        name = "visual_critique_figures"
+        args = {"generated_image": str(package / PREVIEW_PNG),
+                "reference_image": str(package / REFERENCE_PNG),
+                "output_dir": str(case / "_work/visual_audit"),
+                "figure_context": goal}
+        event = {"stage": budget.stage, "step": budget.used, "event": "handoff_review"}
+        raw = self._handoff_tool(result, event, name, args)
         try:
             review = json.loads(raw)
         except ValueError:
