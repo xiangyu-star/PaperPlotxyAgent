@@ -278,6 +278,71 @@ chordDiagram(tab, group=g, flag = list(secret=z), x==1, link.visible=ok)'''
         self.read(other)
         self.assertFalse(hint(valid))
 
+    def test_matching_table_and_consumer_preserve_the_source_unit_before_ranking(self):
+        author = self.repo / "counts.R"
+        author.write_text('signals <- load_data("private-source") %>%\n'
+                          '  subset(active) %>%\n'
+                          '  dplyr::distinct(sample, category, .keep_all = TRUE)\n'
+                          '# used for both the list and the background\n'
+                          'top <- rank_rows(signals, cutoff = .2)\n')
+        data = ('records <- distinct(other, category, .keep_all = TRUE)\n'
+                'signals <- prepare(records)\n'
+                '# signals <- unique(signals)\n'
+                'note <- "signals <- distinct(signals, sample, category, .keep_all = TRUE)"\n'
+                'chosen <- rank_rows(signals, cutoff = .2)\n')
+        def check(code):
+            result = json.loads(self.registry.execute("write_job_file", {
+                "rel_path": "test/_work/prep.R", "content": code}))
+            self.assertTrue(result["ok"])
+            return result.get("row_key_check")
+        self.assertFalse(check(data))
+        self.read(author, end_line=3)
+        self.assertFalse(check(data))
+        self.read(author)
+        self.read(author)
+        hit = check(data)
+        self.assertEqual(hit["observed"], dict(table="signals", keys=["sample", "category"],
+                         source_lines=[1, 3], consumer="rank_rows", consumer_line=5))
+        self.assertEqual(hit["current_line"], 5)
+        self.assertNotIn("private-source", str(hit))
+        self.assertNotIn("cutoff", str(hit))
+        for change in ("signals <- dplyr::distinct(signals, sample, category, .keep_all=TRUE)",
+                       "signals <- signals |> distinct(sample, category, .keep_all=TRUE)",
+                       "signals <- signals[!duplicated(signals[c(1,2)]),]"):
+            self.assertFalse(check(data.replace("chosen <-", change + "\nchosen <-")))
+        self.assertTrue(check(data + "signals <- unique(signals)\n"))
+        self.assertFalse(check(data.replace("rank_rows", "inspect_rows")))
+        self.assertFalse(check(data.replace("signals", "other_data")))
+        self.assertFalse(check(data.replace("rank_rows(signals", "rank_rows(transformed(signals)")))
+        self.assertNotIn("row_key_check", self.write(data))
+        author.write_text("x <- invisible(NULL)\n")
+        self.assertFalse(check(data))
+
+    def test_key_evidence_is_specific_to_one_unambiguous_live_source(self):
+        from tools.row_selection import distinct_steps
+        from tools.plot_calls import _R_TOKEN
+        direct = "tbl <- distinct(tbl, batch, id, .keep_all = TRUE)\nres <- select_rows(tbl)\n"
+        native = ("tbl <- read_data() |>\n  dplyr::distinct(batch,\n"
+                  "    id, .keep_all = TRUE)\nres <- select_rows(tbl)\n")
+        for code in (direct, native):
+            self.assertEqual(distinct_steps(code, _R_TOKEN, 12)[0]["keys"], ["batch", "id"])
+        for code in (direct.replace("TRUE", "FALSE"), direct.replace("batch, id", "everything()"),
+                     direct.replace("distinct(tbl", "distinct(another"), native.replace("read_data()", "group_by(x)"),
+                     native.replace("res <-", "tbl <- fresh()\nres <-"), "# "+direct, '"'+direct+'"'):
+            self.assertEqual(distinct_steps(code, _R_TOKEN), [])
+        paths = [self.repo / name for name in ("one.R", "two.R")]
+        for p in paths:
+            p.write_text(direct)
+            self.read(p)
+        review = self.registry.plot_calls.method_order
+        check = "tbl <- raw_data()\nres <- select_rows(tbl)\n"
+        self.assertFalse(review(self.work, self.work / "local.R", check))
+        paths[1].unlink()
+        self.assertTrue(review(self.work, self.work / "local.R", check))
+        self.assertFalse(review(self.work, self.work / "local.py", check))
+        self.assertFalse(review(self.work, paths[0], check))
+        self.assertFalse(review(self.work, self.work / "visual_audit/trial.R", check))
+
     def test_only_reads_the_requested_excerpt_of_the_current_checkout(self):
         other = self.root / "jobs/elsewhere/_work/repo"
         other.mkdir(parents=True)

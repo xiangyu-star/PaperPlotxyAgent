@@ -50,6 +50,18 @@ def _input(expr: str, start: int) -> str | None:
     return None
 
 
+def _masked(code, token_pattern):
+    def mask(match):
+        value = match[0]
+        if value.startswith("#"):
+            return ""
+        if value.startswith(('"', "'", chr(96))):
+            return "?" + "\n" * value.count("\n")
+        return value
+
+    return token_pattern.sub(mask, code)
+
+
 def filter_order(code: str, token_pattern, start: int = 1) -> dict:
     """Match a single direct fit and adjacent row subset of the same object.
 
@@ -59,15 +71,7 @@ def filter_order(code: str, token_pattern, start: int = 1) -> dict:
     """
     if not (0 < len(code) <= 512_000 and ("rowSums" in code or "rowMeans" in code)):
         return {}
-    def mask(match):
-        value = match[0]
-        if value.startswith("#"):
-            return ""
-        if value.startswith(('"', "'", chr(96))):
-            return "?" + "\n" * value.count("\n")
-        return value
-
-    stripped = token_pattern.sub(mask, code)
+    stripped = _masked(code, token_pattern)
     lines = [(i, v.strip()) for i, v in enumerate(stripped.splitlines(), start) if v.strip()]
     operations, rows = [], []
     for i, (line, value) in enumerate(lines):
@@ -111,3 +115,67 @@ def filter_order(code: str, token_pattern, start: int = 1) -> dict:
         evidence.append({"method": method, "summary": predicate[1], "method_line": lines[at][0],
                          "filter_line": lines[i][0], "filter_order": "before" if i < at else "after"})
     return evidence[0] if len(evidence) == 1 else {}
+
+
+_CONSUMER = re.compile(rf"^(?:{_ID}::)?({_ID})\(\s*({_ID})\s*[,)]")
+_PIPE = re.compile(r"(?:%>%|\|>)\s*$")
+_DISTINCT = re.compile(rf"(?:^|%>%|\|>)\s*(?:dplyr::)?distinct\(\s*"
+                       rf"((?:{_ID}\s*,\s*){{1,7}})\.keep_all\s*=\s*TRUE\s*\)\s*$")
+_DEDUPE = re.compile(r"\b(?:distinct|unique|duplicated|anyDuplicated)\s*\(")
+
+
+def _statements(code, token_pattern, start=1):
+    """Yield short top-level assignments, joining wrapped arguments and R pipelines."""
+    parts, depth, begin = [], 0, start
+    for line, text in enumerate(_masked(code, token_pattern).splitlines(), start):
+        text = text.strip()
+        if not text:
+            continue
+        if not parts:
+            begin = line
+        parts.append(text)
+        depth += text.count("(") - text.count(")")
+        if len(parts) < 48 and (depth > 0 or _PIPE.search(text)):
+            continue
+        value = " ".join(parts)
+        m = _ASSIGN.fullmatch(value) if depth == 0 and len(value) <= 4096 else None
+        yield begin, line, m[1] if m else "", m[2] if m else ""
+        parts, depth = [], 0
+
+
+def distinct_steps(code, token_pattern, start=1):
+    """A named table is reduced on explicit keys and passed directly to a named operation."""
+    if not (0 < len(code) <= 512_000 and "distinct" in code and ".keep_all" in code):
+        return []
+    previous = None
+    found = []
+    for line, last, name, expr in _statements(code, token_pattern, start):
+        if previous and name and (call := _CONSUMER.match(expr)) and call[2] == previous["table"]:
+            if _call_end(expr, 0) == len(expr) and len(found) < 8:
+                found.append({**previous, "consumer": call[1], "consumer_line": line})
+        previous = None
+        if not name or not (key := _DISTINCT.search(expr)) or re.search(r"\b(?:group_by|rowwise)\s*\(", expr):
+            continue
+        fields = [k.strip() for k in key[1].rstrip(", ").split(",")]
+        if key.start() == 0:
+            if not fields or fields.pop(0) != name:
+                continue
+        if fields and len(set(fields)) == len(fields):
+            previous = {"table": name, "keys": fields, "source_lines": [line, last]}
+    return found
+
+
+def unmatched_distinct(code, token_pattern, fact):
+    """Advise only on a matching table and consumer. Never infer how an upstream input was prepared."""
+    if not (0 < len(code) <= 512_000 and fact["table"] in code and fact["consumer"] in code):
+        return None
+    defined = reduced = False
+    for line, _, name, expr in _statements(code, token_pattern):
+        if name == fact["table"]:
+            defined = True
+            reduced |= bool(_DEDUPE.search(expr))
+        if (defined and name and (call := _CONSUMER.match(expr))
+                and (call[1], call[2]) == (fact["consumer"], fact["table"])
+                and _call_end(expr, 0) == len(expr)):
+            return None if reduced else line
+    return None

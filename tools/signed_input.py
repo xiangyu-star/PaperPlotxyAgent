@@ -396,6 +396,73 @@ def _corroborated_subset(tables):
     return result
 
 
+def _selection_hint(tables, margins):
+    """Recognize a full signed selection and a histogram, for planning only.
+
+    A histogram does not identify individual members or authenticate source
+    aliases. Never return names, inferred links or evidence for a visual pass.
+    """
+    lists, histograms = [], []
+    for _, fields, rows in tables:
+        edge = [_one(fields, options) for options in (_ID, _SOURCE, {"direction", "sign"})]
+        summary = [_one(fields, options) for options in
+                   ({"pattern", "dir", "signature", "direction_pattern"}, _COUNT)]
+        if None not in edge:
+            lists.append((edge, fields, rows))
+        if None not in summary and not any(k.casefold() in _ID for k in fields):
+            histograms.append((summary, rows))
+    if len(lists) != 1 or len(histograms) != 1:
+        return {}
+    (j, k), groups = histograms[0]
+    if not 2 <= len(groups) <= 1024:
+        return {}
+    patterns = {}
+    for row in groups:
+        seq = tuple(_SIGN.get(s) for s in row[j].casefold().split("_"))
+        if (len(seq) != len(margins) or None in seq or seq in patterns
+                or not re.fullmatch("[1-9][0-9]{0,4}", row[k])):
+            return {}
+        patterns[seq] = int(row[k])
+    threshold = min(sum(map(abs, v)) for v in patterns)
+    if threshold < 2:
+        return {}
+    (item, source, side), fields, rows = lists[0]
+    vectors, totals = {}, Counter()
+    for row in rows:
+        member, key, sign = row[item], row[source], _side(row[side])
+        if not sign or any(not v or v != v.strip() or v.casefold() in {"na", "null"} for v in (member, key)):
+            return {}
+        vector = vectors.setdefault(member, {})
+        if key in vector:
+            return {}
+        vector[key] = sign
+        totals[key, sign] += 1
+    sources = {k for k, _ in totals}
+    if len(sources) != len(margins) or len(totals) != 2 * len(sources):
+        return {}
+    # When labels differ, only compare uniquely compatible margins. Report
+    # the uncertainty to the planner. Do not supply a mapping to the renderer.
+    keys = []
+    for name, pair in margins.items():
+        matches = [s for s in sources if (totals[s, 1], totals[s, -1]) == pair
+                   and (s == name or (s not in margins and name not in sources))]
+        if len(matches) != 1 or matches[0] in keys:
+            return {}
+        keys.append(matches[0])
+    selected = {m for m, v in vectors.items() if len(v) >= threshold}
+    if (not 12 <= len(selected) <= 5000 or len(selected) == len(vectors)
+            or Counter(tuple(vectors[m].get(s, 0) for s in keys) for m in selected) != patterns):
+        return {}
+    subset = [r for r in rows if r[item] in selected]
+    visible = Counter((r[source], _side(r[side])) for r in subset)
+    ledger = {pair: (total, visible[pair]) for pair, total in totals.items()}
+    result = _long_edges(fields, subset, (keys, ledger))
+    if not result:
+        return {}
+    return {**result[-1], "planning_only": True, "summary_minimum_degree": threshold,
+            "selection_rows": len(rows), "source_aliases_unverified": keys != list(margins)}
+
+
 def paint_counts(identifiers, painted):
     """Count whole draw operations only. This does not imply readable or correctly located text."""
     if not painted or len(painted) > 10000:
@@ -406,7 +473,7 @@ def paint_counts(identifiers, painted):
 
 
 def signed_input(folder: Path, labels=None, *, rays=None, preview=None, pdf=None, expected_edges=None,
-                 painted=None) -> dict:
+                 painted=None, planning=False) -> dict:
     """Abstain on multiple candidate tables or ambiguous directional coding."""
     try:
         tables = list(_tables(folder, display_columns=True, row_limit=20000))
@@ -422,6 +489,9 @@ def signed_input(folder: Path, labels=None, *, rays=None, preview=None, pdf=None
                           if (result := _long_edges(fields, rows, long_counts[0]))]
         else:
             candidates = [v for v in (_corroborated_subset(tables), _sector_matrix(tables)) if v]
+        if (planning and not candidates and counts
+                and all(arg is None for arg in (labels, rays, preview, pdf, expected_edges, painted))):
+            return _selection_hint(tables, counts[0])
         if len(candidates) != 1:
             return {}
         names, signs, keys, diagnostics = candidates[0]
@@ -483,7 +553,7 @@ def prepared_layout(work: Path, family: str, *, before=None, after=None) -> dict
     suitable = [p for p, number in folders.items() if number >= 2 and p in changed]
     if not 1 <= len(suitable) <= 6:
         return {}
-    options = [report for folder in suitable if (report := signed_input(folder))]
+    options = [report for folder in suitable if (report := signed_input(folder, planning=True))]
     if len(options) != 1:
         return {}
     return options[0]
@@ -508,6 +578,13 @@ def layout_options(report: dict, *, trial_only=False) -> str:
         basis = ("The per-item direction vectors match every edge in the order of first appearance in "
                  "the totals table, including absent links. Preserve that track order, not the edge sort. "
                  "Keep the long inputs in _work, then prepare the two literal TSVs for the renderer. ")
+    if report.get("planning_only"):
+        basis = ("Planning hypothesis only. The complete selection agrees with the supplied positive and "
+                 "negative margins. Its entire subset at the reported minimum degree reproduces the pattern "
+                 "histogram. Verify the inclusion rule, group eligibility, identities and order against the "
+                 "source before preparing the two renderer tables. Keep the full counts for the source banks. ")
+        if report.get("source_aliases_unverified"):
+            basis += "Some source names differ. Numerical margins alone cannot identify aliases. Verify them first. "
     first = ("Keep the current implementation. For comparison use only "
              "configure_membership_chords(settings=..., trial_only=true) in the separate trial. "
              if trial_only else

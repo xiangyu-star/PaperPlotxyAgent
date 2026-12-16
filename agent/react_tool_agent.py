@@ -1549,7 +1549,7 @@ def build_default_registry(
                     after = table_stamps(work, panel_folders=bool(family))
                     changed_input = any(p.parent == inputs and snapshot.get(p) != stamp
                                         for p, stamp in after.items())
-                    layout = signed_input(inputs) if changed_input else {}
+                    layout = signed_input(inputs, planning=bool(family)) if changed_input else {}
                     key = "input_layout"
                     if family and not layout and not changed_input:
                         layout = prepared_layout(work, family, before=snapshot, after=after)

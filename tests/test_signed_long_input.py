@@ -29,6 +29,54 @@ class SignedLongInputTests(unittest.TestCase):
             for i, key in enumerate(self.labels) for source in ("ABC" if i < 6 else "AB"))
         self.table.write_text(self.content)
 
+    def test_aggregate_patterns_help_planning_but_never_attest_individual_names(self):
+        self.counts.write_text("comparison,up,down\nX,7,6\nY,6,7\nZ,6,1\n")
+        edges = self.content.replace(",degree,source_width,target_width", "")
+        edges = edges.replace(",3,2,12", "").replace(",2,2,18", "")
+        edges += "only1,A,up\nonly2,B,down\nonly3,C,down\n"
+        self.table.write_text(edges)
+        stats = self.data / "counts.tsv"
+        original = "signature\tn_items\nup_up_up\t6\ndown_down_NA\t6\n"
+        stats.write_text(original)
+        def note():
+            return signed_input(self.data, planning=True)
+        report = note()
+        self.assertEqual(report["input_items"], 12)
+        self.assertEqual(report["selection_rows"], 33)
+        self.assertEqual(report["input_signed_links"], 30)
+        self.assertEqual(report["summary_minimum_degree"], 2)
+        self.assertTrue(report["planning_only"])
+        self.assertTrue(report["source_aliases_unverified"])
+        self.assertFalse(report["directions_cross_checked"])
+        self.assertNotIn("Private", repr(report))
+        self.assertNotIn("only1", repr(report))
+        self.assertIn("cannot identify aliases", layout_options(report))
+        self.assertFalse(signed_input(self.data))
+        for kwargs in ({"labels": self.labels}, {"painted": []}, {"rays": []},
+                       {"expected_edges": {}}, {"pdf": self.table}, {"preview": self.table}):
+            self.assertFalse(signed_input(self.data, planning=True, **kwargs))
+        self.assertFalse(prepared_layout(self.work, "heatmap"))
+        self.assertEqual(prepared_layout(self.work, "chord"), report)
+        self.counts.write_text("comparison,up,down\nA,7,6\nB,6,7\nC,6,1\n")
+        self.assertFalse(note()["source_aliases_unverified"])
+        for text in (original.replace("down_down_NA", "down_NA_down"),
+                     original.replace("down_down_NA", "down_down_unknown"),
+                     original.replace("down_down_NA", "down_NA_NA"),
+                     original + "up_up_up\t1\n", original.replace("\t6", "\t5")):
+            stats.write_text(text)
+            self.assertFalse(note())
+        stats.write_text(original)
+        for text in (edges + "only1,A,down\n", edges.replace("only1,A", "only1,C"),
+                     edges.replace("only3,C", "NA,C"), edges.replace("only2,B,down", "only2,B,none")):
+            self.table.write_text(text)
+            self.assertFalse(note())
+        self.table.write_text(edges)
+        self.counts.write_text("comparison,up,down\nB,7,6\nA,6,7\nC,6,1\n")
+        self.assertFalse(note())
+        self.counts.write_text("comparison,up,down\nX,7,6\nY,6,7\nZ,6,1\n")
+        (self.data / "second.tsv").write_text(original)
+        self.assertFalse(note())
+
     def test_input_widths_use_both_ends_and_all_observed_degrees(self):
         report = signed_input(self.data)
         self.assertEqual(report["items_by_net_sign"], [6, 6])

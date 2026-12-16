@@ -5,7 +5,7 @@ import ast
 from pathlib import Path
 import re
 
-from tools.row_selection import filter_order
+from tools.row_selection import distinct_steps, filter_order, unmatched_distinct
 
 
 # Only compare recognizable plotting APIs. A shared data or utility function
@@ -217,6 +217,7 @@ class PlotCallHistory:
     def __init__(self):
         self._seen = {}
         self._methods = {}
+        self._distinct = {}
         self._row_sorts = {}
         self._pivot_sorts = {}
 
@@ -246,6 +247,11 @@ class PlotCallHistory:
             self._methods[path, order["method_line"]] = (stat.st_mtime_ns, stat.st_size, order)
             if len(self._methods) > 8:
                 self._methods.pop(next(iter(self._methods)))
+        if path.suffix.lower() == ".r":
+            for fact in distinct_steps(excerpt, _R_TOKEN, start):
+                self._distinct[path, fact["consumer_line"]] = (stat.st_mtime_ns, stat.st_size, fact)
+                if len(self._distinct) > 8:
+                    self._distinct.pop(next(iter(self._distinct)))
         if not calls.keys() & _ANCHORS:
             return {}
         self._seen.pop((path, start), None)
@@ -275,8 +281,8 @@ class PlotCallHistory:
         return self._live(self._seen, root, extension)
 
     def method_order(self, work: Path, target: Path, source: str) -> dict:
-        """Point to a reversed computation order. No result or score is inferred."""
-        if not self._methods or target.suffix.lower() != ".r":
+        """Compare preparation steps only for source operations observed in this job."""
+        if not (self._methods or self._distinct) or target.suffix.lower() != ".r":
             return {}
         root = work.resolve()
         if root.name != "_work" or not target.is_relative_to(root) or target.resolve() != target:
@@ -284,6 +290,22 @@ class PlotCallHistory:
         rel = target.relative_to(root)
         if rel.parts[0].startswith("repo") or rel.parts[0] in {"visual_audit", "membership_trial"}:
             return {}
+        checks = self._fit_order(root, source) if self._methods else {}
+        live = list(self._live(self._distinct, root, ".r"))
+        for path, _, fact in live:
+            if sum((other["table"], other["consumer"]) == (fact["table"], fact["consumer"])
+                   for _, _, other in live) > 1:
+                continue
+            if line := unmatched_distinct(source, _R_TOKEN, fact):
+                checks["row_key_check"] = dict(
+                    inspected=path.relative_to(root).as_posix()[:240], observed=fact, current_line=line,
+                    advice="已读源码先按所列字段去重并保留首行，再把该表传给同名函数。"
+                           "当前脚本未识别到这一步。核实上游是否已做等价处理，比较去重前后的行数和抽样背景。"
+                           "若确实遗漏，按源码顺序重算下游结果。不要把相同的去重规则套到其他表。")
+                break
+        return checks
+
+    def _fit_order(self, root, source):
         current = filter_order(source, _R_TOKEN)
         if not current:
             return {}
