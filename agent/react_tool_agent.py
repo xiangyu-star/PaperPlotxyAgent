@@ -2102,7 +2102,7 @@ def build_default_registry(
                     and review.get("reference_extent") in ("complete", "unavailable")
                     and gen_p == _active_case() / "package" / PREVIEW_PNG
                     and ref_p == _active_case() / "package" / REFERENCE_PNG
-                    and out_p == key[0] / "visual_audit" and key[0] not in layout_proofs
+                    and out_p == key[0] / "visual_audit"
                     and isinstance(review.get("text_collision_audit"), dict)
                     and review["text_collision_audit"].get("membership_coverage")):
                 trials = blocked_layout_trials(key[0], bridge.skill_dir, review, _find_rscript(),
@@ -3152,6 +3152,8 @@ def _review_excerpt(content: str) -> str:
         current = trials.get("reviewed_outward_p90_pt")
         before = f" (current {current:g} pt)" if type(current) in (int, float) else ""
         note = " Custom type edits excluded." if trials.get("local_typography_excluded") else ""
+        if trials.get("measured_title_clip"):
+            note += " Narrow titles at unchanged size and canvas."
         lines.append(f"Local type proofs, no links or approval.{note} Rerender and review. "
                      f"Compare p90 extra name distance{before} and letter width: " + _short_review_text(choices, 400))
     allowance = min(1100, 1400 - len("\n".join(lines)))

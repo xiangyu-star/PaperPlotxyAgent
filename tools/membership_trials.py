@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
@@ -32,6 +33,9 @@ z <- read_plot_controls(spec)
 layout <- signed_chord_layout(data$x, c(z$positive_span, z$negative_span),
                               z$group_gap, z$source_gap, z$bearing, data$totals,
                               z$item_weight, data$offsets, spec$bearing_anchor, data$edge_rank)
+if (dir.exists("baseline")) {
+  write_chord_tables("baseline", layout, data, rep(TRUE, nrow(data$x)), z)
+}
 draw <- function(i) {
   p <- read_plot_controls(spec, patch[[i]])
   p$show_links <- FALSE
@@ -83,6 +87,71 @@ def _variants(defaults, fidelity):
     return choices
 
 
+def _title_variants(defaults, audit):
+    """Probe only proven edge clips. Keep the page, physical sizes and sectors fixed."""
+    if not defaults["show_titles"] or not audit.get("clipped_count"):
+        return []
+    def plain(title):
+        return re.sub(r"^([^{}]*)\{([^{}]+)\}(?:\^([^{}]*))?$", r"\1\2\3", title)
+
+    titles = {plain(t) for k in ("positive_titles", "negative_titles") for t in defaults[k]}
+    if not any(isinstance(c, dict) and c.get("text") in titles and isinstance(c.get("edges"), dict)
+               and any(type(v) in (int, float) and math.isfinite(v) and v > 0 for v in c["edges"].values())
+               for c in audit.get("clipped_ink_pt", ())):
+        return []
+    style = int(defaults["title_face"] - 1) % 4
+    choices = []
+    # Test the same weight first, then the other weight of that face.
+    # A compact heading can coexist with regular-width member names.
+    for face in (5 + style, 5 + (style ^ 1)):
+        for mode in dict.fromkeys((defaults["item_layout"], "paired_narrow", "packed")):
+            proposed = {"item_layout": mode, "title_face": face}
+            patch = {k: v for k, v in proposed.items() if v != defaults[k]}
+            if patch:
+                choices.append(patch)
+    return choices
+
+
+def _same_renderer(plot, profile):
+    """A customized reader still needs a separate, full export comparison."""
+    start = "read_membership <- function(root, keys) {"
+    stop = "pack_arc <- function("
+    if any(text.count(boundary) != 1 for text in (plot, profile) for boundary in (start, stop)):
+        return False
+    left, _, body = plot.partition(start)
+    _, sep, right = body.partition(stop)
+    if not sep:
+        return False
+    canonical = profile.partition(start)[2].partition(stop)[0]
+    return backend.same_chord_geometry(left + start + canonical + stop + right, profile)
+
+
+def _display_marks(members, exported):
+    """Allow only ASCII case changes in the scratch copy of the annotation column."""
+    def rows(text):
+        header, *data = text.splitlines()
+        fields = header.split("\t")
+        if len(fields) != len(set(fields)) or not data:
+            raise ValueError("Ambiguous proof columns")
+        items = [row.split("\t") for row in data]
+        if any(len(row) != len(fields) for row in items):
+            raise ValueError("Ambiguous proof rows")
+        return fields.index("item"), fields.index("mark"), items
+
+    key, col, entries = rows(exported)
+    marks = {row[key]: row[col] for row in entries}
+    key, col, records = rows(members)
+    if len(marks) != len(entries) or len(records) != len(entries):
+        raise ValueError("Unequal proof populations")
+    for row in records:
+        value = marks.pop(row[key])
+        if row[col] != value and not (value.isascii() and row[col].isascii()
+                                      and row[col].lower() == value.lower()):
+            raise ValueError("Different label content")
+        row[col] = value
+    return members.splitlines()[0] + "\n" + "".join("\t".join(row) + "\n" for row in records)
+
+
 def _attachment(path, audit, expected):
     """Measure actual name ink relative to the trial's projected baseline.
 
@@ -113,12 +182,16 @@ def _attachment(path, audit, expected):
     return {}
 
 
-def _clean(path: Path, expected: int, narrow: bool):
+def _clean(path: Path, expected: int, narrow: bool, *, narrow_title_pt=None):
     """Reject incomplete measurements, misplaced marks and lost labels."""
-    if narrow:
+    if narrow or narrow_title_pt:
         import pymupdf
         with pymupdf.open(path) as doc:
             if not any("LiberationSansNarrow" in font[3] for font in doc[0].get_fonts()):
+                return None
+            if narrow_title_pt and not any("LiberationSansNarrow" in run["font"]
+                                           and abs(run["size"] - narrow_title_pt) < .01
+                                           for run in doc[0].get_texttrace()):
                 return None
     audit = audit_pdf_text_collisions(path)
     match = audit.get("membership_coverage", {})
@@ -182,10 +255,13 @@ def blocked_layout_trials(work: Path, skill: Path, review: dict, rscript: str, e
         extent = review.get("reference_extent")
         if (not rscript or not review.get("ok") or review.get("verdict") != "NEEDS_REFINEMENT"
                 or extent not in ("complete", "unavailable") or not review.get("blocking_defects")
-                or (attempted is not None and work in attempted)
+                or (attempted is not None and (work, "title_clip") in attempted)
                 or work.name != "_work" or work.resolve(strict=True) != work):
             return {}
         audit = review["text_collision_audit"]
+        repeated = attempted is not None and work in attempted
+        if repeated and (extent != "complete" or not audit.get("clipped_ink_pt")):
+            return {}
         ring = audit.get("radial_capacity", {})
         count = audit["membership_coverage"]["input_items"]
         # A legible but poorly scaled first proof can still fail typography.
@@ -208,7 +284,8 @@ def blocked_layout_trials(work: Path, skill: Path, review: dict, rscript: str, e
         active = work.parent / "package"
         profile = backend.profile_source(skill)
         active_plot = backend._read(active / "plot.R")
-        if not backend.same_chord_geometry(active_plot, profile):
+        verify_exports = not backend.same_chord_geometry(active_plot, profile)
+        if verify_exports and not _same_renderer(active_plot, profile):
             return {}
         # Only the installed code is copied into the temporary process.
         # Local label/mark edits may change the measured clearance. Expose
@@ -228,16 +305,25 @@ def blocked_layout_trials(work: Path, skill: Path, review: dict, rscript: str, e
         # Label clearance can still be tested against this page in isolation.
         fidelity = (review.get("metrics", {}).get("ring_geometry", {}).get("fidelity")
                     if extent == "complete" else None)
-        variants = _variants(defaults, fidelity)
+        title_proofs = _title_variants(defaults, audit) if extent == "complete" else []
+        if repeated and not title_proofs:
+            return {}
+        variants = title_proofs or _variants(defaults, fidelity)
         members = backend._read(active / "example_input/members.tsv")
         if (not primary_matrix(active, members.splitlines()[0].split("\t"))
                 or len(members.splitlines()) != count + 1):
             return {}
+        if verify_exports:
+            baseline = {name: backend._read(active / "example_output" / name, 8 << 20)
+                        for name in ("preview.items.tsv", "preview.sources.tsv", "preview.links.tsv")}
+            members = _display_marks(members, baseline["preview.items.tsv"])
         with tempfile.TemporaryDirectory(dir=work, prefix=".type-proof-") as folder:
             pkg = Path(folder) / "package"
             src, out = pkg / "example_input", pkg / "example_output"
             src.mkdir(parents=True)
             out.mkdir()
+            if verify_exports:
+                (pkg / "baseline").mkdir()
             (src / "members.tsv").write_text(members, encoding="utf8")
             totals = active / "example_input/totals.tsv"
             if totals.exists() or totals.is_symlink():
@@ -252,9 +338,18 @@ def blocked_layout_trials(work: Path, skill: Path, review: dict, rscript: str, e
             (pkg / "profile.R").write_text(profile, encoding="utf8")
             (pkg / "proof.R").write_text(_PROOF, encoding="utf8")
             if attempted is not None:
-                attempted.add(work)  # Only a real proof uses this case's single attempt.
+                # A subsequent revision can introduce a first measured title
+                # clip. Allow one separate proof for that specific failure.
+                attempted.add(work)
+                if title_proofs:
+                    attempted.add((work, "title_clip"))
             result = run_script([rscript, "--vanilla", "proof.R"], timeout=30, cwd=str(pkg), env=env)
             if result.returncode:
+                return {}
+            # A local reader may do more than restyle text. Require exact
+            # current rows, coordinates, flags and order from installed code.
+            if verify_exports and any(backend._read(pkg / "baseline" / name, 8 << 20) != text
+                                      for name, text in baseline.items()):
                 return {}
             options = []
             for i, patch in enumerate(variants, 1):
@@ -270,7 +365,9 @@ def blocked_layout_trials(work: Path, skill: Path, review: dict, rscript: str, e
                 (pkg / "backend_contract.json").write_text(
                     json.dumps({**settings, "parameters": current}, allow_nan=False), encoding="utf8")
                 mode = patch.get("item_layout", defaults["item_layout"])
-                evidence = _clean(proof, count, mode == "paired_narrow")
+                narrow_title = patch.get("title_face", defaults["title_face"]) > 4
+                evidence = _clean(proof, count, mode == "paired_narrow",
+                                  narrow_title_pt=defaults["title_pt"] if narrow_title else None)
                 if evidence:
                     options.append({"changes": patch, **evidence})
             if not options:
@@ -279,6 +376,8 @@ def blocked_layout_trials(work: Path, skill: Path, review: dict, rscript: str, e
             measured = ({"reviewed_outward_p90_pt": distance}
                         if type(distance) in (int, float) and math.isfinite(distance) and distance >= 0 else {})
             return {"tested": len(variants), "clean_layouts": len(options), **measured,
+                    "measured_title_clip": bool(title_proofs),
+                    "reader_exports_reproduced": verify_exports,
                     "options": _shortlist(options, defaults), "local_typography_excluded": custom_type,
                     "scope": "Temporary text proofs only, with links omitted. Fixed data, weights, layout angles and page "
                              "size. Installed renderer only. Local type edits are absent from these proofs. "

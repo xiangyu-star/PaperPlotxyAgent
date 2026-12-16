@@ -14,7 +14,8 @@ from unittest.mock import patch
 from agent.react_tool_agent import _review_excerpt
 from scripts.blind_trial import SKILL
 from tools import membership_plot as profile
-from tools.membership_trials import blocked_layout_trials, _variants, _clean, _shortlist
+from tools.membership_trials import (blocked_layout_trials, _variants, _clean, _shortlist, _title_variants,
+                                     _same_renderer, _display_marks)
 
 
 LIB = Path(__file__).resolve().parents[1] / SKILL
@@ -149,6 +150,86 @@ class LayoutProofs(unittest.TestCase):
         self.assertIs(_shortlist([compact, close], self.defaults)[0], close)
         unknown = dict(missing, outward_p90_pt=float("nan"))
         self.assertIs(_shortlist([unknown, regular], self.defaults)[0], regular)
+
+    def test_confirmed_clipped_heading_has_one_fixed_scale_trial_after_the_initial_proof(self):
+        audit = self.review["text_collision_audit"]
+        used = {self.work}
+        before = self.snapshot()
+
+        def test():
+            return blocked_layout_trials(self.work, LIB, self.review, "Rscript", {}, attempted=used)
+
+        def inspect(cmd, **kwargs):
+            variants = json.loads((Path(kwargs["cwd"]) / "variants.json").read_text())
+            self.assertTrue(1 <= len(variants) <= 6)
+            self.assertEqual({p["title_face"] for p in variants}, {5, 6})
+            self.assertTrue(any("item_layout" not in p for p in variants))
+            for option in variants:
+                self.assertLessEqual(set(option), {"item_layout", "title_face"})
+            raise subprocess.TimeoutExpired("proof", 1)
+
+        with patch("tools.membership_trials.run_script", side_effect=inspect) as run:
+            for text, overflow in (("Name15", 2), ("High A+", 0), ("Low C", False)):
+                audit["clipped_ink_pt"] = [{"text": text, "edges": {"top": overflow}}]
+                self.assertFalse(test())
+            audit["clipped_ink_pt"] = [{"text": "High A+", "edges": {"top": .25}}]
+            self.review["reference_extent"] = "unavailable"
+            self.assertFalse(test())
+            run.assert_not_called()
+            self.review["reference_extent"] = "complete"
+            self.assertFalse(test())
+            self.assertFalse(test())
+            run.assert_called_once()
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(used, {self.work, (self.work, "title_clip")})
+
+    def test_heading_options_preserve_style_and_avoid_identity_edits(self):
+        proof = {"clipped_count": 1, "clipped_ink_pt": [{"text": "Low B", "edges": {"bottom": .4}}]}
+        defaults = dict(self.defaults, title_face=4)
+        self.assertEqual(_title_variants(defaults, proof)[0], {"title_face": 8})
+        self.assertEqual(_title_variants(dict(defaults, show_titles=False), proof), [])
+        self.assertEqual(_title_variants(defaults, dict(proof, clipped_count=0)), [])
+        opts = _title_variants(dict(defaults, title_face=8), proof)
+        self.assertTrue(all(opts))
+        self.assertIn({"title_face": 7}, opts)
+
+    def test_reader_difference_can_only_supply_the_display_case_of_existing_marks(self):
+        source = "item\tX\tmark\nx\t1\tlow\ny\t-1\t*\n"
+        exported = "mark\titem\n*\ty\nLOW\tx\n"
+        self.assertEqual(_display_marks(source, exported), source.replace("low", "LOW"))
+        for bad in (exported.replace("LOW", "high"), exported.replace("*", "**"),
+                    exported.replace("LOW", "ℒow"), exported.replace("\ty", "\tx"),
+                    exported.replace("mark", "other"), exported + "LOW\tt\n"):
+            with self.assertRaises(ValueError):
+                _display_marks(source, bad)
+        canonical = profile.profile_source(LIB)
+        reader = canonical.replace('  z <- read_tab("members.tsv")', '  stop("local code")')
+        self.assertFalse(profile.same_chord_geometry(reader, canonical))
+        self.assertTrue(_same_renderer(reader, canonical))
+        self.assertFalse(_same_renderer(reader.replace("radius <- min(size)", "radius <- 1"), canonical))
+        self.assertFalse(_same_renderer(reader + "pack_arc <- function() 1", canonical))
+
+    @unittest.skipUnless(shutil.which("Rscript") and importlib.util.find_spec("pymupdf"), "R and PDF required")
+    def test_modified_reader_must_reproduce_every_layout_table_before_proposing_text(self):
+        profile.prepare(self.pkg, LIB, changes={"body_radius": .322})
+        result = subprocess.run(["Rscript", "--vanilla", "main.R"], cwd=self.pkg, capture_output=True, timeout=50)
+        self.assertEqual(result.returncode, 0, result.stderr[:400])
+        plot = self.pkg / "plot.R"
+        plot.write_text(plot.read_text("utf8").replace('  z <- read_tab("members.tsv")', '  stop("never execute")'),
+                        encoding="utf8")
+        members = self.pkg / "example_input/members.tsv"
+        members.write_text(members.read_text("utf8").replace("\tNS", "\tns"), encoding="utf8")
+        self.review["text_collision_audit"]["clipped_ink_pt"] = [{"text": "High A+", "edges": {"top": 1.}}]
+        before = self.snapshot()
+        clean = self.check()
+        self.assertTrue(clean.get("reader_exports_reproduced"))
+        self.assertTrue(clean["measured_title_clip"])
+        self.assertTrue(all(o["changes"]["title_face"] in (5, 6) for o in clean["options"]))
+        self.assertEqual(self.snapshot(), before)
+        links = self.pkg / "example_output/preview.links.tsv"
+        links.write_text(links.read_text("utf8").replace("TRUE", "FALSE", 1), encoding="utf8")
+        self.assertFalse(self.check())
+        self.assertEqual(list(self.work.iterdir()), [])
 
     def test_missing_blocked_annotation_layer_does_not_consume_the_layout_attempt(self):
         review = {**self.review, "blocking_defects": [{"category": "annotations_and_significance"}]}

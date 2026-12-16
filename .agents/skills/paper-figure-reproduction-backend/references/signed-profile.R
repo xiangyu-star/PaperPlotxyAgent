@@ -548,7 +548,12 @@ plot_signed_layout <- function(layout, data, p, palette, titles) {
     }
     if (!p$show_titles) next
     heading_r <- heading_r + p$title_pad_pt
-    headings <- lapply(titles[s$source[bank]], heading_runs, pt = p$title_pt, face = p$title_face)
+    # Preserve the physical type size. Use the same face for measuring and
+    # drawing all runs in a heading, including any raised suffix.
+    narrow_title <- p$title_face > 4L
+    if (narrow_title) par(family = "Liberation Sans Narrow")
+    title_style <- if (narrow_title) p$title_face - 4L else p$title_face
+    headings <- lapply(titles[s$source[bank]], heading_runs, pt = p$title_pt, face = title_style)
     heights <- vapply(headings, function(x) x$height, numeric(1))
     half <- angle_pad(heights + p$title_space_pt, heading_r)
     ideal <- bearing_on_page((start[bank] + end[bank]) / 2) + p$title_shift_deg
@@ -579,6 +584,7 @@ plot_signed_layout <- function(layout, data, p, palette, titles) {
       }
       paint_heading(headings[[j]], centers[j], distances[j], p$title_color, p$title_upright)
     }
+    if (narrow_title) par(family = p$font_family)
   }
   invisible(drawn)
 }

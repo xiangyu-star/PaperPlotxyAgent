@@ -218,7 +218,8 @@ def _parameters(settings):
     add("show_titles", True, "Show source names", "显示来源标题")
     add("title_color", "#151515", "Source title color", "来源标题颜色")
     add("title_pt", 6., "Source title size in pt", "来源标题字号，单位为 pt", point)
-    add("title_face", 1, "Source title font face", "来源标题字形样式", face)
+    add("title_face", 1, "Title style 1–4 (plain, bold, italic, bold italic) or 5–8 in Liberation Sans Narrow",
+        "来源标题样式，1 至 4 为常规、粗体、斜体、粗斜体，5 至 8 使用对应的 Liberation Sans Narrow 窄体", (1, 8))
     add("title_upright", False, "Turn left-side titles toward the reader", "自动翻转左侧标题的阅读方向")
     add("title_pad_pt", 2., "Clearance after the longest tick label in pt", "标题与刻度文字的最小间距，单位为 pt", pt)
     add("title_space_pt", 1., "Extra clearance between neighboring titles in pt", "相邻标题的最小附加间距，单位为 pt", pt)

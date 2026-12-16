@@ -551,7 +551,8 @@ y <- withCallingHandlers(render_membership(".", list(item_layout="aligned")),
                            invokeRestart("muffleWarning")
                          })
 x <- render_membership(".")
-z <- render_membership(".", list(item_layout="paired_narrow", item_pt=4.95, item_row_gap_pt=1.2))
+z <- render_membership(".", list(item_layout="paired_narrow", item_pt=4.95, item_row_gap_pt=1.2,
+                                 title_face=6L))
 stopifnot(identical(x$labels,z$labels), identical(x$layout,z$layout))
 stopifnot(nrow(x$layout$edge) == 720L, length(x$labels) == 360L, all(x$labels))
 stopifnot(any(grepl("Single-row layout",advice,fixed=TRUE)), identical(x$labels, y$labels))
