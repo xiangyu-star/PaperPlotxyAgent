@@ -760,6 +760,13 @@ def prepare(package: Path, skill: Path, settings=None, changes=None):
             "check": "Verify the subject labels in the source. A superscript may denote group identity "
                      "independently of the direction. Preserve a documented change of group."}
     _install(package, output)
+    from tools.membership_evidence import unbound_style_fields
+    if unused := unbound_style_fields(package):
+        checks["unbound_style_candidates"] = unused
+        checks["style_check"] = (
+            "The named optional field is missing. The indicated 1-based column in members.tsv has "
+            "compatible values but is not bound to that style by the standard renderer. Check its meaning "
+            "and the final source filters before deriving emphasis or mark. Do not rename it by shape alone.")
     return {"ok": True, "parameter_count": len(params), "angular_scale": scale,
             **checks,
             "inputs": contract["routine_input"], "outputs": _OUTPUTS,

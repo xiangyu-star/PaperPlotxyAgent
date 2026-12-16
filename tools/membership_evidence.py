@@ -106,6 +106,61 @@ def _label_key(text):
     return text.strip().replace("\u2212", "-")
 
 
+def unbound_style_fields(package: Path, tables=None) -> dict:
+    """Locate unused columns by shape. Their meaning is for the planner to verify.
+
+    An auxiliary selection flag may precede another source-defined filter.
+    Never rename it, treat it as a final style, or send its values to review.
+    """
+    try:
+        spec = _specification(package)
+        if tables is None:
+            tables = _tables(package / "example_input")
+        fields, rows = next((f, r) for name, f, r in tables if name == "members.tsv")
+        if not primary_matrix(package, fields):
+            return {}
+        keys = spec["source_keys"]
+        binding, = (r for r in spec["routine_input"] if r.get("role") == "signed_membership")
+        optional = binding["optional_columns"]
+        expected = {"emphasis", "mark", *("rank." + key for key in keys)}
+        if (not isinstance(optional, list) or len(optional) != len(expected) or set(optional) != expected
+                or len(set(keys)) != len(keys) or set(keys) & {"item", *expected}):
+            return {}
+        p = {r["name"]: r["default"] for r in spec["parameters"]}
+        if len(p) != len(spec["parameters"]):
+            return {}
+        flags = ("emphasis" not in fields and p.get("emphasize") is True
+                 and p.get("label_mode") in ("all", "fit", "emphasis"))
+        symbols = "mark" not in fields and p.get("show_marks") is True
+        if not (flags or symbols):
+            return {}
+        bound = {"item", *keys, *expected}
+        columns = [i for i, name in enumerate(fields) if name in bound]
+        if (len(columns) == len(fields) or any(k.startswith("rank.") and k not in expected for k in fields)
+                or not _matrix([fields[i] for i in columns], [[r[i] for i in columns] for r in rows])):
+            return {}
+        result = {}
+        for j, key in enumerate(fields):
+            if key in bound:
+                continue
+            values = [r[j] for r in rows]
+            if flags and set(values) == {"0", "1"}:
+                result.setdefault("emphasis", []).append({"column_1based": j + 1, "ones": values.count("1")})
+            if symbols and any(values) and all(not v or _MARK.fullmatch(v) for v in values):
+                groups = {}
+                for row, value in zip(rows, values):
+                    signature = tuple(row[1:1 + len(keys)])
+                    if groups.setdefault(signature, value) != value:
+                        break
+                else:
+                    if len(groups) >= 2:
+                        result.setdefault("mark", []).append({"column_1based": j + 1,
+                                                             "marked_groups": sum(bool(v) for v in groups.values())})
+        return {role: matches[0] for role, matches in result.items() if len(matches) == 1}
+    except (OSError, ValueError, TypeError, KeyError, IndexError, StopIteration, RuntimeError, RecursionError):
+        return {}
+
+
 def _label_styles(package, inputs, painted):
     """Check unique PDF fills against the *current* matrix and default style map.
 
@@ -437,6 +492,7 @@ def membership_evidence(pdf: Path, labels: list[str], *, runs=None, center=None,
         candidates = []
         matrix = None
         inputs = list(_tables(package / "example_input"))
+        original_inputs = inputs.copy()
         bound_matrix, extra = _active_inputs(package, inputs)
         for name, fields, rows in inputs:
             if name == "members.tsv":
@@ -470,6 +526,8 @@ def membership_evidence(pdf: Path, labels: list[str], *, runs=None, center=None,
         summary = _summarize(edges, marks, actual, labels, export_marks, painted)
         if summary and extra:
             summary["non_rendering_columns_in_matrix"] = extra
+            if exact and (unused := unbound_style_fields(package, original_inputs)):
+                summary["unbound_style_candidates"] = unused
         if summary and exact and bound_matrix and painted:
             try:
                 styles = _label_styles(package, inputs, painted)

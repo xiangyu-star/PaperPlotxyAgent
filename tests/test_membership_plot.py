@@ -46,6 +46,37 @@ class MembershipTest(unittest.TestCase):
     def change(self, **values):
         return renderer.prepare(self.folder, LIBRARY, changes=values)
 
+    def test_missing_optional_styles_report_one_candidate_without_binding_it(self):
+        path = self.folder / "example_input/members.tsv"
+        initial = ("item\tA\tB\tC\tPrivateFlag\tPrivateAnnotation\n"
+                   "PrivateOne\t1\t-1\t0\t1\tNS\nPrivateTwo\t1\t-1\t0\t0\tNS\n"
+                   "PrivateThree\t1\t1\t1\t1\t***\n")
+        path.write_text(initial, encoding="utf8")
+        result = self.create()
+        self.assertEqual(result["unbound_style_candidates"], {
+            "emphasis": {"column_1based": 5, "ones": 2},
+            "mark": {"column_1based": 6, "marked_groups": 2}})
+        self.assertIn("final source filters", result["style_check"])
+        self.assertNotIn("Private", repr(result))
+        self.assertEqual(path.read_text(encoding="utf8"), initial)
+        self.assertNotIn("PrivateFlag", self.contract.read_text(encoding="utf8"))
+        self.assertNotIn("unbound_style_candidates", self.change(emphasize=False, show_marks=False))
+        path.write_text(initial.replace("PrivateFlag", "emphasis").replace("PrivateAnnotation", "mark"))
+        self.assertNotIn("unbound_style_candidates", self.change(emphasize=True, show_marks=True))
+
+    def test_style_candidates_abstain_on_ambiguous_or_invalid_data(self):
+        path = self.folder / "example_input/members.tsv"
+        self.create()
+        rows = ("item\tA\tB\tC\tone\ttwo\tthree\n"
+                "x\t1\t-1\t0\t1\t0\tNS\ny\t1\t-1\t0\t0\t1\t**\nz\t1\t1\t1\t0\t0\t***\n")
+        # Two binary columns, and conflicting marks within one group.
+        for data in (rows, rows.replace("two", "rank.D"),
+                     rows.replace("\t-1\t", "\tNA\t", 1).replace("two", "emphasis"),
+                     rows.replace("one", "emphasis").replace("three", "mark"),
+                     rows.replace("0\t0\t1\t**", "0\t0\t1\tNS").replace("\nz\t", "\nx\t")):
+            path.write_text(data)
+            self.assertNotIn("unbound_style_candidates", self.change(item_pt=5))
+
     def test_installs_matching_defaults_and_conditional_layers(self):
         report = self.create()
         self.assertTrue(report["ok"])

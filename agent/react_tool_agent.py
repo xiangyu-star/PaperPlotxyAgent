@@ -1447,9 +1447,15 @@ def build_default_registry(
             if not result.get("available"):
                 return {"available": False}
             edge = edge_overflow(result)
+            candidates = (result.get("membership_coverage") or {}).get("unbound_style_candidates")
             return {
                 "available": True,
                 "total_labels": result.get("total_labels"),
+                **({"input_field_check": {
+                    "candidates": candidates,
+                    "check": "标准绘图输入中缺少对应的可选列。核对 members.tsv 所示列及作者最终筛选条件。"
+                             "先确认实际读取的字段，再调整颜色和字重。勿仅按取值自动改列名。"
+                }} if candidates else {}),
                 **({"edge_repair": edge, "edge_advice": _edge_advice(edge)} if edge else {}),
                 **({"near_edge_ink_pt": result["near_edge_ink_pt"],
                     "edge_note": "字形距页边不足 0.5 pt，未测到越界。对照原图留白，等效试排可优先选边距稍宽的一份。"}

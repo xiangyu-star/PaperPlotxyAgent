@@ -878,6 +878,12 @@ def critique_figure_pair(
                     "conversion of text angles, never credit the hypothetical positions to this page. "
                     "A missing fit is inconclusive. A larger nested_selection_rows table is a candidate "
                     "selection set; it does not establish the upstream method.")
+            if text_audit["membership_coverage"].get("unbound_style_candidates"):
+                user_prompt += (
+                    "\nunbound_style_candidates identifies a missing optional matrix field and another "
+                    "column with compatible values. This alone is not a defect. If the reference shows a "
+                    "missing visual layer, check the final source rule and the field actually read by "
+                    "the renderer. A candidate flag may still require filtering. Never infer a mapping by shape.")
             if text_audit["membership_coverage"].get("pdf_label_styles"):
                 user_prompt += (
                     "\npdf_label_styles compares isolated name fills in the PDF to the current matrix and "

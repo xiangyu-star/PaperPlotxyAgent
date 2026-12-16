@@ -115,6 +115,33 @@ class MembershipEvidenceTests(unittest.TestCase):
         path.unlink()
         self.assertIsNone(check(runs))
 
+    def test_unbound_auxiliary_styles_only_surface_on_a_verified_membership_join(self):
+        table = self.items.read_text().replace("emphasis", "PrivateSelection").replace("mark", "PrivateLabels")
+        table = table.replace("\t0\tNS", "\t1\tNS", 1)
+        self.items.write_text(table)
+        contract = self.inputs.parent / "backend_contract.json"
+        binding = {"path": "example_input/members.tsv", "role": "signed_membership",
+                   "required": True, "columns": ["item", "A", "B"],
+                   "optional_columns": ["emphasis", "mark", "rank.A", "rank.B"]}
+        defaults = {"emphasize": True, "show_marks": True, "label_mode": "all"}
+        spec = {"source_keys": ["A", "B"], "routine_input": [binding],
+                "parameters": [{"name": k, "default": v} for k, v in defaults.items()]}
+        contract.write_text(json.dumps(spec))
+        result = membership_evidence(self.pdf, self.names)
+        self.assertNotIn("Private", repr(result))
+        self.assertEqual(result["unbound_style_candidates"], {
+            "emphasis": {"column_1based": 4, "ones": 1},
+            "mark": {"column_1based": 5, "marked_groups": 2}})
+        self.assertNotIn("input_marked_patterns", result)
+        for change in ({"source_keys": ["B", "A"]}, {"parameters": spec["parameters"] * 2},
+                       {"routine_input": [dict(binding, optional_columns=["mark", "PrivateSelection"])]}):
+            contract.write_text(json.dumps({**spec, **change}))
+            self.assertNotIn("unbound_style_candidates", membership_evidence(self.pdf, self.names))
+        contract.write_text(json.dumps(spec))
+        self.edges.write_text(self.edges.read_text().replace("A\t1", "A\t-1", 1))
+        self.assertNotIn("unbound_style_candidates", membership_evidence(self.pdf, self.names))
+        self.assertEqual(self.items.read_text(), table)
+
     def test_named_sources_ignore_auxiliary_columns_but_never_invalid_ranks_or_signs(self):
         contract = self.inputs.parent / "backend_contract.json"
         binding = {"path": "example_input/members.tsv", "role": "signed_membership",
