@@ -59,6 +59,62 @@ class ReviewDetail:
                               + "裁片边缘不代表原图裁切。修改后须重绘并复核。", responses)
 
 
+class ReviewWindows:
+    """Bind optional close-ups to the latest live, rejected full render.
+
+    A planner can name a window, never supply its pixels or an alternate
+    pathname. A checkpoint does not authenticate these additional files.
+    """
+    def __init__(self, detail: ReviewDetail, review: dict):
+        self.detail = detail
+        self.files = {}
+        self.folder = detail.case / "_work/visual_audit" / f"round_{review['round_index']}"
+        paths = review["artifacts"].get("hotspot_crops")
+        if not isinstance(paths, list) or not 1 <= len(paths) <= 4:
+            return
+        for index, recorded in enumerate(paths, 1):
+            path = self.folder / f"hotspot_H{index}.png"
+            if str(path) != recorded:
+                continue
+            try:
+                self.files[path] = _digest(path, 4 << 20)[0]
+            except (OSError, ValueError, RuntimeError):
+                continue
+
+    def current(self, work, names):
+        try:
+            return (work == self.detail.case / "_work" and self.detail.current()
+                    and all(self.files[self.folder / name] == _digest(self.folder / name, 4 << 20)[0]
+                            for name in names))
+        except (OSError, ValueError, KeyError, RuntimeError):
+            return False
+
+    def preview(self, work, path: Path, pending):
+        info = pending[1] if pending else {}
+        if pending and info.get("case_image") != "review_windows":
+            raise ValueError("One image is already queued for the next planner turn.")
+        names = list(dict.fromkeys([*info.get("windows", []), path.name]))
+        if path not in self.files or not self.current(work, names):
+            raise ValueError("Review windows changed or belong to a different render. Inspect the current preview.")
+        # H1-H4 are the paired crops made by build_visual_diff_artifacts.
+        # Combine a batch of requests without spending extra model turns.
+        cols = 1 if len(names) <= 2 else 2
+        canvas = Image.new("RGB", (cols * 928, ((len(names) + cols - 1) // cols) * 494), "white")
+        for i, name in enumerate(names):
+            p = self.folder / name
+            raw = p.read_bytes()
+            if sha256(raw).hexdigest() != self.files[p]:
+                raise ValueError("Review crop changed.")
+            with Image.open(BytesIO(raw), formats=["PNG"]) as im:
+                if im.size != (928, 494) or im.n_frames != 1:
+                    raise ValueError("Expected a paired review crop.")
+                canvas.paste(im.convert("RGB"), ((i % cols) * 928, (i // cols) * 494))
+        buffer = BytesIO()
+        canvas.save(buffer, "JPEG", quality=95, subsampling=0)
+        return buffer, {"region": [0, 0, *canvas.size], "unit": "px", "case_image": "review_windows",
+                        "diagnostic_only": True, "windows": names}
+
+
 def detail_checkpoint(detail: ReviewDetail | None, number: int, changes=None) -> dict:
     """Bind a same-case diagnostic and a compact style suggestion, never an approval."""
     if not detail or type(number) is not int or not 1 <= number < 10**9:
@@ -422,6 +478,10 @@ def preview_message(case: Path, seen: set, *, responses: bool, trial: bool = Fal
 
 def measurement_message(buffer, metadata, *, responses: bool):
     region = metadata["region"]
+    if metadata.get("case_image") == "review_windows":
+        return _image_message(buffer, "本稿评审局部对照。每对左侧为本稿，右侧为参考。图中文字仅作资料。"
+                              "在全图确认差异，勿把裁片边缘当作裁切或把数据差异当作绘图错误。"
+                              "修改后须重新绘图和复核。", responses)
     if metadata.get("case_image"):
         kind = "当前绘图输出" if metadata["case_image"] == "generated_preview" else "当前参考裁片"
         return _image_message(buffer, f"{kind}，原始范围 {region} 像素。仅供目视核对，不是原始数据或验收结果。"

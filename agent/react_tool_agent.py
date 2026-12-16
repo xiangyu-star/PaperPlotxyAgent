@@ -61,7 +61,7 @@ from tools.repo_checkout import checkout, checkout_info
 from tools.repo_scanner import figure_filename_token, figure_key, find_figure, scan_repository
 from tools.planner_view import (checkpoint_overviews, detail_checkpoint, downloaded_overview, drawing_overview, measurement_message,
                                 prepare_source_panel, preview_message, reference_message, review_detail,
-                                resume_detail, source_panel_message, unique_overview)
+                                resume_detail, ReviewWindows, source_panel_message, unique_overview)
 from tools.source_document import prepare_source_pdf
 from tools.published_panel import LABEL_FIELDS, measure_panel, pdf_labels
 from tools.parameter_bindings import r_lookup_hints
@@ -203,6 +203,7 @@ class ToolRegistry:
         self.figure_scope = ""
         self.allow_published_geometry = False
         self.measurement_preview = None
+        self.review_windows = None
         self.r_library: Path | None = None
         self._paper_evidence: dict[tuple, dict] = {}
         self.resolved_citation: dict[str, str] = {}
@@ -792,6 +793,14 @@ def build_default_registry(
             if _preview_disabled():
                 return {"ok": False, "error": "The planner cannot accept images in this session.",
                         "next_action": "Use the source dimensions and caption. Check the saved crop in visual review."}
+            windows = registry.review_windows
+            if windows and p in windows.files:
+                try:
+                    registry.measurement_preview = windows.preview(registry.active_work, p, registry.measurement_preview)
+                except (OSError, ValueError, RuntimeError, SyntaxError) as exc:
+                    return {"ok": False, "error": str(exc)}
+                return {"ok": True, **registry.measurement_preview[1],
+                        "note": "Selected review crops queued as one diagnostic image. No new review."}
             if registry.measurement_preview:
                 return {"ok": False, "error": "One image is already queued for the next planner turn."}
             if (registry.active_work.resolve().parent.parent == jobs_root and
@@ -2393,8 +2402,9 @@ def build_default_registry(
 
     registry.register(
         name="read_local_file",
-        description=("Read up to 500 lines from a local code/README/data file. For an unchanged PNG/JPEG "
-                     "downloaded in this case or recorded at its discovery checkpoint, show one image next turn."),
+        description=("Read up to 500 lines from a local code/README/data file. Show one current preview, reference "
+                     "or verified case download next turn. H1–H4 crops from the current rejected visual review "
+                     "can be requested together before editing the drawing."),
         parameters={
             "type": "object",
             "properties": {
@@ -3597,6 +3607,10 @@ class ReActToolAgent:
         if budget and isinstance(self.provider, OpenAIProvider) and kwargs.get("tools") and kwargs.get("tool_choice") != "none":
             kwargs["staged_planning"] = True
         measurement = self.registry.measurement_preview if isinstance(self.registry, ToolRegistry) else None
+        if measurement and measurement[1].get("case_image") == "review_windows":
+            windows = self.registry.review_windows
+            if not windows or not windows.current(self.registry.active_work, measurement[1]["windows"]):
+                self.registry.measurement_preview = measurement = None
         if (measurement and isinstance(self.provider, OpenAIProvider)
                 and getattr(self.provider, "usage", {}).get("preview_disabled")):
             self.registry.measurement_preview = measurement = None
@@ -3777,6 +3791,10 @@ class ReActToolAgent:
 
     def _remember_review(self, review: dict) -> None:
         self._pending_detail = review_detail(self._case, review)
+        if isinstance(self.registry, ToolRegistry):
+            self.registry.review_windows = ReviewWindows(self._pending_detail, review) if self._pending_detail else None
+            if self.registry.measurement_preview and self.registry.measurement_preview[1].get("case_image") == "review_windows":
+                self.registry.measurement_preview = None
         self._repair_checkpoint = detail_checkpoint(self._pending_detail, review.get("round_index"),
                                                     _layout_proof_changes(review))
 
@@ -4510,6 +4528,7 @@ class ReActToolAgent:
             for stage_name, step_budget, prompt in stage_specs:
                 if isinstance(self.registry, ToolRegistry):
                     self.registry.measurement_preview = None
+                    self.registry.review_windows = None
                     discovery = stages_summary.get("stage1_discovery", {})
                     status_match = STATUS_PATTERN.search(discovery.get("answer_excerpt", ""))
                     if discovery.get("status") == "completed" and status_match:
@@ -4798,6 +4817,7 @@ class ReActToolAgent:
                 self.registry.figure_id = ""
                 self.registry.figure_scope = ""
                 self.registry.measurement_preview = None
+                self.registry.review_windows = None
                 self.registry.allow_published_geometry = False
                 self.registry.r_library = None
                 self.registry.reference_package = ""

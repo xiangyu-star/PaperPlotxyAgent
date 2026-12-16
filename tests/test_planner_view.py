@@ -71,6 +71,63 @@ class PlannerViewTests(unittest.TestCase):
             review["artifacts"][name] = str(path)
         return review
 
+    @patch("providers.openai_provider.requests.post")
+    def test_requested_review_windows_are_current_bound_and_sent_as_one_image(self, post):
+        post.return_value = reply()
+        root = self.case.parent.resolve()
+        skill = root / ".agents/skills/paper-figure-reproduction-backend"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").touch()
+        case = root / "jobs/demo"
+        case.parent.mkdir()
+        self.case.rename(case)
+        self.gen, self.ref = [case / p.relative_to(self.case) for p in (self.gen, self.ref)]
+        self.case = self.agent._case = case
+        reg = self.agent.registry = build_default_registry(root, provider=self.agent.provider)
+        reg.active_work = case / "_work"
+        review = self.blocked_detail()
+        folder = reg.active_work / "visual_audit/round_1"
+        crops = [folder / f"hotspot_H{i}.png" for i in range(1, 5)]
+        for p, color in zip(crops, ("red", "green", "blue", "yellow")):
+            Image.new("RGB", (928, 494), color).save(p)
+        review["artifacts"]["hotspot_crops"] = list(map(str, crops))
+        read = lambda p: json.loads(reg.execute("read_local_file", {"file_path": str(p)}))
+        self.assertFalse(read(crops[0])["ok"])
+        self.agent._remember_review(review)
+        self.assertTrue(read(crops[1])["diagnostic_only"])
+        self.assertTrue(read(crops[1])["ok"])
+        answer = read(crops[3])
+        self.assertEqual(answer["windows"], ["hotspot_H2.png", "hotspot_H4.png"])
+        self.assertEqual(answer["region"], [0, 0, 928, 988])
+        with Image.open(BytesIO(reg.measurement_preview[0].getvalue())) as sheet:
+            self.assertGreater(sheet.getpixel((40, 100))[1], 115)
+            self.assertGreater(sheet.getpixel((40, 600))[0], 240)
+        self.assertFalse(read(self.ref)["ok"])
+        self.plan()
+        self.assertEqual(str(post.call_args.kwargs["json"]).count("data:image/jpeg"), 1)
+        self.assertIsNone(reg.measurement_preview)
+        self.assertEqual(self.agent._budget.events[-1]["event"], "review_windows")
+        self.assertFalse(reg.image_downloads or reg.resume_images)
+
+        self.assertTrue(read(self.ref)["ok"])
+        self.assertFalse(read(crops[0])["ok"])
+        self.assertEqual(reg.measurement_preview[1]["case_image"], "reference_crop")
+        reg.measurement_preview = None
+        self.assertTrue(read(crops[0])["ok"])
+        Image.new("RGB", (928, 494), "white").save(crops[0])
+        self.assertFalse(read(crops[0])["ok"])
+        self.plan()
+        self.assertNotEqual(self.agent._budget.events[-1]["event"], "review_windows")
+        self.assertTrue(read(crops[2])["ok"])
+        (case / "package/example_input/file.tsv").write_text("edited")
+        self.assertFalse(read(crops[3])["ok"])
+        self.plan()
+        self.assertIsNone(reg.measurement_preview)
+        self.assertNotIn("data:image/jpeg", str(post.call_args.kwargs["json"]))
+        self.agent._remember_review({**review, "verdict": "PASS"})
+        self.assertIsNone(reg.review_windows)
+        self.assertFalse(read(crops[1])["ok"])
+
     def test_interrupted_repair_keeps_a_bound_detail_and_no_user_text_or_approval(self):
         row = self.blocked_detail()
         row["summary_zh"] = "private-review"
