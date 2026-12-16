@@ -1752,7 +1752,7 @@ def build_default_registry(
                                              for loc in ("cn", "en")])
             registry.scaffold_citations[dest] = (doi, paper)
             if layout_plan is not None and registry.active_work is not None:
-                notes = drawing_plan.save(registry.active_work, layout_plan)
+                notes.update(drawing_plan.save(registry.active_work, layout_plan))
             if signed_membership is not None and registry.active_work is not None:
                 notes["membership_backend"] = _membership_backend(settings=signed_membership)
             elif (registry.active_work is not None and language == "R" and delivery_profile == "compact"

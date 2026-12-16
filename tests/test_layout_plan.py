@@ -43,6 +43,24 @@ class LayoutPlanTests(unittest.TestCase):
         self.assertNotIn("--preserve-reference", run.call_args.args[0])
 
     @patch("agent.react_tool_agent.BackendSkillBridge.run_new_case")
+    def test_layout_notes_preserve_both_canonical_manual_names(self, run):
+        run.return_value = dict(returncode=0, passed=True, stdout="", stderr="")
+        for lang, ext in (("R", ".Rmd"), ("Python", ".ipynb")):
+            args = dict(case_name="demo", paper="Title", doi="example", panel="Fig 1",
+                        language=lang, plot_family="points")
+            def make(**kw):
+                return json.loads(self.registry.execute("scaffold_backend_case", {**args, **kw}))
+            ordinary = make()
+            for plan in (self.plan, {"anchors": []}):
+                with self.subTest(language=lang, valid=plan == self.plan):
+                    result = make(layout_plan=plan)
+                    for key in ("plot_family", "manual_stem", "report_sources"):
+                        self.assertEqual(result[key], ordinary[key])
+                    self.assertEqual(result["report_sources"],
+                                     [result["manual_stem"] + "_" + k + ext for k in ("cn", "en")])
+                    self.assertIn("layout_plan" if plan == self.plan else "layout_plan_warning", result)
+
+    @patch("agent.react_tool_agent.BackendSkillBridge.run_new_case")
     def test_single_call_no_delivery_file_or_evaluator_context(self, run):
         run.return_value = dict(returncode=0, passed=True, stdout="", stderr="")
         result = self.scaffold(layout_plan=self.plan)
