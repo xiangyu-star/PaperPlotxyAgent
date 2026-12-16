@@ -192,18 +192,64 @@ label_metrics <- function(value, pt, face) {
 
 # Superscripts are data, never R code. A title such as "Class {Y}^+" has
 # an upright prefix, an italic term in braces and a superscript after ^.
-parse_heading <- function(text, face) {
+heading_terms <- function(text) {
   parts <- regmatches(text, regexec("^([^{}]*)\\{([^{}]+)\\}(?:\\^([^{}]*))?$", text, perl = TRUE))[[1]]
-  if (!length(parts)) return(text)
-  a <- parts[2]
-  b <- parts[3]
-  c <- parts[4]
+  if (length(parts)) parts[2:4] else text
+}
+
+# The adapter for user-supplied base plots accepts plotmath expressions.
+parse_heading <- function(text, face) {
+  parts <- heading_terms(text)
+  if (length(parts) == 1L) return(text)
+  a <- parts[1]
+  b <- parts[2]
+  c <- parts[3]
   if (face %in% c(2L, 4L)) {
     if (!nzchar(c)) return(as.expression(bquote(bold(.(a)) * bolditalic(.(b)))))
     return(as.expression(bquote(bold(.(a)) * bolditalic(.(b))^bold(.(c)))))
   }
   if (!nzchar(c)) return(as.expression(bquote(plain(.(a)) * italic(.(b)))))
   as.expression(bquote(plain(.(a)) * italic(.(b))^plain(.(c))))
+}
+
+# Use the advance of the italic term on this device. Plotmath can add a
+# second italic correction and lift small superscripts far above the caps.
+# Keep the three runs editable and rotate them about a common baseline.
+heading_runs <- function(text, pt, face) {
+  terms <- heading_terms(text)
+  sizes <- pt
+  faces <- face
+  lift <- 0
+  if (length(terms) == 3L) {
+    roman <- if (face %in% c(2L, 4L)) 2L else 1L
+    faces <- c(roman, roman + 2L, roman)
+    sizes <- pt * c(1, 1, .7)
+    lift <- pt * c(0, 0, .38)
+  }
+  width <- vapply(seq_along(terms), function(i) {
+    unname(label_metrics(terms[i], sizes[i], faces[i])["width"])
+  }, numeric(1))
+  start <- c(0, head(cumsum(width), -1L))
+  # Leave a small side bearing for the slanted final stroke.
+  if (length(terms) == 3L && nzchar(terms[3])) start[3] <- start[3] + .055 * pt
+  keep <- nzchar(terms)
+  list(text = terms[keep], start = start[keep], size = sizes[keep], face = faces[keep],
+       lift = lift[keep], width = max(start + width),
+       height = max(.91 * pt, .2 * pt + lift[keep] + .72 * sizes[keep]))
+}
+
+paint_heading <- function(runs, angle, radius, color, upright) {
+  ray <- exp(1i * (90 - angle) * pi / 180)
+  flip <- upright && Re(ray) < 0
+  forward <- if (flip) -ray else ray
+  origin <- ray * (radius + if (flip) runs$width else 0)
+  rotation <- (90 - angle + 180 * flip) %% 360
+  for (i in seq_along(runs$text)) {
+    at <- origin + forward * complex(real = runs$start[i],
+                                    imaginary = runs$lift[i] - .34 * runs$size[1L])
+    text(Re(at), Im(at), runs$text[i], srt = rotation, adj = c(0, 0),
+         cex = runs$size[i] / par("ps"), font = runs$face[i], col = color)
+  }
 }
 
 plot_signed_layout <- function(layout, data, p, palette, titles) {
@@ -475,25 +521,22 @@ plot_signed_layout <- function(layout, data, p, palette, titles) {
     }
     if (!p$show_titles) next
     heading_r <- heading_r + p$title_pad_pt
-    headings <- lapply(titles[s$source[bank]], parse_heading, face = p$title_face)
-    heights <- vapply(headings, function(x) {
-      unname(label_metrics(x, p$title_pt, p$title_face)["height"])
-    }, numeric(1))
+    headings <- lapply(titles[s$source[bank]], heading_runs, pt = p$title_pt, face = p$title_face)
+    heights <- vapply(headings, function(x) x$height, numeric(1))
     half <- angle_pad(heights + p$title_space_pt, heading_r)
     ideal <- bearing_on_page((start[bank] + end[bank]) / 2) + p$title_shift_deg
     centers <- pack_arc(ideal, half, low + half, high - half)
     if (is.null(centers)) stop("Insufficient heading arc. Increase page size, or adjust the heading spacing. ",
                                "Fixed spans apply only with item_weight = 0.")
     for (j in seq_along(bank)) {
-      edge_r <- heading_r + label_metrics(headings[[j]], p$title_pt, p$title_face)["width"]
+      edge_r <- heading_r + headings[[j]]$width
       edge_xy <- point(centers[j], edge_r)
       pos <- center + c(Re(edge_xy), Im(edge_xy))
       if (any(pmin(pos, size - pos) < 1)) {
         warning(sprintf("Title %s near the page edge. Allow %.1f pt more radial space.",
                         titles[s$source[bank[j]]], max(0, 1 - min(pos, size - pos))))
       }
-      label(centers[j], heading_r, headings[[j]], p$title_pt, p$title_color,
-            p$title_face, p$title_upright)
+      paint_heading(headings[[j]], centers[j], heading_r, p$title_color, p$title_upright)
     }
   }
   invisible(drawn)

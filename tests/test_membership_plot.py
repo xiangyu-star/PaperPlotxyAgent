@@ -234,6 +234,56 @@ class MembershipTest(unittest.TestCase):
         self.assertEqual((work / "membership_trial").read_text(), "reserved")
 
     @unittest.skipUnless(shutil.which("Rscript") and importlib.util.find_spec("pymupdf"), "R and PDF required")
+    def test_title_components_have_one_baseline_with_raised_editable_suffixes(self):
+        import pymupdf
+        self.create()
+        program = """
+source("plot.R", local = TRUE)
+if (!capabilities("cairo")) quit(status = 77)
+cairo_pdf("labels.pdf", width = 6, height = 6, pointsize = 10)
+par(mar = rep(0, 4), xaxs = "i", yaxs = "i")
+plot.new()
+plot.window(c(-216, 216), c(-216, 216))
+for (j in 1:4) {
+  parts <- heading_runs("Phase {Region2}^hi", 8, j)
+  stopifnot(identical(parts$text, c("Phase ", "Region2", "hi")),
+            all(parts$lift[1:2] == 0), parts$lift[3] > 0, parts$width > parts$start[3])
+  paint_heading(parts, c(5, 115, 208, 288)[j], 110, "black", j >= 3)
+}
+stopifnot(identical(heading_runs("Plain", 8, 1)$text, "Plain"),
+          identical(heading_runs("{Region}", 8, 2)$text, "Region"),
+          identical(heading_runs("Fig {A}^+", 8, 1)$text, c("Fig ", "A", "+")),
+          identical(heading_runs("C {incomplete", 8, 2)$text, "C {incomplete"))
+dev.off()
+"""
+        result = subprocess.run(["Rscript", "--vanilla", "-"], input=program, cwd=self.folder,
+                                capture_output=True, encoding="utf8", timeout=25)
+        if result.returncode == 77:
+            self.skipTest("Cairo unavailable")
+        self.assertEqual(result.returncode, 0, result.stderr[:500])
+        path = self.folder / "labels.pdf"
+        with pymupdf.open(path) as doc:
+            runs = doc[0].get_texttrace()
+        texts = ["".join(chr(c[0]) for c in run["chars"]).strip() for run in runs]
+        indices = [i for i, v in enumerate(texts) if v == "hi"]
+        self.assertEqual(len(indices), 4)
+        for i in indices:
+            self.assertEqual(texts[i-2:i], ["Phase", "Region2"])
+            prefix, term, suffix = runs[i-2:i+1]
+            u, v = term["dir"]
+            x, y = term["chars"][-1][2]
+            a, b = suffix["chars"][0][2]
+            along = ((a-x)*u + (b-y)*v) / term["size"]
+            rise = ((a-x)*v - (b-y)*u) / term["size"]
+            self.assertTrue(.36 < along < .84, along)
+            self.assertTrue(.2 < rise < .56, rise)
+            self.assertAlmostEqual(suffix["size"]/term["size"], .7, delta=.015)
+            for other in (prefix, suffix):
+                self.assertAlmostEqual(u*other["dir"][0]+v*other["dir"][1], 1, delta=.001)
+        check = audit_pdf_text_collisions(path)
+        self.assertEqual((check["collision_count"], check["clipped_count"]), (0, 0))
+
+    @unittest.skipUnless(shutil.which("Rscript") and importlib.util.find_spec("pymupdf"), "R and PDF required")
     def test_generated_backend_runs_outside_package_and_keeps_true_counts(self):
         def run(args, ok=True):
             res = subprocess.run(["Rscript", "--vanilla", *args], cwd=self.root,
