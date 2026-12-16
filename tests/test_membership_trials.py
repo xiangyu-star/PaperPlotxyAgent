@@ -165,6 +165,26 @@ class LayoutProofs(unittest.TestCase):
             self.assertFalse(self.check(**review))
             run.assert_called_once()
 
+    def test_resized_sheet_preserves_apparent_scale_of_unconstrained_text(self):
+        ring = {"median_neighbor_pitch_pt": 2.7}
+        variants = _aligned_variants(self.defaults, {}, ring)
+        larger = [v for v in variants if "figure_width" in v]
+        self.assertTrue(larger)
+        for variant in larger:
+            ratio = variant["figure_width"] / self.defaults["figure_width"]
+            for key in ("mark_pt", "tick_pt", "title_pt"):
+                self.assertAlmostEqual(variant[key] / ratio, self.defaults[key], delta=.006)
+            self.assertLess(variant.get("item_pt", self.defaults["item_pt"]) / ratio,
+                            self.defaults["item_pt"])
+        hidden = dict(self.defaults, show_titles=False, show_marks=False, show_axis=False)
+        self.assertFalse(any({"title_pt", "title_face", "mark_pt", "tick_pt"} & v.keys()
+                             for v in _aligned_variants(hidden, {}, ring)))
+        # Compare at equal width. A larger nominal font on a wider sheet
+        # can still make the names smaller in the final figure.
+        original = dict(changes={"item_pt": 4.3}, outward_p90_pt=.24)
+        wider = dict(changes={"item_pt": 4.5, "figure_width": 8.5}, outward_p90_pt=.23)
+        self.assertIs(_shortlist([wider, original], self.defaults)[0], original)
+
     def test_projection_and_horizontal_radius_require_reliable_measurements(self):
         samples = {"reference": dict(RIM["reference"], rim_aspect_xy=1.08, horizontal_radius_pct_short_side=33.4),
                    "generated": dict(RIM["generated"], rim_aspect_xy=1., horizontal_radius_pct_short_side=39.5)}

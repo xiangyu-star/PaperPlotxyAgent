@@ -130,13 +130,13 @@ def _aligned_variants(defaults, geometry, ring, *, title_clip=False):
     scale = min(limit, factor)
     tight = measured and pitch < .83*pt
     choices = []
-    for mode, size, zoom, fill, spacing in [
-            ("aligned_fit", pt, 1., 1., defaults["item_space_pt"]),
-            ("aligned_fit", target, 1., 1., .12),
-            ("aligned_fit", target, scale, 1., .12),
-            ("aligned_fit", target, scale, 1.028 if tight else 1., .06),
-            ("aligned_fit", target, min(limit, scale*1.025), 1.02 if tight else 1., .09),
-            ("aligned_fit_narrow", target, scale, 1.02 if tight else 1., .1)]:
+    for mode, size, zoom, fill, spacing, compact_title in [
+            ("aligned_fit", pt, 1., 1., defaults["item_space_pt"], False),
+            ("aligned_fit", target, 1., 1., .12, False),
+            ("aligned_fit", target, scale, 1., .12, False),
+            ("aligned_fit", target, scale, 1.028 if tight else 1., .1, False),
+            ("aligned_fit", target, min(limit, scale*1.025), 1.02 if tight else 1., .09, True),
+            ("aligned_fit_narrow", target, scale, 1.02 if tight else 1., .1, True)]:
         patch = dict(item_layout=mode, item_pt=size, item_space_pt=spacing,
                      accent_pt=max(4., round(size*min(1. if tight else 1.1, defaults["accent_pt"]/pt), 2)),
                      body_radius=round(min(.46, radius*fill), 4), body_aspect=aspect)
@@ -144,11 +144,20 @@ def _aligned_variants(defaults, geometry, ring, *, title_clip=False):
             def extent(value):
                 return round(max(value, short*zoom) if square else value*zoom, 3)
             patch.update(figure_width=extent(w), figure_height=extent(h))
+            # More physical room for a dense ring must not silently shrink
+            # unrelated headings, group symbols and ticks at equal page width.
+            # The member pitch constraint applies only to the names.
+            ratio = patch["figure_width"] / w
+            for key, visible in (("title_pt", defaults["show_titles"]),
+                                 ("mark_pt", defaults["show_marks"]),
+                                 ("tick_pt", defaults["show_axis"] and defaults["show_tick_labels"])):
+                if visible and ratio > 1:
+                    patch[key] = min(26., round(defaults[key]*ratio, 2))
         if tight:
             # The same em-sized inset provides a little radial breathing room
             # without changing the data-to-track mapping or the label order.
             patch["item_pad_pt"] = round(max(defaults["item_pad_pt"], min(size, 5.)), 2)
-        if title_clip:
+        if title_clip or (compact_title and zoom > 1 and defaults["show_titles"]):
             patch["title_face"] = 5 + (defaults["title_face"]-1) % 4
         patch = {k: v for k, v in patch.items() if v != defaults[k]}
         if patch and patch not in choices:
@@ -295,7 +304,9 @@ def _shortlist(options, defaults):
     visible. Without measurements retain the smallest edit as a fallback.
     """
     def size(row):
-        return row["changes"].get("item_pt", defaults["item_pt"])
+        changes = row["changes"]
+        width = changes.get("figure_width", defaults["figure_width"])
+        return changes.get("item_pt", defaults["item_pt"]) * defaults["figure_width"] / width
 
     def narrow(row):
         return row["changes"].get("item_layout", defaults["item_layout"]) in _NARROW_ROWS
@@ -455,9 +466,10 @@ def blocked_layout_trials(work: Path, skill: Path, review: dict, rscript: str, e
                 (pkg / "backend_contract.json").write_text(
                     json.dumps({**settings, "parameters": current}, allow_nan=False), encoding="utf8")
                 mode = patch.get("item_layout", defaults["item_layout"])
-                narrow_title = patch.get("title_face", defaults["title_face"]) > 4
+                narrow_title = defaults["show_titles"] and patch.get("title_face", defaults["title_face"]) > 4
+                title_pt = patch.get("title_pt", defaults["title_pt"])
                 evidence = _clean(proof, count, mode in _NARROW_ROWS,
-                                  narrow_title_pt=defaults["title_pt"] if narrow_title else None)
+                                  narrow_title_pt=title_pt if narrow_title else None)
                 if evidence:
                     options.append({"changes": patch, **evidence})
             if not options:

@@ -158,13 +158,16 @@ class ReportStructureTests(unittest.TestCase):
         for name in ("扩展数据图 7b：细胞比例弦图", "Fig. 12c | Heat map", "Heatmap (EDFig. 10a)",
                      "Supplementary Figure S5a: Heat map", "细胞图谱 · R 绘图示例",
                      "Extended Data Figure 10B: Cell states", "Smith et al. · Nature 2022 · Heat map",
-                     "附图 4：表达分布", "Heat map · APPROXIMATE_PUBLIC_RECONSTRUCTION"):
+                     "附图 4：表达分布", "Heat map · APPROXIMATE_PUBLIC_RECONSTRUCTION",
+                     "扩展数据图\n4B 细胞分群", "图 6d（细胞比例）", "补充图 S8a的复现",
+                     "Extended Data 8a | Cell atlas", "Supplementary 6b: Cell atlas"):
             doc = report("r")
             doc.select_one(".title").string = name
             self.assertTrue(report_title_issue(name), name)
             self.assertTrue(any("header: Use the subject" in t for t in self.check_report(doc, "r")), name)
         for name in ("WNT 相关性与富集图", "3D cell atlas", "M1/M2 评分分布", "Circos plot of gene sets",
-                     "Figure-ground contrast", "T cell states at 24 h", "Supplementary motor cortex"):
+                     "Figure-ground contrast", "T cell states at 24 h", "Supplementary motor cortex",
+                     "泛癌基因图 3 组比较", "3D: Cell assembly", "图像分析与组织分区"):
             self.assertFalse(report_title_issue(name), name)
 
     def test_preamble_and_run_role_have_separate_diagnostics(self):
