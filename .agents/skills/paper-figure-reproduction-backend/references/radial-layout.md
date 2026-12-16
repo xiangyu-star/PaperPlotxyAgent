@@ -18,7 +18,20 @@
 
 ### 保留原绘图函数，单独排环形文字
 
-已有 circlize 或等比例的基础 R 圆图时，可在 write_job_file 写入的 plot.R 顶层以单行标记嵌入文字函数。适用于保留原来的弦线、排序、扇区和坐标轴，只更换文字层的情形。不要同时画原来的同一批文字。先试排再正式出图。此处 theta 与 circlize 一致，正右方为 0°，逆时针为正。若传入从上方顺时针量得的方位，用 90 减去方位角。半径沿用当前设备上的图形坐标，字号和间隔用 pt。
+已有 circlize 图，且每个扇区居中标一个名称时，可用 write_job_file 在 plot.R 顶层嵌入下列函数。在所有扇区就绪后、circos.clear() 之前调用一次，替换原来逐个扇区写名称的循环。弦、轨道、统计符号和坐标轴沿用原来的绘制方法。先试排文字，再检查完整图。
+
+```r
+# @plotxy-include radial-labels
+fit <- circos_label_row(sectors = sector_ids, labels = names_to_show,
+                        track.index = label_track, y = label_y, pt = sizes,
+                        face = faces, col = colors, family = item_font)
+```
+
+传入实际扇区标识及其对应的文字，y 为该轨道内的同一个纵坐标，字号用 pt。若原来用 cex，先按当前设备的 par("ps") 和缩放换算。函数按各格中点和纸面方向计算，允许横纵比例不同。使用 pdftools 测量相邻字形，仅在格内沿切线微调。fit 的 radius 是原图坐标的起排半径，page_theta 是纸面角度，tangent_pt 是微调距离。已有多个名称共用一格时，按真实锚点使用下方接口。
+
+普通 pdf() 设备可能把小数磅字号取整。相邻稿的实际字号和接触位置重复时，先检查字号下限、设备和字体替换。保留字号试排默认字距，必要时用 space_pt 显式调整。可用 Cairo 检验小数字号。PDF 和 PNG 若分别出图，要核对两种设备，也可从同一份矢量 PDF 生成高清 PNG。
+
+基础 R 图也可直接传入角度。theta 与 circlize 一致，正右方为 0°，逆时针为正。若传入从上方顺时针量得的方位，用 90 减去方位角。半径沿用当前设备上的图形坐标，字号和间隔用 pt。仅排单圈文字且横纵比例不同的图可设 projected = TRUE，组标记另画。每个文件只需一行嵌入标记。
 
 ```r
 # @plotxy-include radial-labels

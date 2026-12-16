@@ -1,14 +1,14 @@
-# Radial text for an existing base-R plot with equal x/y scale and origin (0,0).
+# Radial text for an existing base-R plot centred on data coordinates (0,0).
 # theta is the mathematical angle in degrees, as in circlize cell metadata.
 # Pass circlize(x,y)[,1] unchanged. Only for bearings clockwise from north,
 # convert once to theta = (90 - bearing) %% 360 before calling this function.
 # The anchor radius is in plot coordinates. All clearances are in points.
 radial_labels <- function(theta, labels, radius, pt, face = 1L, col = "black",
                           family = par("family"), upright = TRUE, paired = NULL,
-                          space_pt = .15, gap_pt = 1, inset_pt = 1.5,
+                          space_pt = NULL, gap_pt = 1, inset_pt = 1.5,
                           group = NULL, mark = NULL, mark_pt = 6, mark_face = 1L,
                           mark_col = "black", mark_gap_pt = 2, mark_min_pt = 0,
-                          mark_family = par("family"), draw = TRUE) {
+                          mark_family = par("family"), draw = TRUE, projected = FALSE) {
   n <- length(theta)
   if (!n) return(invisible(NULL))
   expand <- function(x) {
@@ -19,8 +19,12 @@ radial_labels <- function(theta, labels, radius, pt, face = 1L, col = "black",
   pt <- expand(pt)
   face <- expand(face)
   col <- expand(col)
+  # Allow extra clearance for the quantised Type 1 outlines in base PDF.
+  # An explicit spacing always overrides the device default.
+  if (is.null(space_pt)) space_pt <- if (identical(names(grDevices::dev.cur()), "pdf")) .30 else .15
   stopifnot(length(labels) == n, all(is.finite(theta)), all(is.finite(pt)), all(pt > 0),
             length(radius) == 1L, is.finite(radius), radius > 0, !anyNA(labels),
+            length(space_pt) == 1L, is.logical(projected), length(projected) == 1L, !is.na(projected),
             all(is.finite(c(space_pt, gap_pt, inset_pt, mark_gap_pt, mark_min_pt))),
             min(space_pt, gap_pt, inset_pt, mark_gap_pt, mark_min_pt) >= 0)
   # Force promises before changing the graphics state.
@@ -31,13 +35,26 @@ radial_labels <- function(theta, labels, radius, pt, face = 1L, col = "black",
   usr <- par("usr")
   size <- par("pin") * 72
   scale <- size / c(diff(usr[1:2]), diff(usr[3:4]))
-  if (any(scale <= 0) || abs(scale[1] / scale[2] - 1) > 1e-5) {
-    stop("Use equal x and y scales (asp = 1) before placing radial text.")
+  if (any(!is.finite(scale) | scale <= 0) || par("xlog") || par("ylog")) {
+    stop("Use increasing linear coordinates for radial text.")
+  }
+  ellipse <- abs(scale[1] / scale[2] - 1) > 1e-5
+  if (ellipse && (!projected || !is.null(paired) || !is.null(mark))) {
+    stop("Use asp = 1, or projected = TRUE for a single row with separately drawn annotations.")
   }
   center <- -usr[c(1, 3)] * scale
   if (any(center <= 0 | center >= size)) stop("The plot must contain its origin.")
-  base <- radius * scale[1]
+  # Bearings and distances below are physical page values. Never stretch
+  # the glyphs or move a name to a second track to clear a neighbour.
+  rate <- unname(scale[1])
   a <- (90 - theta) %% 360
+  if (ellipse) {
+    t <- theta * pi / 180
+    axis <- complex(real = cos(t) * scale[1], imaginary = sin(t) * scale[2])
+    rate <- Mod(axis)
+    a <- (90 - Arg(axis) * 180 / pi) %% 360
+  }
+  base <- radius * rate
   # R's vector strwidth call can reuse the first cex or face. Measure
   # one string at a time, including actual styles and plotmath expressions.
   measure <- function(value, size, font) {
@@ -54,7 +71,7 @@ radial_labels <- function(theta, labels, radius, pt, face = 1L, col = "black",
   # only for a source drawing that uses them (including separate tick axes).
   shift <- numeric(n)
   if (is.null(paired)) {
-    at <- rep(base, n)
+    at <- rep_len(base, n)
     if (all(vapply(labels, is.character, logical(1))) && requireNamespace("pdftools", quietly = TRUE)) {
       shift <- fit_radial_names(unlist(labels), a, at, width, pt, face, upright, space_pt)
     }
@@ -65,10 +82,10 @@ radial_labels <- function(theta, labels, radius, pt, face = 1L, col = "black",
   paint <- function(value, angle, start, size, font, color, tangent = 0) {
     if (!draw) return(invisible(NULL))
     if (is.language(value) && !is.expression(value)) value <- as.expression(list(value))
-    z <- (start / scale[1]) * exp(1i * (90 - angle) * pi / 180)
-    flip <- upright && Re(z) < 0
-    z <- z + (1i * tangent / scale[1]) * exp(1i * (90 - angle) * pi / 180)
-    text(Re(z), Im(z), value, srt = (90 - angle + 180 * flip) %% 360,
+    direction <- exp(1i * (90 - angle) * pi / 180)
+    flip <- upright && Re(direction) < 0
+    z <- (start + 1i * tangent) * direction
+    text(Re(z) / scale[1], Im(z) / scale[2], value, srt = (90 - angle + 180 * flip) %% 360,
          adj = c(as.integer(flip), .5), cex = size / par("ps"), font = font, col = color)
   }
   for (i in order(at, a)) paint(labels[[i]], a[i], at[i], pt[i], face[i], col[i], shift[i])
@@ -139,8 +156,38 @@ radial_labels <- function(theta, labels, radius, pt, face = 1L, col = "black",
     warning(sprintf("%d radial labels need more room. Maximum shortfall %.2f pt.",
                     sum(excess > 0), max(excess)))
   }
-  invisible(list(theta = theta, radius = at / scale[1], end = ends / scale[1], tangent_pt = shift,
-                 outer = max(ends, symbols$end) / scale[1], pt_per_unit = unname(scale[1]),
+  invisible(list(theta = theta, page_theta = (90 - a) %% 360,
+                 radius = at / rate, end = ends / rate, tangent_pt = shift,
+                 outer = max(ends / rate, symbols$end / scale[1]), pt_per_unit = rate,
                  mark_theta = setNames((90 - symbols$angle) %% 360, symbols$group),
                  overflow_pt = pmax(0, excess)))
+}
+
+# A single row on an existing circlize track. Resolve each centre from
+# its own x limits, including unequal sector widths and reversed axes.
+circos_label_row <- function(sectors, labels, track.index, y, pt, face = 1L,
+                             col = "black", family = par("family"), upright = TRUE,
+                             space_pt = NULL, inset_pt = 1.5, draw = TRUE) {
+  if (!requireNamespace("circlize", quietly = TRUE)) stop("This track requires circlize.")
+  sectors <- as.character(sectors)
+  if (!length(sectors) || length(labels) != length(sectors) || anyNA(sectors) ||
+      any(!nzchar(sectors)) || anyDuplicated(sectors) ||
+      !all(sectors %in% circlize::get.all.sector.index()) ||
+      length(track.index) != 1L || !is.numeric(track.index) ||
+      !track.index %in% circlize::get.all.track.index() ||
+      length(y) != 1L || !is.numeric(y) || !is.finite(y)) {
+    stop("Supply one label per distinct existing sector, one track and one radial position.")
+  }
+  polar <- vapply(sectors, function(id) {
+    x <- circlize::get.cell.meta.data("xlim", sector.index = id, track.index = track.index)
+    circlize::circlize(mean(x), y, sector.index = id, track.index = track.index)[1, ]
+  }, numeric(2), USE.NAMES = FALSE)
+  if (any(!is.finite(polar)) || diff(range(polar[2, ])) > 1e-7) {
+    stop("Choose a common radius. Check the y limits of the selected track.")
+  }
+  fit <- radial_labels(polar[1, ], labels, polar[2, 1], pt, face = face, col = col,
+                       family = family, upright = upright, space_pt = space_pt,
+                       inset_pt = inset_pt, draw = draw, projected = TRUE)
+  fit$sectors <- sectors
+  invisible(fit)
 }

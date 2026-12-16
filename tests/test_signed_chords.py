@@ -48,9 +48,11 @@ class SignedChordsTests(unittest.TestCase):
             self.assertEqual(added["included"], "radial-labels.R")
             self.assertIn("mathematical degrees", added["radial_units"])
             self.assertIn("unchanged", added["radial_units"])
+            self.assertIn("circos_label_row", added["radial_units"])
             code = dest.read_text("utf8")
             self.assertIn("pack_item_rays <- function", code)
             self.assertIn("radial_labels <- function", code)
+            self.assertIn("circos_label_row <- function", code)
             self.assertNotIn("plot_signed_layout <-", code)
             self.assertNotIn("read_membership <-", code)
             self.assertNotIn("render_membership <-", code)
@@ -234,6 +236,71 @@ dev.off()
                 self.assertGreaterEqual(check["total_labels"], 323)
                 self.assertEqual((check["collision_count"], check["clipped_count"]), (0, 0))
                 self.assertEqual(check["radial_capacity"]["ink"]["contact_count"], 0)
+
+    @unittest.skipUnless(shutil.which("Rscript"), "Rscript unavailable")
+    def test_circlize_label_row_uses_cell_centres_and_physical_page_angles(self):
+        text = radial_label_source(SOURCE.parents[1]) + """
+if (!requireNamespace("circlize", quietly=TRUE)) quit(status=77)
+draw <- function(device, projected) {
+  path <- paste0(device, projected, ".pdf")
+  if (device == "cairo") cairo_pdf(path, width=7.4, height=7.4) else pdf(path, width=7.4, height=7.4)
+  on.exit(dev.off())
+  par(mar=rep(0,4), xaxs="i", yaxs="i")
+  keys <- sprintf("id%02d",1:36)
+  left <- seq_along(keys) - 30
+  lim <- cbind(left, left + rep(2:5,9))
+  circlize::circos.clear()
+  on.exit(circlize::circos.clear(), add=TRUE, after=FALSE)
+  circlize::circos.par(start.degree=104, gap.degree=.8, canvas.xlim=c(-1.1,1.2),
+                       canvas.ylim=c(-1.2,1.1), cell.padding=rep(0,4))
+  circlize::circos.initialize(factors=keys, xlim=lim)
+  circlize::circos.track(ylim=c(-1,1), track.height=.25, bg.border=NA)
+  if (projected) par(usr=par("usr") * c(1,1,1.14,1.14))
+  state <- par(c("usr","family","xpd","cex"))
+  scale <- par("pin") * 72 / c(diff(state$usr[1:2]),diff(state$usr[3:4]))
+  index <- c(9:36,1:8)
+  key <- keys[index]
+  names <- paste0("Word",index)
+  expected <- vapply(index, function(i) {
+    circlize::circlize(mean(lim[i,]),0,sector.index=keys[i],track.index=1L)[1,]
+  },numeric(2))
+  deg <- expected[1,] * pi/180
+  angle <- atan2(sin(deg)*scale[2],cos(deg)*scale[1]) * 180/pi
+  z <- circos_label_row(key,names,1,0,5,face=rep(1:2,18),col=rep(c("blue","black"),18))
+  stopifnot(identical(z$sectors,key), max(abs(z$theta-expected[1,]))<1e-6,
+            max(abs(z$radius-expected[2,]))<1e-7,
+            max(abs((z$page_theta-angle+180)%%360-180))<1e-6,
+            !any(z$overflow_pt>0), identical(state,par(c("usr","family","xpd","cex"))))
+  if (projected) {
+    stopifnot(diff(range(z$pt_per_unit))>1,
+              inherits(try(radial_labels(z$theta,names,.8,5,draw=FALSE),silent=TRUE),"try-error"),
+              inherits(try(radial_labels(z$theta,names,.8,5,paired=TRUE,projected=TRUE,
+                                         draw=FALSE),silent=TRUE),"try-error"))
+  }
+  bad <- function(...) inherits(try(circos_label_row(...,draw=FALSE),silent=TRUE),"try-error")
+  stopifnot(bad(key,names[-1],1,0,5),bad(c(key[-1],key[2]),names,1,0,5),
+            bad(key,names,2,0,5),bad("unlisted","X",1,0,5),bad(key,names,1,c(0,1),5),
+            bad(key,names,1,0,NaN),bad(key,names,1,0,5,space_pt=-1))
+}
+draw("pdf",FALSE)
+draw("pdf",TRUE)
+if (capabilities("cairo")) draw("cairo",TRUE)
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            run = subprocess.run(["Rscript", "--vanilla", "-"], input=text, cwd=tmp,
+                                 capture_output=True, encoding="utf8", timeout=35)
+            if run.returncode == 77:
+                self.skipTest("circlize unavailable")
+            self.assertEqual(run.returncode, 0, run.stderr[:900])
+            if importlib.util.find_spec("pymupdf"):
+                import pymupdf
+                from tools.pdf_text_audit import audit_pdf_text_collisions
+                for path in Path(tmp).glob("*.pdf"):
+                    with pymupdf.open(path) as doc:
+                        names = sorted(doc[0].get_text().split())
+                        self.assertEqual(names, sorted("Word" + str(i) for i in range(1, 37)))
+                    audit = audit_pdf_text_collisions(path)
+                    self.assertEqual((audit["collision_count"], audit["clipped_count"]), (0, 0))
 
     @unittest.skipUnless(shutil.which("Rscript"), "Rscript unavailable")
     def test_signed_matrix_keeps_items_endpoints_widths_and_opposite_banks(self):

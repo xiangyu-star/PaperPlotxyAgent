@@ -256,6 +256,58 @@ class CandidateTests(unittest.TestCase):
         (self.package / self.pdf).write_bytes(b"not a PDF")
         self.assertFalse(prior.compare(self.package))
 
+    def test_repeated_contacts_match_real_type_and_size_on_both_pages(self):
+        import pymupdf
+        from agent.revision_memory import RevisionMemory
+
+        def page(*, size=5, family="helv", dx=0, duplicate=False):
+            with pymupdf.open() as document:
+                sheet = document.new_page()
+                for i, label in enumerate(["Test-1", "Test2", "Test3", "Test4"] + ["X" + str(j) for j in range(30)]):
+                    sheet.insert_text((30 + dx, 30 + 10*i), label, fontsize=size, fontname=family)
+                if duplicate:
+                    sheet.insert_text((140, 80), "Test2", fontsize=size, fontname=family)
+                (self.package / self.pdf).write_bytes(document.tobytes())
+
+        def audit(extra=(), **kw):
+            samples = [{"text_a": name, "text_b": other} for name, other in
+                       [("Test2", "Test\u22121"), ("Test3", "Test4"), ("NS", "0"), *extra]]
+            ink = dict(available=True, label_count=34, contact_count=len(samples), examples=samples)
+            return dict(available=True, total_labels=34, collision_count=0, clipped_count=0,
+                        radial_capacity=dict(ink={**ink, **kw}))
+
+        page()
+        before, _ = self._baseline()
+        before["text_collision_audit"] = audit()
+        prior = TextBaseline.capture(self.package, before)
+        self.assertIsNotNone(prior)
+        self.assertEqual(prior.changes(self.package, audit()), {})
+        page(dx=1)
+        current = audit()
+        current["radial_capacity"]["ink"]["examples"][0] = dict(text_a="Test-1", text_b="Test2")
+        changes = prior.changes(self.package, current)
+        self.assertEqual(set(changes), {"repeated_ink_contacts"})
+        sample = changes["repeated_ink_contacts"]
+        self.assertEqual((sample["same_type_and_size_pairs"], sample["median_size_pt"]), (2, 5))
+        self.assertNotIn("Test2", json.dumps(sample))
+        self.assertNotIn("verdict", sample)
+        hint = RevisionMemory().preflight_hint({"ok": True, "pdf_preflight": {**current, **changes}})
+        self.assertIn("2 对", hint)
+        self.assertIn("circos_label_row", hint)
+        for invalid in (None, {}, audit(available=False), audit(contact_count=0),
+                        audit(examples=[]), audit(examples=[None, {"text_a": ["x"]}])):
+            self.assertEqual(prior.changes(self.package, invalid), {})
+        for args in ({"size": 5.15}, {"family": "cour"}, {"duplicate": True}):
+            page(**args)
+            self.assertEqual(prior.changes(self.package, current), {})
+        page(dx=2)
+        for path in (self.package / self.ref, self.table):
+            old = path.read_bytes()
+            path.write_bytes(old + b"x")
+            self.assertFalse(prior.changes(self.package, current))
+            path.write_bytes(old)
+        self.assertIn("repeated_ink_contacts", prior.changes(self.package, current))
+
     @patch("agent.react_tool_agent.critique_figure_pair")
     @patch("agent.react_tool_agent.run_script")
     def test_render_preflight_catches_missing_headings_before_next_review(self, run, critique):

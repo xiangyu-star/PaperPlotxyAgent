@@ -1084,7 +1084,10 @@ def build_default_registry(
                 "radial_labels(theta, ...) expects mathematical degrees, zero at right, counterclockwise. "
                 "Pass circlize angular coordinates unchanged. Convert clockwise bearings from top once with "
                 "(90 - bearing) %% 360. Radius is in plot units, sizes and clearances in points. "
-                "Supply one group and one mark per name, repeating a group's symbol.")
+                "For one name per circlize sector replace the label loop with one call after track setup: "
+                "circos_label_row(sectors, labels, track.index, y, pt, face=faces, col=colors). "
+                "This keeps the row on one track on circular or projected axes. Draw group marks separately. "
+                "For radial_labels with group marks, repeat each group's symbol per name.")
         if registry.active_work and registry.render_sources.changed(_active_case() / "package", edited=target):
             result["preview_notice"] = (
                 "This script differs from the last default render. Finish related edits together, "
@@ -1595,8 +1598,8 @@ def build_default_registry(
                         diagnostics["sector_order_check"] = check["sector_order_check"]
                 feedback = _label_feedback(pdf)
                 baseline = latest_visual.get("text_baseline")
-                if baseline and feedback.get("available") and (change := baseline.compare(pdf.parent.parent)):
-                    feedback = {"prominent_text_change": change, **feedback}
+                if baseline and feedback.get("available"):
+                    feedback = {**baseline.changes(pdf.parent.parent, feedback), **feedback}
                 if work:
                     diagnostics.update(registry.plot_calls.endpoint_advice(work, feedback))
                     diagnostics.update(registry.plot_calls.emphasis_advice(work, feedback))

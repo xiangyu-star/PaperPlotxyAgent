@@ -34,7 +34,9 @@ _ADVICE = {
                                "多处挤压时先核对整圈容量与排布，保留名称和方位。"),
     "compare_radial_packing": ("笔画相碰分布在多个方位，放大图只显示了部分位置。先按 contacts_by_clock 定位，"
                                "在同一组数据上比较整圈文字排布，分别检查标题、刻度和成员名称。"
-                               "已有基础 R 圆图可用 # @plotxy-include radial-labels 嵌入实测文字函数。"
+                               "基础 R 图可用 # @plotxy-include radial-labels 嵌入实测文字函数。"
+                               "circlize 每格一个名称时用 circos_label_row(sectors, labels, track.index, y, pt) "
+                               "一次排完整圈，替换原有名称循环。保留其他图层。"
                                "保持图体占比与标签覆盖率，用 compare_label_layouts 核对全页后再选方案。"),
     "verify_ring_structure": ("先按同画布比较环内有色图体半径，勿用中心覆盖率代替相似度。核对上下或左右分区、"
                               "起止角、双端分配、留白与每组的轨道和连线用色。不要先挪动单个文字。"
@@ -47,7 +49,8 @@ _ADVICE = {
                                "复查目标面板的筛选、扇区顺序、两端权重、空白占位及刻度。"
                                "确认名单后保持方位与字号，用 get_skill_guidance(stage='radial_layout') "
                                "中的函数按实测字宽试排文字层，核对内外边界。已有 circlize 实现可仅替换文字层，"
-                               "单行标记 # @plotxy-include radial-labels 提供 radial_labels。不要逐字平移或删名。"),
+                               "单行标记 # @plotxy-include radial-labels 提供 circos_label_row 和 radial_labels。"
+                               "不要逐字平移或删名。"),
     "verify_reference_extent": "先对照完整原图核实四边及面板范围，确定裁图正确后再改绘图代码。",
     "verify_review": "先核对评审缺项和低分维度，不凭缺失信息修改图形。",
     "verify_orientation": ("方向指标和评审均提示顺序问题。核对两端标签、坐标原点和图层顺序，"
@@ -374,8 +377,18 @@ class RevisionMemory:
         order = "" if self._order_noted else _order_hint(result, coverage)
         if order:
             self._order_noted = True
+        repeat = current.get("repeated_ink_contacts")
+        repeated = ""
+        if (isinstance(repeat, dict) and type(repeat.get("same_type_and_size_pairs")) is int
+                and 2 <= repeat["same_type_and_size_pairs"] <= 8
+                and type(repeat.get("median_size_pt")) in (int, float)
+                and 0 < repeat["median_size_pt"] < 500):
+            repeated = (f"与上次退回稿相比，抽查到 {repeat['same_type_and_size_pairs']} 对名称仍相碰，"
+                        f"字体和实测字号未变，中位数 {repeat['median_size_pt']:g} 磅。核查字号下限及设备取整。"
+                        "保持原图行数，先试排文字检查笔画。circlize 单格单名可用 "
+                        "# @plotxy-include radial-labels 的 circos_label_row 在原轨道排字。")
         return (order + self._label_hint(result, current, previous, count, overlap, clipped)
-                + _spacing_hint(coverage))
+                + repeated + _spacing_hint(coverage))
 
     @staticmethod
     def _label_hint(result, current, previous, count, overlap, clipped):

@@ -279,27 +279,37 @@ heading_distances <- function(angle, width, height, center, size, preferred,
 fit_radial_names <- function(words, angle, radius, width, pt, face, upright, gap) {
   n <- length(angle)
   shift <- numeric(n)
-  if (n < 2L || n > 1000L || !capabilities("cairo")) return(shift)
+  native_pdf <- identical(names(grDevices::dev.cur()), "pdf")
+  if (n < 2L || n > 1000L || (!native_pdf && !capabilities("cairo"))) return(shift)
   ix <- order(angle %% 360)
   jx <- c(ix[-1L], ix[1L])
   pitch <- (angle[jx] - angle[ix]) %% 360 * pi / 180
   d <- pitch * pmin(radius[ix], radius[jx])
   close <- d < 1.36 * pmax(pt[ix], pt[jx]) + gap
   if (!any(close)) return(shift)
-  # Measure local ascenders and descenders with the current face and Cairo
-  # metrics. Only the small working sheet is rasterized, never the artwork.
+  # Measure local ascenders and descenders on a matching device. Base PDF
+  # rounds text sizes and has different glyph metrics from Cairo. Only the
+  # working sheet is rasterized, never the artwork.
   path <- tempfile(fileext = ".pdf")
   on.exit(unlink(path), add = TRUE)
   scale <- 10L
   band <- 2 * ceiling(max(pt) * 1.1)
   span <- ceiling(min(max(width) + 6, max(pt) * 10 + 6))
   chunk <- min(n, max(1, floor(3200000 / (scale^2 * band * span))))
-  batches <- split(seq_len(n), ceiling(seq_len(n) / chunk))
+  # Fix raster positions by bearing so permuting input records cannot
+  # change a glyph's sampling phase or the resulting clearance.
+  batches <- split(ix, ceiling(seq_len(n) / chunk))
   left <- upright & sin(angle * pi / 180) < 0
   font <- par("family")
   if (!nzchar(font)) font <- "sans"
-  grDevices::cairo_pdf(path, width = span / 72, height = band * chunk / 72,
-                       family = font, pointsize = 10, onefile = TRUE)
+  if (native_pdf) {
+    font <- switch(font, sans = "Helvetica", serif = "Times", mono = "Courier", font)
+    grDevices::pdf(path, width = span / 72, height = band * chunk / 72,
+                   family = font, pointsize = 10, onefile = TRUE, useDingbats = FALSE)
+  } else {
+    grDevices::cairo_pdf(path, width = span / 72, height = band * chunk / 72,
+                         family = font, pointsize = 10, onefile = TRUE)
+  }
   tryCatch({
     par(mar = rep(0, 4), xaxs = "i", yaxs = "i", xpd = NA, family = font)
     for (batch in batches) {
