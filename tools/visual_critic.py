@@ -676,6 +676,7 @@ def critique_figure_pair(
         **({"radial_capacity": {k: v for k, v in text_audit["radial_capacity"].items()
                                 if k != "next_check"}} if text_audit.get("radial_capacity") else {}),
         "available": text_audit.get("available", False),
+        **({"print_fit": text_audit["print_fit"]} if text_audit.get("print_fit") else {}),
         "total_labels": text_audit.get("total_labels", 0),
         "collision_count": text_audit.get("collision_count", 0),
         "clipped_count": text_audit.get("clipped_count", 0),
@@ -736,6 +737,11 @@ def critique_figure_pair(
         user_prompt += (
             "\nCheck internal_clip_warnings against the rendered figure. A plotting viewport can truncate ink "
             "inside the page. Confirm the intended text, visible part, duplicates and masks before flagging.")
+    if text_audit.get("print_fit"):
+        user_prompt += (
+            "\nprint_fit estimates common label sizes after fitting the page inside a comparison box. "
+            "Use the actual intended placement when known. Separate a print-size caveat from visible "
+            "legibility problems. The estimate alone neither blocks nor approves the figure.")
     if text_audit.get("radial_capacity", {}).get("ink", {}).get("contact_count"):
         user_prompt += (
             "\nInspect radial_capacity.ink examples even if the coarse box count is zero. Two separate "

@@ -43,6 +43,10 @@ Eliminating text collisions MUST NEVER come at the expense of distorting the pub
 ### Why 1:1 Native Sizing Matters (Anti-Shrink Calculation)
 If a script exports a `260 mm` (`10.2 in`) PDF with `6.5 pt` labels and the author scales it down to Nature's `180 mm` double-column width in Illustrator (`scale = 0.69`), every label shrinks to `4.5 pt` (failing Nature's `5 pt` readability floor) and every `0.5 pt` tick shrinks to `0.35 pt`. Designing natively at `180 mm` with `5.5–7.0 pt` fonts guarantees **1:1 print fidelity** with zero manual rescaling.
 
+### Reading the size estimate
+
+When a PDF exceeds the project comparison frame, `pdf_preflight.print_fit` estimates the scaled sizes of the most frequent live labels. The final audit also reports the smallest measurable body text for oversized pages. Check the intended placement and the published layout before changing a figure. Keep labels on the same tracks as the reference. Compare actual ink contact, margins and the space per label when the input contains more items. Record a remaining print-size limitation in the handoff. A larger PDF alone does not improve legibility at a fixed column width.
+
 ## 2. Adobe Illustrator Editable Vector PDF Requirements (STRICT)
 
 *Nature*, *Cell*, and *Science* require all vector text and plot elements to remain **live and editable** in Adobe Illustrator—never outlined into vector paths and never rasterized.

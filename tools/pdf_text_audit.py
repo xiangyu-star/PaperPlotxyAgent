@@ -630,6 +630,20 @@ def _edge_ink(page, raw, fitz, *, nearby=None) -> dict:
     return hits
 
 
+def _print_fit(width_pt, height_pt, sizes):
+    """Show how common live label sizes would change if the whole page were fitted."""
+    width, height = width_pt * 25.4 / 72, height_pt * 25.4 / 72
+    if min(width, height) <= 0 or not sizes:
+        return {}
+    scale = min(183 / width, 247 / height)
+    if scale >= .999:
+        return {}
+    return {"page_mm": [round(width, 1), round(height, 1)], "comparison_box_mm": [183, 247],
+            "scale": round(scale, 5),
+            "common_label_sizes": [{"native_pt": pt, "fitted_pt": round(pt * scale, 2), "count": count}
+                                   for pt, count in sizes.most_common(4)]}
+
+
 def audit_pdf_text_collisions(
     pdf_path: str | Path,
     min_penetration_pt: float = 0.45,
@@ -762,6 +776,7 @@ def audit_pdf_text_collisions(
 
     collisions.sort(key=lambda c: c["penetration_pt"], reverse=True)
     sizes = Counter(item["font_size"] for item in labels)
+    print_fit = _print_fit(pw, ph, sizes)
     # A single misplaced title can cover an entire column. Preserve distinct
     # anchors for repeated labels and expose the page margins even if a local
     # move within the search radius is impossible.
@@ -811,6 +826,7 @@ def audit_pdf_text_collisions(
         "pdf": str(pdf_p),
         "page_size_pt": [round(pw, 2), round(ph, 2)],
         "page_size_mm": [round(pw * 25.4 / 72.0, 2), round(ph * 25.4 / 72.0, 2)],
+        **({"print_fit": print_fit} if print_fit else {}),
         "total_labels": len(labels),
         "label_sizes_pt": [{"pt": value, "count": count} for value, count in sorted(sizes.items())],
         "collision_count": len(collisions),

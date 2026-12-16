@@ -440,6 +440,7 @@ def _audit_preview_pdf(pdf_path: Path, findings: list[dict]) -> None:
                 for s in line.get("spans", [])
                 if str(s.get("text", "")).strip()
             ]
+            sizes = [size for block in text_dict.get("blocks", []) for size in _block_body_sizes(block)]
             if not spans:
                 add(
                     findings,
@@ -449,7 +450,6 @@ def _audit_preview_pdf(pdf_path: Path, findings: list[dict]) -> None:
                     "PDF contains no live editable text spans (text may have been outlined or rasterized)",
                 )
             else:
-                sizes = [size for block in text_dict.get("blocks", []) for size in _block_body_sizes(block)]
                 # Ultra-dense peripheral figures (>100 labels, e.g., Circos) should still match the
                 # published reference's readable typography (~4.0-5.2 pt at 183 mm width); normal figures floor at 4.5 pt.
                 font_floor = 4.0 if len(spans) > 100 else 4.5
@@ -526,13 +526,20 @@ def _audit_preview_pdf(pdf_path: Path, findings: list[dict]) -> None:
                         f"Detected {len(overlaps)} overlapping text-label pairs in preview.pdf (e.g., {', '.join(overlaps[:6])}); enlarge ring/canvas spacing or adjust label font size/offsets until 0 overlaps",
                     )
             if w_mm > 195.0 or h_mm > 255.0:
-                add(
-                    findings,
-                    "WARNING",
-                    "pdf_oversized_beyond_nature_page",
-                    "example_output/preview.pdf",
-                    f"PDF canvas is {w_mm:.1f} x {h_mm:.1f} mm (> Nature double-column 183 x 247 mm max); design natively at 1:1 print width (89/120/183 mm) so Adobe Illustrator scaling does not shrink fonts/strokes",
-                )
+                # Estimate the consequence of fitting the whole page, without
+                # changing an approved drawing or assuming a journal requirement.
+                scale = min(183 / w_mm, 247 / h_mm)
+                fit = {"page_mm": [round(w_mm, 1), round(h_mm, 1)], "comparison_box_mm": [183, 247],
+                       "scale": round(scale, 5)}
+                detail = (f"PDF is {w_mm:.1f} x {h_mm:.1f} mm. Fitting the full page in the project's "
+                          f"183 x 247 mm comparison box scales it to {scale:.1%}.")
+                if sizes:
+                    smallest = min(sizes)
+                    fit.update(smallest_body_pt=round(smallest, 2), fitted_body_pt=round(smallest * scale, 2))
+                    detail += (f" Smallest measured body text would change from {smallest:.2f} pt "
+                               f"to {smallest * scale:.2f} pt. Check legibility at the intended print size.")
+                findings.append({"severity": "WARNING", "code": "pdf_oversized_beyond_nature_page",
+                                 "path": "example_output/preview.pdf", "detail": detail, "print_fit": fit})
     except Exception as exc:
         add(findings, "WARNING", "pdf_inspection_failed", "example_output/preview.pdf", str(exc))
 

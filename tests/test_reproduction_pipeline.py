@@ -2402,6 +2402,29 @@ class ReproductionTests(unittest.TestCase):
         self.assertNotIn("Move the old axis", details)
         self.assertIn("round_index=2", details)
 
+    def test_passed_release_preserves_warnings_before_browser_output_and_on_repair(self):
+        from agent.react_tool_agent import _stage_excerpt
+        from skills_runtime.backend_skill_bridge import BackendSkillBridge
+        registry = build_default_registry(self.root)
+        self.package.mkdir()
+        (self.package / "plot.py").write_text("# fixture")
+        warnings = [{"severity": "WARNING", "code": "large_file_review",
+                     "path": f"input-{i}.tsv", "detail": "x" * 330} for i in range(11)]
+        static = dict(passed=True, returncode=0, stdout=json.dumps({"passed": True, "findings": warnings}), stderr="")
+        browser = dict(passed=True, returncode=0, stdout="Both languages passed", stderr="")
+        with patch.object(BackendSkillBridge, "run_audit_package", return_value=static), \
+                patch.object(BackendSkillBridge, "run_report_audit", return_value=browser), \
+                patch("agent.react_tool_agent.replay_archive", return_value=""):
+            for name in ("audit_backend_package", "build_release_zip"):
+                receipt = json.loads(registry.execute(name, {"package_dir": str(self.package)}))
+                self.assertEqual(receipt["audit_warning_count"], 11)
+                self.assertEqual(receipt["audit_warnings"], warnings[:8])
+        self.assertTrue(receipt["ok"] and receipt["audit_passed"] and receipt["replay_passed"])
+        answer = json.dumps({"release": receipt})
+        self.assertGreater(len(answer), 2500)
+        self.assertEqual(json.loads(_stage_excerpt("stage4_audit_release", answer))["release"], receipt)
+        self.assertEqual(len(_stage_excerpt("stage4_audit_release", "x" * 5000)), 2500)
+
     def test_browser_failure_blocks_tool_and_release(self):
         from skills_runtime.backend_skill_bridge import BackendSkillBridge
         self.package.mkdir(parents=True, exist_ok=True)

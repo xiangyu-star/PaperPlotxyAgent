@@ -52,6 +52,27 @@ class BlindTrialTests(unittest.TestCase):
             blind.record_result(case, "COMPLETED")
             self.assertEqual(summarize(case)[2], "交付校验通过")
             self.assertEqual(json.loads((case / "result.json").read_bytes())["detail"], digest)
+            warnings = [dict(code="pdf_oversized_beyond_nature_page", detail="private-text",
+                             print_fit=dict(comparison_box_mm=[183, 247], smallest_body_pt=6, fitted_body_pt=4.5))]
+            receipt = dict(ok=True, audit_passed=True, replay_passed=True, sha256=digest,
+                           audit_warning_count=1, audit_warnings=warnings)
+            handoff = job / "_work/stage_handoff.json"
+            handoff.parent.mkdir(exist_ok=True)
+            def write_handoff():
+                stage = {"status": "completed", "answer_excerpt": json.dumps({"release": receipt})}
+                handoff.write_text(json.dumps({"overall_status": "COMPLETED",
+                                               "stages": {"stage4_audit_release": stage}}))
+            write_handoff()
+            status = summarize(case)[2]
+            self.assertIn("1 项审计提醒", status)
+            self.assertIn("6.00 → 4.50 pt", status)
+            self.assertNotIn("private", status)
+            warnings[0]["print_fit"]["fitted_body_pt"] = "private"
+            write_handoff()
+            self.assertEqual(summarize(case)[2], "交付校验通过 · 1 项审计提醒")
+            receipt["sha256"] = "a" * 64
+            write_handoff()
+            self.assertEqual(summarize(case)[2], "交付校验通过")
             checksum.write_text(digest + "  other.zip")
             self.assertEqual(summarize(case)[2], "交付校验异常")
 

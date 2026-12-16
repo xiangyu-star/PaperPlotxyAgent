@@ -99,19 +99,42 @@ def checksum(job, expected):
     return bool(expected and _archive_digest(job, expected) == expected)
 
 
-def release_checks(job, handoff, result):
-    """Worker replay and host acceptance are separate observations of the same ZIP."""
-    host = result.get("detail") if result.get("status") == "COMPLETED" else None
+def _release_receipt(handoff):
     stage = handoff.get("stages", {}).get(STAGES[-1], {})
-    worker = None
     if handoff.get("overall_status") == "COMPLETED" and stage.get("status") == "completed":
         try:
             summary = json.loads(stage.get("answer_excerpt", ""))
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, RecursionError):
             summary = None
         receipt = summary.get("release") if isinstance(summary, dict) else None
         if isinstance(receipt, dict) and all(receipt.get(k) is True for k in ("ok", "audit_passed", "replay_passed")):
-            worker = receipt.get("sha256")
+            return receipt
+    return {}
+
+
+def _audit_notice(receipt):
+    """Only show checked numbers, never free text or paths from a worker receipt."""
+    count = receipt.get("audit_warning_count")
+    if type(count) is not int or count <= 0:
+        return ""
+    notice = f" · {count} 项审计提醒"
+    warnings = receipt.get("audit_warnings")
+    for item in warnings if isinstance(warnings, list) else ():
+        if not isinstance(item, dict) or item.get("code") != "pdf_oversized_beyond_nature_page":
+            continue
+        fit = item.get("print_fit")
+        if not isinstance(fit, dict) or fit.get("comparison_box_mm") != [183, 247]:
+            continue
+        before, after = fit.get("smallest_body_pt"), fit.get("fitted_body_pt")
+        if all(type(v) in (int, float) for v in (before, after)) and 0 < after < before < 1000:
+            return notice + f"（按 183 × 247 mm 等比缩放，最小正文 {before:.2f} → {after:.2f} pt）"
+    return notice
+
+
+def release_checks(job, handoff, result):
+    """Worker replay and host acceptance are separate observations of the same ZIP."""
+    host = result.get("detail") if result.get("status") == "COMPLETED" else None
+    worker = _release_receipt(handoff).get("sha256")
     digest = _archive_digest(job, host) if host or worker else None
     return bool(digest and digest == worker), bool(digest and digest == host)
 
@@ -530,6 +553,8 @@ def _summary(case):
               "QUOTA_EXHAUSTED": "服务端报告本次请求额度不足", "TOKEN_BUDGET_REACHED": "本次用量达到上限",
               "STALLED": "连续重复操作，已停止",
               "BLOCKED": "图号冲突，已停止" if review_label == "已核实图号冲突" else "任务受阻，已停止"}.get(status, status)
+    if packed:
+        status += _audit_notice(_release_receipt(handoff))
     counts = "，".join(f"{k} × {v}" for k, v in events.most_common())
     if usage.get("cooldown_seconds"):
         counts += f"（等待 {usage['cooldown_seconds']} 秒）"

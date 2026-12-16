@@ -118,7 +118,8 @@ DEFAULT_SYSTEM_PROMPT = (
     "   - NEVER deliver a figure without visually inspecting it AND verifying ZERO text overlaps/clipping!\n"
     "   - run_job_script returns pdf_preflight when preview.pdf changes. After the first visual review, "
     "use those local collision and clipping hints to refine labels before spending another vision round. "
-    "After changing typography, compare the measured label_sizes_pt across renders. A device can round "
+    "After changing typography, compare the measured label_sizes_pt across renders. When print_fit is present, "
+    "check readability at the intended placement. The comparison box is illustrative. A device can round "
     "requested sizes. Check the PDF and PNG together before resubmitting. Never treat a clean preflight as approval.\n"
     "   - Check explicit author layout rules before the first full render. Resolve any input_order_review "
     "before proceeding. Track order, long-table paint order and tie order after widening may all differ. "
@@ -188,7 +189,7 @@ DEFAULT_SYSTEM_PROMPT = (
     "replace a working parameter to meet this rule.\n"
     "     * Line weights at 1:1 native PDF scale: default **0.5–0.75 pt** for ordinary spines, ticks and borders. Measure intentionally distinct dividers against the reference, preserving their relative weight at the same plot scale. Check for half-covered strokes at shared axes; >= **0.25 pt** for fine interior curves/ribbons.\n"
     "     * Adobe Illustrator live-editable vector PDF: in Python ALWAYS set `matplotlib.rcParams['pdf.fonttype'] = 42`, `ps.fonttype = 42`, `svg.fonttype = 'none'` (NEVER Type 3!). In R prefer `grDevices::pdf(..., family='Helvetica', useDingbats=FALSE)` (pure vector, live editable text, no `q`-glyph circles) or `cairo_pdf()` when UTF-8/system fonts are required. Export PNG preview at **300 DPI** (RGB).\n"
-    "   - Always render offline HTML via `render_bilingual_reports` (which verifies zero leaked raw HTML and synced GSEA CSS), pass `audit_backend_package` with 0 ERROR / 0 WARNING, and package with `build_release_zip`.\n"
+    "   - Always render offline HTML via `render_bilingual_reports` (which verifies zero leaked raw HTML and synced GSEA CSS), resolve all audit errors, retain nonblocking warnings in the handoff, and package with `build_release_zip`.\n"
     "8. Be disciplined with tool budget: never scrape Google/Bing/DuckDuckGo or repeat 403 URLs; use scholarly APIs (`resolve_paper_metadata`, "
     "`extract_paper_sources`, `search_preprint_and_oa`, `search_github_repos`, `fetch_url`, `download_to_job`) cleanly."
 )
@@ -1451,6 +1452,7 @@ def build_default_registry(
             return {
                 "available": True,
                 "total_labels": result.get("total_labels"),
+                **({"print_fit": result["print_fit"]} if result.get("print_fit") else {}),
                 **({"input_field_check": {
                     "candidates": candidates,
                     "check": "标准绘图输入中缺少对应的可选列。核对 members.tsv 所示列及作者最终筛选条件。"
@@ -1844,9 +1846,19 @@ def build_default_registry(
             return {"ok": False, "error": str(exc)[:250]}
 
     def _audit_delivery(pkg: Path) -> dict:
-        static = bridge.run_audit_package(pkg)
+        static = dict(bridge.run_audit_package(pkg))
         if not static["passed"]:
             return static
+        # The report audit appends human-readable output to stdout. Collect
+        # advisories while the package auditor's JSON is still intact.
+        try:
+            report = json.loads(static["stdout"])
+        except (TypeError, ValueError):
+            report = None
+        if isinstance(report, dict) and isinstance(report.get("findings"), list):
+            warnings = [item for item in report["findings"]
+                        if isinstance(item, dict) and item.get("severity") == "WARNING"]
+            static["advisories"] = {"audit_warning_count": len(warnings), "audit_warnings": warnings[:8]}
         # A clean static audit alone cannot detect a broken switcher, stale
         # translated defaults, side-by-side figures or mobile overflow.
         style = registry.reference_package
@@ -1865,6 +1877,7 @@ def build_default_registry(
         return {
             "package_dir": str(pkg.resolve()),
             "passed": res["passed"],
+            **res.get("advisories", {}),
             "returncode": res["returncode"],
             "stdout": res["stdout"][:4000],
             "stderr": res["stderr"][:2000],
@@ -2093,6 +2106,7 @@ def build_default_registry(
             "file_count": file_count,
             "audit_passed": True,
             "replay_passed": True,
+            **audit.get("advisories", {}),
         }
 
     def _visual_compare_figures(generated_image: str, reference_image: str, output_dir: str) -> dict:
@@ -2869,6 +2883,16 @@ GEOMETRY_PATTERN = re.compile(r"(?im)^[ \t>*#`-]*INPUT_MODE[*` \t]*[:：][*` \t]
 
 def _stage_excerpt(stage: str, answer: str) -> str:
     """Keep transfer and resume identical, including conclusions after a long source inventory."""
+    if stage == "stage4_audit_release" and len(answer) > 2500:
+        # The host reads this JSON to verify the ZIP. Cutting it mid-warning
+        # would also invalidate the digest and replay result.
+        try:
+            summary = json.loads(answer)
+        except (ValueError, RecursionError):
+            summary = None
+        receipt = summary.get("release") if isinstance(summary, dict) else None
+        if isinstance(receipt, dict) and receipt.get("ok") is True:
+            return answer
     if stage not in {"stage1_discovery", "stage2_reconstruction"}:
         return answer[:2500]
     if len(answer) <= 4000:
@@ -4497,7 +4521,7 @@ class ReActToolAgent:
                 20,
                 (
                     f"【Stage 4 静态审计与成品打包】针对 jobs/{slug}/package：\n"
-                    "1) 直接调用 audit_backend_package，该工具已含中英文离线浏览器验收。检查 **0 ERROR / 0 WARNING**，有错再针对性修复；build_release_zip 已在干净目录回放两个入口，避免重复编写相同检查；\n"
+                    "1) 直接调用 audit_backend_package，该工具已含中英文离线浏览器验收。逐项修复 ERROR，复核 WARNING 并保留在交付记录。核对成图在目标栏宽下的实际读数，避免为消除提醒而缩小字号或更改数据；build_release_zip 会在干净目录回放两个入口，避免重复编写相同检查；\n"
                     "2) 审计通过后调用 build_release_zip（留空 zip_name 自动生成标准命名 `<plot-family>_<year>_<journal>_Fig<panel>_<language>.zip`）在 jobs/" + slug + "/release/ 生成最终 ZIP 与 `.sha256`，并汇报最终状态、视觉自检轮次/得分、参数数与所有交付路径。"
                 ),
             ),

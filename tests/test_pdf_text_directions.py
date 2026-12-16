@@ -33,6 +33,43 @@ class PdfTextDirections(unittest.TestCase):
             self.assertEqual("pdf_text_label_clipped" in codes, result["clipped_count"] > 0, findings)
             return result
 
+    def test_oversize_advisory_scales_to_the_limiting_dimension_without_changing_pdf(self):
+        inspect = runpy.run_path(str(SKILL_AUDIT))["_audit_preview_pdf"]
+        with tempfile.TemporaryDirectory() as folder:
+            for width, height, expected, text in ((244, 160, 6, True), (120, 494, 4, True),
+                                                   (244, 160, None, False), (183, 220, None, True)):
+                with self.subTest(width=width, height=height, text=text):
+                    path = Path(folder) / f"test-{width}-{height}-{text}.pdf"
+                    with pymupdf.open() as doc:
+                        page = doc.new_page(width=width*72/25.4, height=height*72/25.4)
+                        if text:
+                            page.insert_text((32, 32), "Small label", fontsize=8)
+                        doc.save(path)
+                    original = path.read_bytes()
+                    findings = []
+                    inspect(path, findings)
+                    preflight = audit_pdf_text_collisions(path)
+                    self.assertEqual(original, path.read_bytes())
+                    if width == 183:
+                        self.assertFalse(findings)
+                        self.assertNotIn("print_fit", preflight)
+                        continue
+                    measure, = [f for f in findings if f["code"] == "pdf_oversized_beyond_nature_page"]
+                    self.assertEqual(measure["severity"], "WARNING")
+                    fit = measure["print_fit"]
+                    self.assertEqual(fit["page_mm"], [width, height])
+                    self.assertEqual(fit["comparison_box_mm"], [183, 247])
+                    self.assertEqual(fit.get("fitted_body_pt"), expected)
+                    if text:
+                        self.assertEqual(fit["smallest_body_pt"], 8)
+                        self.assertAlmostEqual(fit["scale"], expected / 8)
+                        self.assertEqual(preflight["print_fit"]["scale"], fit["scale"])
+                        self.assertEqual(preflight["print_fit"]["common_label_sizes"],
+                                         [{"native_pt": 8, "fitted_pt": expected, "count": 1}])
+                    else:
+                        self.assertNotIn("smallest_body_pt", fit)
+                        self.assertNotIn("print_fit", preflight)
+
     def test_real_crossing_and_partial_page_clip_survive_segmentation(self):
         result = self.audit([("North", 8, 80, 80, 25, "heit"),
                              ("South", 8, 82, 76, -23, "hebi"),
