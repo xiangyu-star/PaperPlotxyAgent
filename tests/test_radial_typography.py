@@ -64,6 +64,25 @@ class RadialTypeTests(unittest.TestCase):
         self.assertAlmostEqual(gen["tangential_px"], ref["tangential_px"], delta=.4)
         self.assertGreater(gen["mean_darkness_in_box"], ref["mean_darkness_in_box"]*1.16)
 
+    def test_cell_pitch_separates_density_from_apparent_type_size_without_approving_either(self):
+        ref, dense = fixture(count=140, size=10), fixture(count=175, size=8)
+        self.assertNotIn("outer_spacing", compare(dense, ref))
+        for (_, fit), count in [(ref, 140), (dense, 175)]:
+            fit["angular_allocation"].update(mean_cell_pitch_deg=360/count,
+                                             cells_per_side=[round(.38*count)]*2)
+        result = compare(dense, ref)
+        spacing = result["outer_spacing"]
+        self.assertAlmostEqual(spacing["pitch_ratio"], .8, delta=.005)
+        self.assertLess(spacing["height_ratio"], .9)
+        self.assertAlmostEqual(spacing["height_relative_to_pitch"], 1, delta=.1)
+        self.assertNotIn("verdict", result)
+        self.assertNotIn("score", result)
+        for bad in [float("nan"), True, 50, .25]:
+            dense[1]["angular_allocation"]["mean_cell_pitch_deg"] = bad
+            result = compare(dense, ref)
+            self.assertNotIn("outer_spacing", result)
+            self.assertIn("outer_gray_fragments", result)
+
     def test_abstain_on_incomplete_unmatched_or_undersampled_regions(self):
         ref = fixture()
         image, fit = ref

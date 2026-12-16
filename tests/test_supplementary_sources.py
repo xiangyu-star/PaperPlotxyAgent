@@ -31,6 +31,102 @@ def response(url, text, content_type="text/html", status=200):
 
 
 class SupplementarySourcesTests(unittest.TestCase):
+    def test_failed_pmc_download_rechecks_same_publication_and_exact_attachment_once(self):
+        import hashlib
+        import io
+        import zipfile
+        from contextlib import nullcontext
+        from tools.literature_resolver import listed_pmc_attachment
+        pmc, doi, filename = "PMC70983", "10.1234/ABC", "Table 2.xlsx"
+        source = "https://pmc.ncbi.nlm.nih.gov/articles/instance/70983/bin/Table%202.xlsx"
+        index = "https://www.ebi.ac.uk/biostudies/api/v1/studies/S-EPMC70983"
+        url = "https://www.ebi.ac.uk/biostudies/files/S-EPMC70983/Table%202.xlsx"
+        item = dict(href=url, label=filename, discovery_method="biostudies_study_file", source_url=index)
+        public = dict(ok=True, pmcid=pmc, biostudies_accession="S-E"+pmc, source_article_doi=doi.lower(),
+                      supplementary_files=[item])
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            work = root / "jobs/test/_work"
+            (work / "paper").mkdir(parents=True)
+            path = work / "paper/read.xml"
+            path.write_text('<article><front><article-meta><article-id pub-id-type="pmcid">PMC70983'
+                            '</article-id></article-meta></front></article>')
+            evidence = dict(pmcid=pmc, source_article_doi=doi,
+                            saved_xml=dict(file_path=str(path), sha256=hashlib.sha256(path.read_bytes()).hexdigest()),
+                            supplementary_files=[dict(href=filename, discovery_method="xml_supplement")])
+            skill = root / ".agents/skills/paper-figure-reproduction-backend"
+            skill.mkdir(parents=True)
+            (skill / "SKILL.md").touch()
+            reg = build_default_registry(root)
+            reg.active_work = work
+            reg._paper_evidence[("case",)] = evidence
+            def request(index_row, body, *, first=403):
+                def context(href, status, payload):
+                    stream = Mock(status_code=status, url=href, headers={})
+                    stream.iter_content.return_value = [payload]
+                    return nullcontext(stream)
+                with patch("requests.get", side_effect=[context(source, first, b"unavailable"),
+                                                       context(url, 200, body)]) as http, \
+                        patch("agent.react_tool_agent.fetch_url", return_value=index_row) as metadata:
+                    result = json.loads(reg.execute("download_to_job", dict(
+                        url=source, rel_path="test/_work/paper/local.xlsx", max_mb=3)))
+                    return result, http, metadata
+            dest = work / "paper/local.xlsx"
+            dest.write_bytes(b"existing")
+            for mismatch in (dict(source_article_doi="10.1234/other"), dict(pmcid="PMC123"),
+                             dict(biostudies_accession="S-EPMC1980"), dict(supplementary_files=[]),
+                             dict(supplementary_files=[dict(item, href="https://other.test/table.xlsx")]),
+                             dict(supplementary_files=[dict(item, label="other.xlsx")])):
+                result, http, _ = request({**public, **mismatch}, b"ignored")
+                self.assertFalse(result["ok"])
+                self.assertEqual(http.call_count, 1)
+                self.assertEqual(dest.read_bytes(), b"existing")
+            result, http, metadata = request(public, b"not an xlsx file")
+            self.assertFalse(result["ok"])
+            self.assertEqual(http.call_count, 2)
+            self.assertEqual(dest.read_bytes(), b"existing")
+            self.assertEqual([entry.args[0] for entry in metadata.call_args_list], [index, index + "/info"])
+            location = "https://ftp.ebi.ac.uk/pub/databases/biostudies/S-EPMC/983/S-EPMC70983/Files/"
+            for test, expected in ((location, location + "Table%202.xlsx"), (location.replace("70983", "1234"), url),
+                                   (location.replace("ftp.ebi.ac.uk", "elsewhere.test"), url)):
+                def lookup(link, **kwargs):
+                    return public if link == index else dict(ok=True, biostudies_accession="S-EPMC70983",
+                                                             biostudies_file_directory=test)
+                self.assertEqual(listed_pmc_attachment(source, [evidence], work, lookup)["url"], expected)
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w") as zf:
+                for entry in ["[Content_Types].xml", "xl/workbook.xml"]:
+                    zf.writestr(entry, "<example/>")
+            result, http, _ = request(public, buf.getvalue(), first=200)
+            self.assertTrue(result["ok"])
+            self.assertEqual(result["url"], url)
+            self.assertEqual(result["archive_match"]["doi"], doi.lower())
+            self.assertEqual(dest.read_bytes(), buf.getvalue())
+            self.assertEqual(http.call_args_list[-1].args[0], url)
+            import requests
+            listing = dict(ok=True, biostudies_accession="S-EPMC70983", biostudies_file_directory=location)
+            denied = nullcontext(Mock(status_code=404, url=source))
+            good = Mock(status_code=200, url=url, headers={})
+            good.iter_content.return_value = [buf.getvalue()]
+            eof = requests.ConnectionError("Connection reset by peer")
+            with patch("agent.react_tool_agent.fetch_url", side_effect=[public, listing]), \
+                    patch("agent.react_tool_agent.time.sleep"), \
+                    patch("requests.get", side_effect=[denied, eof, eof, nullcontext(good)]) as http:
+                result = json.loads(reg.execute("download_to_job", dict(
+                    url=source, rel_path="test/_work/paper/local.xlsx", max_mb=3)))
+                self.assertTrue(result["ok"], result)
+                self.assertEqual([r.args[0] for r in http.call_args_list],
+                                 [source, location + "Table%202.xlsx", location + "Table%202.xlsx", url])
+                self.assertIn("interrupted_location", result["archive_match"])
+            with patch("agent.react_tool_agent.fetch_url") as lookup:
+                for link in (source+"?t=1", source.replace("70983", "888"), source.replace("Table", "Other"),
+                             source.replace("Table", "%2FTable"), source.replace("https", "http")):
+                    self.assertFalse(listed_pmc_attachment(link, [evidence], work, lookup))
+                self.assertFalse(listed_pmc_attachment(source, [evidence], work.parent, lookup))
+                path.write_text("replaced")
+                self.assertFalse(listed_pmc_attachment(source, [evidence], work, lookup))
+                lookup.assert_not_called()
+
     def test_known_article_page_exposes_a_named_software_query_after_the_visible_excerpt(self):
         url = "https://institution.test/research"
         article = "<article>" + "Observation. " * 65 + "We present SkyBand. SkyBand is available.</article>"

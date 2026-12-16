@@ -155,6 +155,18 @@ def _measure(image, fit, width):
                                        "darkness_density": round(float(np.median(d)), 3)}
     fragments = _fragments(x[regular], y[regular], dx[regular], dy[regular], shade[regular], width+2)
     if fragments:
+        # Project the spacing of neighbouring rim rays onto the direction
+        # perpendicular to a name. On an ellipse the median over bearings
+        # is rx*ry / hypot(rx, ry) * sqrt(2), before multiplying by the
+        # angular spacing. This is a rim estimate, not an individual slot.
+        step = allocation.get("mean_cell_pitch_deg")
+        sides = allocation.get("cells_per_side")
+        if (type(step) in (int, float) and .1 <= step <= 15 and isinstance(sides, list)
+                and len(sides) == 2 and all(type(v) is int and 4 <= v <= 1000 for v in sides)
+                and 130 <= step * sum(sides) <= 360 - sum(spans) + 1):
+            pitch = math.radians(step) * rx * ry * math.sqrt(2) / math.hypot(rx, ry)
+            if 2 <= pitch <= 100:
+                fragments["rim_pitch_px"] = round(float(pitch), 2)
         result["outer_gray_fragments"] = fragments
     return result
 
@@ -176,7 +188,17 @@ def compare_radial_ink(generated, reference, fits):
             common.remove("opening_bands")
         if not common:
             return {}
+        detail = {}
+        if "outer_gray_fragments" in common:
+            first, second = a["outer_gray_fragments"], b["outer_gray_fragments"]
+            if first.get("rim_pitch_px") and second.get("rim_pitch_px"):
+                pitch = first["rim_pitch_px"] / second["rim_pitch_px"]
+                height = first["tangential_px"] / second["tangential_px"]
+                detail["outer_spacing"] = {"pitch_ratio": round(pitch, 3),
+                                           "height_ratio": round(height, 3),
+                                           "height_relative_to_pitch": round(height / pitch, 3)}
         return {"display_width_px": width,
+                **detail,
                 **{k: {"generated": a[k], "reference": b[k]} for k in sorted(common)}}
     except (KeyError, ValueError, ArithmeticError, AttributeError, OSError, IndexError, TypeError):
         return {}

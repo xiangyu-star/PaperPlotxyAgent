@@ -882,6 +882,75 @@ def _pmc_supplements(pmcid, source_url) -> list[dict[str, str]]:
     }]
 
 
+def listed_pmc_attachment(url, evidence, work, lookup):
+    """Resolve one failed public attachment only from matching article records.
+
+    Bind the PMC route to an intact same-task XML receipt, then require an
+    independent accession, publication ID, DOI and exact file listing. Never
+    guess supplementary numbering or an archive directory.
+    """
+    route = urlsplit(url)
+    if (route.scheme != "https" or route.netloc not in {"pmc.ncbi.nlm.nih.gov", "europepmc.org"}
+            or route.query or route.fragment):
+        return {}
+    match = re.fullmatch(r"/articles/(?:instance/|PMC)([1-9]\d{0,11})/bin/([^/]{1,480})", route.path)
+    if not match:
+        return {}
+    pmcid, name = "PMC" + match[1], unquote(match[2])
+    if (not name.isprintable() or name.strip() != name or re.search(r"[\\/:?#%]", name)
+            or not re.search(r"\.(?:xlsx|xls|zip|pdf|csv|tsv|gz)$", name, re.I)):
+        return {}
+    identifiers = set()
+    for doc in evidence:
+        if not isinstance(doc, dict) or doc.get("pmcid") != pmcid:
+            continue
+        record = doc.get("saved_xml")
+        doi = _doi_key(doc.get("source_article_doi"))
+        if (not isinstance(record, dict) or not doi or not isinstance(record.get("file_path"), str)
+                or not any(isinstance(f, dict) and f.get("discovery_method") == "xml_supplement"
+                           and unquote(f.get("href", "")) == name for f in doc.get("supplementary_files", []))):
+            continue
+        try:
+            path = Path(record["file_path"])
+            if (path.parent != work / "paper" or path.resolve(strict=True) != path
+                    or not path.is_file() or not 0 < path.stat().st_size <= 16 << 20):
+                continue
+            raw = path.read_bytes()
+            if hashlib.sha256(raw).hexdigest() != record.get("sha256"):
+                continue
+            meta = ET.fromstring(raw).find("./front/article-meta")
+            if meta is None:
+                continue
+            ids = {n.text for n in meta.findall("article-id") if n.get("pub-id-type") in ("pmcid", "pmc")}
+            if not ids or not ids.issubset({pmcid, match[1]}):
+                continue
+            identifiers.add(doi)
+        except (OSError, ValueError, RuntimeError, ET.ParseError):
+            continue
+    if len(identifiers) != 1:
+        return {}
+    accession = "S-E" + pmcid
+    index = "https://www.ebi.ac.uk/biostudies/api/v1/studies/" + accession
+    result = lookup(index, max_chars=1000)
+    if (not result.get("ok") or result.get("biostudies_accession") != accession
+            or result.get("pmcid") != pmcid or _doi_key(result.get("source_article_doi")) not in identifiers):
+        return {}
+    expected = "https://www.ebi.ac.uk/biostudies/files/" + accession + "/" + quote(name, safe="")
+    if not any(f.get("href") == expected and f.get("label") == name
+               and f.get("discovery_method") == "biostudies_study_file" and f.get("source_url") == index
+               for f in result.get("supplementary_files", []) if isinstance(f, dict)):
+        return {}
+    evidence = {"url": expected, "catalogue": index, "pmcid": pmcid, "doi": next(iter(identifiers)), "file": name}
+    info = lookup(index + "/info", max_chars=1000)
+    directory = info.get("biostudies_file_directory")
+    if (info.get("ok") and info.get("biostudies_accession") == accession and isinstance(directory, str)
+            and re.fullmatch(r"https://ftp\.ebi\.ac\.uk/pub/databases/biostudies/S-EPMC/[\w-]{1,44}/"
+                             + accession + "/Files/", directory, re.ASCII)):
+        evidence.update(public_location=index + "/info", listed_url=expected,
+                        url=directory + quote(name, safe=""))
+    return evidence
+
+
 def _http_get(
     url: str,
     params: dict | None = None,

@@ -44,6 +44,7 @@ from tools.literature_resolver import (
     html_access_issue,
     extract_paper_sources,
     fetch_url,
+    listed_pmc_attachment,
     resolve_paper_metadata,
     search_github_repos,
     search_preprint_and_oa,
@@ -1097,6 +1098,38 @@ def build_default_registry(
         return result
 
     def _download_to_job(url: str, rel_path: str, max_mb: int = 150, allow_matching_prefix: bool = False) -> dict:
+        first = _download_once(url, rel_path, max_mb, allow_matching_prefix)
+        work = registry.active_work
+        if (first.get("ok") or not work or not registry._paper_evidence or first.get("resumable")
+                or first.get("failure_kind") == "configuration"
+                or not (first.get("http_status") in (403, 404, 410, 502, 503, 504)
+                        or str(first.get("error", "")).startswith(("Received an HTML", "Download interrupted",
+                            "Connection interrupted", "Missing PDF header", "Expected ZIP", "Expected XLSX")))):
+            return first
+        try:
+            source = listed_pmc_attachment(url.strip(), registry._paper_evidence.values(), work.resolve(), fetch_url)
+        except (OSError, ValueError, TypeError, RuntimeError):
+            return first
+        if not source or Path(rel_path).suffix.lower() != Path(source["file"]).suffix.lower():
+            return first
+        # Use the same size, path, stream and file-type checks as the
+        # requested URL. The original failure and new provenance stay visible.
+        other = _download_once(source["url"], rel_path, max_mb, allow_matching_prefix)
+        if (source.get("listed_url") and other.get("failure_kind") == "repeated_interruption"
+                and not other.get("partial_bytes")):
+            # The repository's official download endpoint may remain
+            # available when its public storage endpoint cannot be reached.
+            # Never restart a partial file or try a second destination.
+            source = {**source, "interrupted_location": source["url"], "url": source["listed_url"]}
+            other = _download_once(source["url"], rel_path, max_mb, allow_matching_prefix)
+        return {"ok": other.get("ok") is True, "archive_match": source,
+                "original_status": first.get("http_status") or first.get("error", "")[:90],
+                "next_check": ("Check the downloaded table or attachment contents against the source method."
+                               if other.get("ok") else "A catalogue entry does not establish retrieval. "
+                               "For a transient error retry archive_match.url with the same destination."),
+                **other}
+
+    def _download_once(url: str, rel_path: str, max_mb: int, allow_matching_prefix: bool) -> dict:
         """Download a public file (Source Data xlsx/tsv/csv, reference figure png, etc.) strictly into jobs/ and record SHA-256."""
         import hashlib
         import requests
@@ -1293,6 +1326,15 @@ def build_default_registry(
                         validator.write_text("", encoding="utf-8")
                         return interrupted("File does not match the advertised MD5. Check the source version.")
                     inventory["md5_verified"] = True
+                if target.suffix.lower() == ".xlsx":
+                    try:
+                        with zipfile.ZipFile(partial) as book:
+                            fields = set(book.namelist())
+                        if not {"[Content_Types].xml", "xl/workbook.xml"} <= fields:
+                            raise zipfile.BadZipFile
+                    except (zipfile.BadZipFile, UnicodeError):
+                        validator.write_text("", encoding="utf-8")
+                        return interrupted("Expected XLSX but received a different document. Verify the public source.")
                 if target.suffix.lower() == ".zip":
                     from tools.workbook_preview import workbook_inventory
                     try:

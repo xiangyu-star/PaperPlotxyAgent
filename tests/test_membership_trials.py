@@ -15,7 +15,7 @@ from agent.react_tool_agent import _layout_proof_action, _review_excerpt
 from scripts.blind_trial import SKILL
 from tools import membership_plot as profile
 from tools.membership_trials import (blocked_layout_trials, _variants, _aligned_variants, _clean, _shortlist, _title_variants,
-                                     _same_renderer, _display_marks)
+                                     _same_renderer, _display_marks, _opening_adjustment)
 
 
 LIB = Path(__file__).resolve().parents[1] / SKILL
@@ -203,6 +203,43 @@ class LayoutProofs(unittest.TestCase):
         original = dict(changes={"item_pt": 4.3}, outward_p90_pt=.24)
         wider = dict(changes={"item_pt": 4.5, "figure_width": 8.5}, outward_p90_pt=.23)
         self.assertIs(_shortlist([wider, original], self.defaults)[0], original)
+
+    def test_opening_scale_changes_need_a_role_match_and_keep_unsized_proofs(self):
+        issues = [{"category": "labels_and_typography",
+                   "generated_observation": "The headings are smaller and lighter at equal width."}]
+        banks = dict(generated=dict(traces_per_side=[3, 3], tangential_px=11.8, darkness_density=.22),
+                     reference=dict(traces_per_side=[3, 3], tangential_px=16.5, darkness_density=.28))
+        geo = dict(equal_width_ink=dict(opening_bands=banks), label_bands={"names": {"reference_compact": True}})
+        defaults = dict(self.defaults, title_face=1)
+        self.assertEqual(_opening_adjustment(defaults, geo, issues), {"title_face": 6, "factor": 1.22})
+        self.assertFalse(_opening_adjustment(defaults, geo, []))
+        self.assertFalse(_opening_adjustment(defaults, geo, [dict(issues[0], generated_observation="Small names")]))
+        self.assertFalse(_opening_adjustment(dict(defaults, show_titles=False), geo, issues))
+        audit = self.review["text_collision_audit"]
+        audit["radial_capacity"]["median_neighbor_pitch_pt"] = 2.7
+        base = _aligned_variants(self.defaults, geo, audit["radial_capacity"])
+        def read_trials(cmd, **kwargs):
+            variants = json.loads((Path(kwargs["cwd"])/"variants.json").read_bytes())
+            self.assertEqual(len(variants), len(base))
+            self.assertGreaterEqual(len(variants), 4)
+            self.assertEqual(variants[:-2], base[:-2])
+            for actual, before in zip(variants[-2:], base[-2:]):
+                self.assertGreater(actual["title_pt"], before.get("title_pt", self.defaults["title_pt"]))
+                self.assertLessEqual({key for key in actual if before.get(key)!=actual[key]}, {"title_face","title_pt"})
+            raise subprocess.TimeoutExpired("Rscript", 1)
+        with patch("tools.membership_trials.run_script", side_effect=read_trials) as run:
+            self.assertFalse(self.check(metrics={"ring_geometry": geo}, blocking_defects=issues))
+            run.assert_called_once()
+        banks["generated"].update(darkness_density=.28)
+        self.assertEqual(_opening_adjustment(defaults, geo, issues)["title_face"], 5)
+        for change in (dict(tangential_px=15.8), dict(tangential_px=float("nan")), dict(traces_per_side=[3, 2])):
+            pair = dict(banks, generated=dict(banks["generated"], **change))
+            self.assertFalse(_opening_adjustment(defaults, dict(equal_width_ink=dict(opening_bands=pair)), issues))
+        revised = dict(changes={"title_pt": 9}, heading_trial=True, outward_p90_pt=.26)
+        regular = dict(changes={"item_space_pt": .1}, outward_p90_pt=.23)
+        self.assertIs(_shortlist([regular, revised], defaults)[0], revised)
+        revised["outward_p90_pt"] = 6
+        self.assertIs(_shortlist([regular, revised], defaults)[0], regular)
 
     def test_projection_and_horizontal_radius_require_reliable_measurements(self):
         samples = {"reference": dict(RIM["reference"], rim_aspect_xy=1.08, horizontal_radius_pct_short_side=33.4),

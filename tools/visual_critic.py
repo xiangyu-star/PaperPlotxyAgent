@@ -754,6 +754,15 @@ def critique_figure_pair(
                 "Use measured cell pitch and the one-row test separately to assess density. "
                 "Do not mistake narrow glyphs or a denser input for smaller or fainter lettering. "
                 "Do not infer a defect or acceptance from a numerical ratio alone.")
+            if diff_info["metrics"]["ring_geometry"]["equal_width_ink"].get("outer_spacing"):
+                user_prompt += (
+                    "\nouter_spacing compares generated/reference fragment height and rim spacing at equal width. "
+                    "height_relative_to_pitch divides those two ratios. Where each cell has a name, distinguish "
+                    "a size change proportional to closer cells from excessive shrinkage. Inspect native "
+                    "legibility, real ink contacts, weight and the actual name positions. This is not a font "
+                    "measurement or a waiver. It never explains small group headings, symbols or tick text. "
+                    "Evaluate these independently. Do not prescribe a uniform scale increase that recreates "
+                    "collisions on a confirmed single row.")
         if all(fidelity.get(k, {}).get("rim_aspect_xy") for k in ("reference", "generated")):
             user_prompt += (
                 "\nFor matched complete rims, distinguish rim_aspect_xy (horizontal/vertical radius) "

@@ -10,6 +10,8 @@
 
 Record access date, canonical URL, version/commit, exact path/cell/function/object, file size and SHA-256 when local bytes are decisive. Record failed access and authentication boundaries; do not infer file contents from a landing page.
 
+When an article's supplementary link fails, check the full-text XML and the public archive catalogue for the same publication. Match the PMCID, DOI and exact file name. If the tool returns `archive_match`, inspect the actual file, confirm its format and sheet contents, and keep the archive source and digest in the work record. A candidate link or an interrupted transfer does not establish access to the table. For linked studies, check whether a GEO series points to subseries containing the actual study groups.
+
 ## Provenance classes
 
 - `AUTHOR_EXACT`: the authors' exact paper, code, data object, mapping or output.

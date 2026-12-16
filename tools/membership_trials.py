@@ -165,6 +165,43 @@ def _aligned_variants(defaults, geometry, ring, *, title_clip=False):
     return choices
 
 
+def _opening_adjustment(defaults, geometry, issues):
+    """Offer a larger heading proof only for two corroborated, matched banks."""
+    if not defaults["show_titles"]:
+        return {}
+    evidence = geometry.get("equal_width_ink", {}).get("opening_bands") or {}
+    expected = [len(defaults["positive_titles"]), len(defaults["negative_titles"])]
+    if not all(isinstance(evidence.get(k), dict) and evidence[k].get("traces_per_side") == expected
+               for k in ("generated", "reference")):
+        return {}
+    a, b = evidence["generated"], evidence["reference"]
+    if not all(type(x.get("tangential_px")) in (int, float) and 4 <= x["tangential_px"] <= 35
+               for x in (a, b)) or not .55 <= a["tangential_px"] / b["tangential_px"] < .86:
+        return {}
+    # Visual role and error direction must be confirmed in the same
+    # finding. No file names, item values or model-supplied numbers are used.
+    observations = []
+    for issue in issues:
+        if not isinstance(issue, dict) or issue.get("category") != "labels_and_typography":
+            continue
+        message = str(issue.get("generated_observation", ""))[:1200]
+        for clause in re.split(r"[.。;；\n]", message):
+            if re.search(r"\b(?:headings?|titles?)\b|标题", clause, re.I) and re.search(
+                    r"\b(?:small(?:er)?|shorter|undersized|tiny)\b|偏小|过小|更小|偏矮", clause, re.I):
+                observations.append(clause)
+    if not observations:
+        return {}
+    # Reserve an unchanged alternative. A measured ink ratio is not an
+    # exact conversion to point size and must not be treated as one.
+    face = int(defaults["title_face"] - 1) % 4 + 1
+    if (face in (1, 3) and all(type(x.get("darkness_density")) in (int, float)
+                               and .08 <= x["darkness_density"] <= .65 for x in (a, b))
+            and a["darkness_density"] < .85*b["darkness_density"]
+            and any(re.search(r"\b(?:lighter|thinner|fainter)\b|偏细|偏淡|更细", s, re.I) for s in observations)):
+        face += 1
+    return {"factor": min(1.22, b["tangential_px"] / a["tangential_px"]), "title_face": face + 4}
+
+
 def _title_variants(defaults, audit):
     """Probe only proven edge clips. Keep the page, physical sizes and sectors fixed."""
     if not defaults["show_titles"] or not audit.get("clipped_count"):
@@ -325,7 +362,8 @@ def _shortlist(options, defaults):
         # Prefer fuller lettering when the difference is less than a tenth
         # of an em. Fractional side bearings alone can cause such a delta.
         near = [x for x in options if distance(x) <= best + defaults["item_pt"] / 10]
-        compact = min(near, key=lambda x: (narrow(x), -size(x), distance(x), len(x["changes"])))
+        compact = min(near, key=lambda x: (narrow(x), -size(x), not x.get("heading_trial"),
+                                           distance(x), len(x["changes"])))
         # Give the model an option without condensed lettering, even when
         # the nearest-to-track sample uses larger narrow text.
         candidates = [x for x in options if x is not compact]
@@ -410,6 +448,19 @@ def blocked_layout_trials(work: Path, skill: Path, review: dict, rscript: str, e
             variants = title_proofs or _variants(defaults, fidelity)
         if not variants:
             return {}
+        adjusted = set()
+        if single and not repeated and not title_proofs and len(variants) >= 4:
+            heading = _opening_adjustment(defaults, geometry, review["blocking_defects"])
+            if heading:
+                # Use the last two slots of the existing budget. Keep
+                # regular-size fallbacks on this sheet if long titles clip.
+                for i, patch in enumerate(variants, 1):
+                    if i > len(variants)-2:
+                        size = patch.get("title_pt", defaults["title_pt"])
+                        trial_size = min(26., round(size*heading["factor"], 2))
+                        if trial_size > size:
+                            patch.update(title_face=heading["title_face"], title_pt=trial_size)
+                            adjusted.add(i)
         members = backend._read(active / "example_input/members.tsv")
         if (not primary_matrix(active, members.splitlines()[0].split("\t"))
                 or len(members.splitlines()) != count + 1):
@@ -471,7 +522,7 @@ def blocked_layout_trials(work: Path, skill: Path, review: dict, rscript: str, e
                 evidence = _clean(proof, count, mode in _NARROW_ROWS,
                                   narrow_title_pt=title_pt if narrow_title else None)
                 if evidence:
-                    options.append({"changes": patch, **evidence})
+                    options.append({"changes": patch, **evidence, **({"heading_trial": True} if i in adjusted else {})})
             if not options:
                 return {}
             distance = ring.get("one_row_probe", {}).get("current_outward_p90_pt")
