@@ -3141,6 +3141,62 @@ def _review_excerpt(content: str) -> str:
     return "\n".join(lines)[:1460]
 
 
+_OMITTED_LINES = "[Repeated numbered lines omitted. Identical lines were read in the full script.]"
+
+
+def _repeated_source_reads(messages: list[dict], latest: int, limit: int):
+    """Prefer one intact, explicitly read source over a pile of identical fragments.
+
+    Only compare returned lines, never open a path or synthesize unread lines.
+    Inconsistent reads disable this optimization for the entire source.
+    """
+    groups = {}
+    for index, msg in enumerate(messages):
+        if msg.get("role") != "tool" or msg.get("name") != "read_local_file":
+            continue
+        try:
+            data = json.loads(msg["content"])
+        except (KeyError, ValueError, TypeError, RecursionError):
+            continue
+        path = data.get("file_path") if isinstance(data, dict) else None
+        if not isinstance(path, str) or not re.search(
+                r"(?:^|/)jobs/[^/]+/_work/repo(?:-[0-9a-f]{12})?/(?:[^/]+/)*[^/]+\.(?:[rR]|py)$",
+                path.replace("\\", "/")):
+            continue
+        group = groups.setdefault(path, [])
+        body, total = data.get("content"), data.get("total_lines")
+        if body == _OMITTED_LINES:
+            continue
+        span = re.fullmatch(r"(\d{1,6})-(\d{1,6})", str(data.get("shown_lines", "")))
+        if (not span or type(total) is not int or not 1 <= total <= 500 or data.get("next_read")
+                or not isinstance(body, str) or not 0 < len(body) <= 20000):
+            group.append(None)
+            continue
+        start, end = map(int, span.groups())
+        lines = body.split("\n")
+        if (not 1 <= start <= end <= total or len(lines) != end - start + 1
+                or not all(line.startswith(f"{n}: ") for n, line in enumerate(lines, start))):
+            group.append(None)
+            continue
+        group.append((index, total, start, end, lines, data))
+    # Bound protected text, even if a job has opened many scripts.
+    keep, repeats, left = set(), {}, min(36000, limit // 5)
+    for group in sorted(groups.values(), key=len, reverse=True):
+        if not group or None in group:
+            continue
+        whole = next((r for r in reversed(group) if r[2] == 1 and r[1] == r[3]), None)
+        if not whole or len(whole[-1]["content"]) > left:
+            continue
+        if any(n != whole[1] or lines != whole[4][a-1:b] for _, n, a, b, lines, _ in group):
+            continue
+        keep.add(whole[0])
+        left -= len(whole[-1]["content"])
+        for i, _, _, _, _, row in group:
+            if i != whole[0] and i < min(latest, len(messages)-1) and len(row["content"]) > 400:
+                repeats[i] = json.dumps({**row, "content": _OMITTED_LINES}, ensure_ascii=False)
+    return keep, repeats
+
+
 def bounded_context(messages: list[dict], limit: int = 200000) -> list[dict]:
     """Shorten older observations for the provider, preserving the tool-call protocol and local history."""
     # Responses keeps a normalized tool_calls copy for the local executor, but
@@ -3161,7 +3217,21 @@ def bounded_context(messages: list[dict], limit: int = 200000) -> list[dict]:
     # possible. A trailing planner reminder must not hide new tool output.
     latest = next((i for i in range(len(messages) - 1, -1, -1)
                    if messages[i].get("role") == "assistant"), len(messages))
-    for idx, message in enumerate(messages[:-1]):
+    keep, repeats = _repeated_source_reads(messages, latest, limit)
+    for idx, replacement in repeats.items():
+        original = messages[idx]
+        view[idx] = {**original, "content": replacement}
+        excess -= wire_size(original) - wire_size(view[idx])
+    # Give new tool output priority over an older complete read if the two
+    # cannot fit together. Never rewrite or reorder the local transcript.
+    order = ([i for i in range(latest) if i not in keep] + sorted(i for i in keep if i < latest)
+             + list(range(latest, len(messages)-1)))
+    for idx in order:
+        if idx == len(messages)-1 or idx in repeats:
+            continue
+        if idx in keep and excess <= limit // 4:
+            continue
+        message = messages[idx]
         if idx >= latest and excess <= limit // 4:
             break
         if excess <= 0:

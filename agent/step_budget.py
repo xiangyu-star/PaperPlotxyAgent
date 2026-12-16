@@ -422,6 +422,7 @@ class StepBudget:
         else:
             self._layer_revisions.clear()
         audit = review.get("text_collision_audit") or {}
+        prior_text = self._text_baseline
         self._text_baseline = None
         record = review.get("visual_candidate")
         digest = record.get("input_sha256") if isinstance(record, dict) else None
@@ -429,6 +430,16 @@ class StepBudget:
         if (unseen_render and defects and measured and review.get("reference_extent") == "complete"
                 and isinstance(digest, str) and re.fullmatch("[0-9a-f]{64}", digest)):
             self._text_baseline = digest, measured
+            # A verified last repair can remove every collision while a separate
+            # style finding keeps the same score and blocker count. Give it the
+            # same bounded opportunity as a redraw just before formal review.
+            if (complete_pair and prior_text and prior_text[0] == digest and self._last_review
+                    and self._last_review == previous_review and record.get("regressions") == []
+                    and review.get("convergence_status") == "REFINING"):
+                before = prior_text[1]
+                if (any(before[i] for i in (0, 1, 3)) and not any(measured[i] for i in (0, 1, 3))
+                        and measured[2] >= before[2] and measured[4] >= before[4]):
+                    self._progress_reason = "verified_text_clearance"
         if not audit.get("available"):
             self._labels.clear()
             self._type_scores.clear()
@@ -501,7 +512,8 @@ class StepBudget:
                 or not reviewed or files.get(PREVIEW_PNG) != reviewed[0]
                 or (reviewed[1] and files.get(PREVIEW_PDF) != reviewed[1])
                 or (REFERENCE_PNG in files and files[REFERENCE_PNG] != reviewed[2])
-                or (self._progress_reason in {"fewer_blockers", "reviewed_glyph_repair"} and REFERENCE_PNG not in files)
+                or (self._progress_reason in {"fewer_blockers", "reviewed_glyph_repair", "verified_text_clearance"}
+                    and REFERENCE_PNG not in files)
                 or not self._labels or not (sum(self._labels[-1]) or self._progress_reason)):
             return 0
         grant = min(chunk, self.remaining - reserve - 1)

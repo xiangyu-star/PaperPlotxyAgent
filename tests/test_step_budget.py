@@ -1035,6 +1035,46 @@ class BudgetTests(unittest.TestCase):
                 self.assertEqual(b.events[-1]["reason"], "reviewed_glyph_repair")
                 self.assertEqual(b.visual_repair_window(files), 0)
 
+    def test_removing_all_text_faults_can_spend_the_existing_spare_on_a_tied_review(self):
+        from agent.step_budget import PREVIEW_PDF, PREVIEW_PNG, REFERENCE_PNG
+
+        files = {PREVIEW_PNG: "clean", PREVIEW_PDF: "new", REFERENCE_PNG: "ref"}
+        clear = dict(available=True, collision_count=0, clipped_count=0, total_labels=175,
+                     internal_clip_check_complete=True,
+                     radial_capacity={"ink": dict(available=True, label_count=182, contact_count=0)})
+        data = {"input_sha256": "a" * 64, "regressions": []}
+        first = self._scored_review("earlier", "old", score=83, visual_candidate=data, reference_extent="complete",
+                                    text_collision_audit={**clear, "collision_count": 2})
+        last = self._scored_review("clean", "new", score=83, visual_candidate=data, reference_extent="complete",
+                                   text_collision_audit=clear)
+        for changes in ({"text_collision_audit": {**clear, "total_labels": 173}},
+                        {"text_collision_audit": {**clear, "internal_clip_check_complete": False}},
+                        {"text_collision_audit": {**clear, "radial_capacity": None}},
+                        {"text_collision_audit": {**clear, "radial_capacity": {
+                            "ink": dict(available=True, label_count=182, contact_count=1)}}},
+                        {"visual_candidate": {**data, "input_sha256": "b"*64}},
+                        {"visual_candidate": {**data, "regressions": ["lost marks"]}},
+                        {"reference_extent": "partial"}, {"overall_score": 82},
+                        {"blocking_defects": [{}, {}, {}]}, {"reviewed_pdf_content": "old"},
+                        {"convergence_status": "FAILED"}):
+            with self.subTest(changes=changes):
+                budget = StepBudget(stage="stage2_reconstruction", used=80)
+                budget.observe_layout(first)
+                budget.observe_layout({**last, **changes})
+                self.assertEqual(budget.visual_repair_window(files), 0)
+        for used, grant in ((110, 10), (119, 6), (125, 0)):
+            budget = StepBudget(160, used=used-80)
+            budget.start_stage("stage2_reconstruction")
+            budget.observe_layout(first)
+            budget.observe_layout(last)
+            budget.used = used
+            self.assertEqual(budget.visual_repair_window({PREVIEW_PNG: "clean", PREVIEW_PDF: "new"}), 0)
+            self.assertEqual(budget.extension(files, []), grant)
+            if grant:
+                self.assertEqual(budget.events[-1]["reason"], "verified_text_clearance")
+                self.assertEqual(budget.visual_repair_window(files), 0)
+                self.assertGreaterEqual(budget.remaining - grant - 1, 34)
+
     def test_visual_progress_requires_unseen_render_even_when_scores_improve(self):
         from agent.step_budget import PREVIEW_PDF, PREVIEW_PNG, REFERENCE_PNG
 
