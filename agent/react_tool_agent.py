@@ -391,6 +391,24 @@ def _find_pandoc_dir() -> str | None:
     return None
 
 
+def _lost_script_bindings(path: Path, content: str) -> list[str]:
+    """Detect a likely continuation sent as a replacement, without executing either script."""
+    import builtins
+    import symtable
+
+    if len(content) > 512_000 or not path.is_file() or path.stat().st_size > 512_000:
+        return []
+    try:
+        old = symtable.symtable(path.read_text(encoding="utf-8-sig"), "<current>", "exec")
+        new = symtable.symtable(content, "<proposed>", "exec")
+    except (OSError, ValueError, SyntaxError, RecursionError, OverflowError):
+        return []
+    defined = {s.get_name() for s in old.get_symbols() if s.is_imported() or s.is_assigned()}
+    referenced = {s.get_name() for s in new.get_symbols()
+                  if s.is_referenced() and not (s.is_imported() or s.is_assigned())}
+    return sorted((defined & referenced) - set(vars(builtins)))[:6]
+
+
 def build_default_registry(
     project_root: str | Path,
     provider: OpenAIProvider | None = None,
@@ -965,7 +983,9 @@ def build_default_registry(
             "pages": pages_out,
         }
 
-    def _write_job_file(rel_path: str, content: str, append: bool = False, replace_once: str | None = None) -> dict:
+    unspecified = object()
+
+    def _write_job_file(rel_path: str, content: str, append=unspecified, replace_once: str | None = None) -> dict:
         """Safely create or overwrite a text file strictly inside jobs/."""
         target = _resolve_path(rel_path, job=True)
         try:
@@ -973,6 +993,16 @@ def build_default_registry(
         except ValueError:
             return {"ok": False, "error": f"Access denied: write_job_file may only write inside {_active_case()}"}
         target.parent.mkdir(parents=True, exist_ok=True)
+        if append is unspecified:
+            append = False
+            if (replace_once is None and registry.active_work and isinstance(content, str)
+                    and target.suffix.lower() == ".py" and target.is_relative_to(registry.active_work.resolve())):
+                missing = _lost_script_bindings(target, content)
+                if len(missing) >= 2:
+                    return {"ok": False, "error": "This fragment uses names defined by the script it would "
+                            "overwrite. No file changed. For a continuation resend with append=true. For an "
+                            "intentional full rewrite supply the complete script or set append=false explicitly.",
+                            "missing_bindings": missing}
         if not isinstance(append, bool) or not isinstance(content, str):
             return {"ok": False, "error": "Expected text content and a Boolean append flag."}
         # Only expand a literal opt-in marker in R code. The caller cannot
@@ -2401,7 +2431,8 @@ def build_default_registry(
             "properties": {
                 "rel_path": {"type": "string", "description": "Path relative to jobs/ (e.g., '<case>/package/plot.R')."},
                 "content": {"type": "string", "description": "UTF-8 text. For long files send short chunks."},
-                "append": {"type": "boolean", "description": "False for first chunk, true for later chunks. Include newlines."},
+                "append": {"type": "boolean", "description": "True for every continuation. Include newlines. "
+                           "Explicit false replaces the whole file, including existing imports and definitions."},
                 "replace_once": {"type": "string", "minLength": 1,
                                  "description": "For a local repair, give a unique exact old fragment here and only "
                                                 "its replacement in content. Omit for a full write. Never combine with append."},

@@ -1405,6 +1405,28 @@ class ReproductionTests(unittest.TestCase):
         registry.execute("write_job_file", dict(args, content="乙", append=True))
         self.assertEqual((self.work / "long.txt").read_text("utf8"), "甲\n乙")
 
+    def test_continuation_cannot_silently_drop_existing_python_setup(self):
+        registry = build_default_registry(self.root)
+        registry.active_work = self.work
+        path = self.work / "prepare.py"
+        before = "from pathlib import Path\nbase = Path('input')\ndef read(p): return str(p)\n"
+        fragment = "\nvalue = read(base / 'observations')\nprint(value)\n"
+        def write(text, **extra):
+            return json.loads(registry.execute("write_job_file", {
+                "rel_path": "test/_work/prepare.py", "content": text, **extra}))
+        self.assertTrue(write(before)["ok"])
+        denied = write(fragment)
+        self.assertFalse(denied["ok"])
+        self.assertEqual(denied["missing_bindings"], ["base", "read"])
+        self.assertEqual(path.read_text("utf8"), before)
+        self.assertTrue(write(fragment, append=True)["ok"])
+        self.assertEqual(path.read_text("utf8"), before + fragment)
+        self.assertTrue(write(fragment, append=False)["ok"])
+        self.assertEqual(path.read_text("utf8"), fragment)
+        self.assertTrue(write(before + fragment)["ok"])
+        self.assertTrue(write("print('base and read are strings')\n")["ok"])
+        self.assertFalse(write(fragment, append=None)["ok"])
+
     def test_pdf_layout_mode_reads_one_page_without_indexing_images(self):
         import pymupdf
         pdf = self.work / "paper.pdf"
