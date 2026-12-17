@@ -59,9 +59,9 @@ flowchart LR
 
 **绘图与反馈**　绘图前标记分面、方向、图层和能实测的锚点。绘图后等宽对照 PNG，并检查 PDF 文字重叠与裁切。同一原图最多保留最近四次修订记录。反复出错时，程序根据位置和已执行动作，优先建议一项检查，例如比较候选标签布局、核对父图层透明度或复查源表映射。[查看触发条件与停止规则](docs/architecture.md)
 
-**试排是否生效**　调整字号后，PDF 设备可能把几个不同的值取整到同一磅数。[试排对比](tools/pdf_text_audit.py)会标出文字位置、角度、字体和字号重复的候选，并列出最优候选仍有的接触和裁切。[修订检查](tools/text_retention.py)还会核对相邻稿中反复相碰的部分文字。已有 circlize 图可沿用原扇区，用[单圈文字函数](.agents/skills/paper-figure-reproduction-backend/references/radial-layout.md)试排名称。
+**试排是否生效**　改了字号，导出的字却没变，常见原因是入口参数覆盖了函数默认值，或绘图设备把多个值取整到同一磅数。[试排对比](tools/pdf_text_audit.py)核对 PDF 中实际的字体、字号、位置与旋转角度。[修订检查](tools/text_retention.py)再看哪些相邻文字仍然相碰。
 
-**数据、计算和绘图分开核对**　公开重建的成员可能与论文不同。先记录可用数据和缺失项，再核对标识、筛选、拟合和统计方法。最后固定本次计算结果，检查实际绘图。以弦图为例，[角度核对](tools/membership_layout_check.py)分别计算成员数和组数对开口位置的影响，[矢量路径检查](tools/membership_paths.py)核对弦线两端、曲率、颜色和叠绘顺序。成员密集时，可以[固定图形比较文字排版](tools/radial_trial_compare.py)。[标签位置核对](tools/radial_bands.py)分别比较名称与组标记的起排线。评审把实际笔画相交、裁切和假设移动才会出现的冲突分开记录。
+**数据、计算和绘图分开核对**　公开重建的成员可能与论文不同。先核对来源、标识和计算方法，再用同一批成员检查绘图。以弦图为例，[长表转换](tools/membership_inputs.py)保留每个来源的全部计数，另列实际展示的成员与方向。[角度核对](tools/membership_layout_check.py)计算成员数与分组数对开口位置的影响，[矢量路径检查](tools/membership_paths.py)核对弦线两端、曲率、颜色和叠绘顺序。已有 circlize 图可以保留原扇区，单独试排名称和组标记。[查看输入和排版示例](.agents/skills/paper-figure-reproduction-backend/references/radial-layout.md)
 
 **核对缺失内容**　如果冲突数下降，还要查有多少名称因拥挤被隐藏。若结果表把一层统计标为缺失，工具会在本次任务的计算表中查找行标识和相关数值均匹配的候选。规划器根据原始方法判断能否使用这些结果。输入数据一旦修正，已有记录对应的图需要重新核对。
 
