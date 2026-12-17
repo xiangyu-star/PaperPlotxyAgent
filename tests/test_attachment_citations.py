@@ -145,3 +145,21 @@ class AttachmentCitationsTests(unittest.TestCase):
         xml = XML.replace("<bold>d</bold>, WQ23", "<bold>d</bold>, Signal. <bold>d</bold>, WQ23")
         data = parse(xml, "Extended Data Fig. 1d")
         self.assertEqual([(r["xref"], r["basis"]) for r in data["table_citations"]], [("T3", "panel_citation")])
+
+    def test_standalone_source_data_link_belongs_to_the_figure_not_its_last_panel(self):
+        for ref_type in ("media", "supplementary-material"):
+            para = '<p><xref rid="U" ref-type="'+ref_type+'">Source data</xref></p>'
+            file = '<media xlink:href="data.xlsx"><caption><p>Source Data Figs. 1–5</p></caption></media>'
+            entry = '<supplementary-material id="U">'+file+'</supplementary-material>'
+            xml = XML.replace("as quantiles.</p>", "as quantiles.</p>"+para).replace("</back>", entry+"</back>")
+            for panel in (FIG, "Extended Data Fig. 1d", "EDFig1"):
+                for duplicate in ("", entry.replace('id="U"', 'id="extra"')):
+                    doc = parse(xml.replace("</back>", duplicate+"</back>"), panel)
+                    refs = [z for z in doc["table_citations"] if z["name"] == "data.xlsx"]
+                    self.assertEqual([x["basis"] for x in refs], ["figure_citation"])
+                    state = SourceRecovery(paper_query=DOI, figure_id=panel)
+                    observe(state, doc)
+                    self.assertIn("figure_citation", str(state.cited_tables.outstanding(state.tried)))
+            conflict = entry.replace('id="U"', 'id="extra"').replace("1–5", "7")
+            self.assertNotIn("data.xlsx", str(parse(xml.replace("</back>", conflict+"</back>"))["table_citations"]))
+            self.assertNotIn("data.xlsx", str(parse(xml, "Fig. 1d")["table_citations"]))

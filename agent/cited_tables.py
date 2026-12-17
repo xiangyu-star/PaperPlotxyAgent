@@ -92,7 +92,8 @@ class CitedTables:
         for item in _records(result.get("table_citations"))[:4]:
             name, basis, context = (item.get(key) for key in ("name", "basis", "context"))
             if (not table_name(name) or listed[name] != 1 or not isinstance(context, str)
-                    or basis not in ("panel_citation", "shared_terms") or item.get("status") != "candidate"):
+                    or basis not in ("panel_citation", "figure_citation", "shared_terms")
+                    or item.get("status") != "candidate"):
                 continue
             key = (doi, pmcid, version, name)
             if len(self.citations) < 24:
@@ -123,4 +124,5 @@ class CitedTables:
                     continue
                 row["url"] = url
             hits.append(row)
-        return sorted(hits, key=lambda row: (row["basis"] != "panel_citation", "url" not in row))[:4]
+        order = {"panel_citation": 0, "figure_citation": 1, "shared_terms": 2}
+        return sorted(hits, key=lambda row: (order[row["basis"]], "url" not in row))[:4]

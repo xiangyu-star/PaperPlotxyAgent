@@ -147,7 +147,7 @@ def table_citations(root, targets, target):
     if fig not in nodes:
         return []
     ids = Counter(node.get("id") for node in nodes if node.get("id"))
-    files = {}
+    files, labels = {}, {}
     for node in nodes:
         rid = node.get("id")
         if node.tag not in _ATTACH or not rid or ids[rid] != 1:
@@ -157,25 +157,36 @@ def table_citations(root, targets, target):
         names.discard(None)
         if len(names) == 1 and table_name(name := next(iter(names))):
             files[rid] = name
+            labels[rid] = _text(node)
     if not files:
         return []
-    counts = Counter(name.casefold() for name in files.values())
+    # PMC can repeat an identical attachment in its generated data section.
+    # Do not merge competing labels, spelling variants or ambiguous IDs.
+    variants = {}
+    for rid, name in files.items():
+        variants.setdefault(name.casefold(), set()).add((name, labels[rid] or rid))
     text, links, specific, section = _panel(caption, target[2])
     terms = _tokens(text)
     section_terms = _tokens(section)
     ranked = {}
     fid = fig.get("id")
+    whole_figure = {}
+    for p in caption.findall("p"):
+        refs = list(p.iter("xref"))
+        if len(refs) == 1 and re.fullmatch(r"(?:source|underlying)[ -]+data[.:\s]*", _text(p), re.I):
+            whole_figure[refs[0]] = _text(p)
 
-    def record(prose, refs, *, in_caption=False):
+    def record(prose, refs, *, in_caption=False, figure_level=False):
         for pos, link in refs:
             rid = link.get("rid")
-            if (rid not in files or counts[files[rid].casefold()] != 1
-                    or link.get("ref-type") not in {None, "supplementary-material", "supplemental-material"}):
+            if (rid not in files or len(variants[files[rid].casefold()]) != 1
+                    or link.get("ref-type") not in {None, "media", "supplementary-material", "supplemental-material"}
+                    or (link in whole_figure and not figure_level)):
                 continue
             context = _context(prose, pos, link)
             if not context:
                 continue
-            direct = in_caption and specific
+            direct = in_caption and specific and not figure_level
             if not in_caption:
                 near = [(abs(p-pos), p, el) for p, el in refs if el.get("ref-type") == "fig" and abs(p-pos) <= 110]
                 if near:
@@ -187,14 +198,17 @@ def table_citations(root, targets, target):
                         direct = key == target
             overlap = _tokens(context).keys() & terms.keys()
             weight = sum(terms[k] for k in overlap)
-            if not direct and (len(overlap) < 2 or weight < 4 or not overlap.intersection(section_terms)):
+            if not direct and not figure_level and (len(overlap) < 2 or weight < 4 or not overlap.intersection(section_terms)):
                 continue
-            rank = (int(direct), weight, len(overlap))
-            if rid not in ranked or rank > ranked[rid][0]:
-                ranked[rid] = (rank, {"name": files[rid], "xref": rid[:80],
-                                      "basis": "panel_citation" if direct else "shared_terms",
-                                      "context": context, "status": "candidate"})
+            basis = "panel_citation" if direct else ("figure_citation" if figure_level else "shared_terms")
+            rank = (int(direct), int(figure_level), weight, len(overlap))
+            name = files[rid]
+            if name not in ranked or rank > ranked[name][0]:
+                ranked[name] = (rank, {"name": name, "xref": rid[:80], "basis": basis,
+                                       "context": context, "status": "candidate"})
 
+    for link, prose in whole_figure.items():
+        record(prose, [(0, link)], in_caption=True, figure_level=True)
     if specific:
         record(section, links, in_caption=True)
     body = root.find("body")

@@ -307,7 +307,8 @@ class SourceRecovery:
         outstanding = self.remaining(work, allow_geometry)
         citations = ""
         if outstanding.get("unverified_table_citations"):
-            citations = ("正文中的补表引用仅为查找线索。shared_terms 可能来自其他图的上游比较。"
+            citations = ("论文中的补表引用仅为查找线索。figure_citation 指整幅图，须核对具体面板。"
+                         "shared_terms 可能来自其他图的上游比较。"
                          "原始矩阵不全时，先查看论文附件目录中同名文件的工作表和列。"
                          "核对比较对象、样本、标识、统计量、方向、量纲及总体覆盖。"
                          "同一比较的全量结果可用于相应步骤，相关矩阵或显著项子集不能替代全量结果。")
