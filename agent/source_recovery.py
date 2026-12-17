@@ -321,6 +321,9 @@ class SourceRecovery:
                          "原始矩阵不全时，先查看论文附件目录中同名文件的工作表和列。"
                          "核对比较对象、样本、标识、统计量、方向、量纲及总体覆盖。"
                          "同一比较的全量结果可用于相应步骤，相关矩阵或显著项子集不能替代全量结果。")
+            if any("possible_zip_member" in row for row in outstanding["unverified_table_citations"]):
+                citations += ("possible_zip_member 是本轮期刊归档中同号的表。先查已读工作表或用 inspect_workbook "
+                              "核对，覆盖所需比较时无需再下载。表号本身不能证明文件相同。")
         if reason == "MISSING_EVIDENCE" and (pairs := paired_samples(work, self.tables)):
             evidence = {"paired_downloads": pairs}
             if any(outstanding.values()):

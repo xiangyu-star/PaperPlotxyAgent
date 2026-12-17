@@ -163,3 +163,31 @@ class AttachmentCitationsTests(unittest.TestCase):
             conflict = entry.replace('id="U"', 'id="extra"').replace("1–5", "7")
             self.assertNotIn("data.xlsx", str(parse(xml.replace("</back>", conflict+"</back>"))["table_citations"]))
             self.assertNotIn("data.xlsx", str(parse(xml, "Fig. 1d")["table_citations"]))
+
+    def test_same_number_in_a_publisher_zip_is_a_lead_not_an_alias(self):
+        source = "https://static-content.springer.com/esm/art%3A10.1234%2Fcoast/MediaObjects/tables.zip"
+        name = "Data/Supplementary Information Table S2.xlsx"
+        args = {"url": source, "rel_path": "trial/_work/tables.zip"}
+        receipt = {"ok": True, "workbook_count": 1, "workbook_members": [name],
+                   "workbook_names_truncated": False, "sha256": "e"*64}
+
+        def check(data=receipt, url=source):
+            state = SourceRecovery(paper_query=DOI, figure_id=FIG)
+            state.observe("download_to_job", dict(args, url=url), json.dumps(data))
+            observe(state, parse())
+            observe(state, listing())
+            rows = state.cited_tables.outstanding(state.tried)
+            candidate, = [item for item in rows if item["name"] == "site list.xlsx"]
+            self.assertEqual(candidate["url"], FILES+"site%20list.xlsx")
+            self.assertEqual(candidate["basis"], "shared_terms")
+            self.assertNotIn("possible_zip_member", next(r for r in rows if r["name"] == "rates.tsv"))
+            return candidate.get("possible_zip_member")
+
+        self.assertEqual(check(), {"file_path": args["rel_path"], "member": name})
+        for url in [source.replace("coast", "other"), source.replace("springer.com", "springer.com.example.org")]:
+            self.assertIsNone(check(url=url))
+        for updates in [{"ok": False}, {"workbook_names_truncated": True}, {"sha256": None},
+                        {"workbook_members": ["../Table S2.xlsx"]}, {"workbook_members": ["Table 2.xlsx"]},
+                        {"workbook_members": [name, name], "workbook_count": 2},
+                        {"workbook_members": [name, "Other/Table S2.xlsx"], "workbook_count": 2}]:
+            self.assertIsNone(check({**receipt, **updates}))

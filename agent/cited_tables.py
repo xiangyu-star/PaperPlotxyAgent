@@ -24,15 +24,60 @@ def _version(value):
     return value if isinstance(value, str) and re.fullmatch(r"[1-9]\d{0,6}", value) else ""
 
 
+def _table_number(label):
+    if isinstance(label, str) and len(label) <= 140:
+        clean = re.sub(r"[_. -]+", " ", label).strip()
+        match = re.fullmatch(r"(?:supplement(?:ary|al)?(?: information)? )?table ?(s?\d{1,4}[a-z]?)", clean, re.I)
+        if match:
+            return match[1].upper()
+    return ""
+
+
+def _workbook_list(args, result):
+    """The publisher URL identifies the parent paper. A table number is only a search cue."""
+    members = result.get("workbook_members")
+    path = args.get("rel_path")
+    if (not isinstance(path, str) or not path.lower().endswith(".zip") or len(path) > 500
+            or not isinstance(members, list) or not members or len(members) > 20
+            or result.get("workbook_names_truncated") is not False or result.get("workbook_count") != len(members)
+            or not isinstance(args.get("url"), str) or not isinstance(result.get("sha256"), str)
+            or not re.fullmatch(r"[0-9a-f]{64}", result["sha256"])):
+        return
+    try:
+        link = urlsplit(args["url"])
+    except ValueError:
+        return
+    if (link.scheme != "https" or link.netloc not in {"media.springernature.com", "static-content.springer.com",
+                                                     "static-content.springer-cdn.net"}):
+        return
+    if not (match := re.search(r"/art:(10\.\d{4,9}/[^/]+)/MediaObjects/[^/]+\.zip$", unquote(link.path), re.I)):
+        return
+    for member in members:
+        if (not isinstance(member, str) or members.count(member) != 1 or len(member) > 256 or not member.isprintable()
+                or any(item in ("", ".", "..") for item in member.split("/")) or re.search(r"[\\:]", member)):
+            continue
+        leaf = member.rsplit("/", 1)[-1]
+        if table_name(leaf) and (number := _table_number(leaf.rsplit(".", 1)[0])):
+            yield (_doi_key(match[1]), number), (path, member)
+
+
 @dataclass
 class CitedTables:
     citations: dict = field(default_factory=dict)
     listings: dict = field(default_factory=dict)
     directories: dict = field(default_factory=dict)
     received: set = field(default_factory=set)
+    bundled: dict = field(default_factory=dict)
 
     def observe(self, tool, args, result, paper, figure):
         if tool == "download_to_job" and result.get("ok") is True:
+            for key, entry in _workbook_list(args, result):
+                if key[0] and len(self.bundled) < 80:
+                    # Duplicate labels inside a bundle cannot select a specific member.
+                    if key in self.bundled and self.bundled[key] != entry:
+                        self.bundled[key] = None
+                    else:
+                        self.bundled[key] = entry
             for value in (args.get("url"), result.get("url"), result.get("source_url")):
                 try:
                     url = urlsplit(value) if isinstance(value, str) else None
@@ -98,6 +143,8 @@ class CitedTables:
             key = (doi, pmcid, version, name)
             if len(self.citations) < 24:
                 self.citations[key] = {"name": name, "basis": basis, "context": context[:340], "doi": doi}
+                if number := _table_number(item.get("citation_label")):
+                    self.citations[key]["table_number"] = number
 
     def outstanding(self, tried):
         hits = []
@@ -110,6 +157,8 @@ class CitedTables:
             row = dict(note)
             if pmcid:
                 row["pmcid"] = pmcid
+            if (not version or version == "1") and (entry := self.bundled.get((doi, note.get("table_number")))):
+                row["possible_zip_member"] = {"file_path": entry[0], "member": entry[1]}
             # An unversioned catalogue cannot resolve a revised deposit. Keep the
             # citation visible and let the planner check the version explicitly.
             if version:
@@ -125,4 +174,4 @@ class CitedTables:
                 row["url"] = url
             hits.append(row)
         order = {"panel_citation": 0, "figure_citation": 1, "shared_terms": 2}
-        return sorted(hits, key=lambda row: (order[row["basis"]], "url" not in row))[:4]
+        return sorted(hits, key=lambda row: ("possible_zip_member" in row, order[row["basis"]], "url" not in row))[:4]

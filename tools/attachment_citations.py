@@ -205,6 +205,7 @@ def table_citations(root, targets, target):
             name = files[rid]
             if name not in ranked or rank > ranked[name][0]:
                 ranked[name] = (rank, {"name": name, "xref": rid[:80], "basis": basis,
+                                       "citation_label": _text(link)[:100],
                                        "context": context, "status": "candidate"})
 
     for link, prose in whole_figure.items():
