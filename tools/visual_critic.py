@@ -701,8 +701,20 @@ def critique_figure_pair(
         for h in diff_info["hotspots"]
     )
     shared_row = row_guidance(diff_info["metrics"])
-    label_hint = shared_row or label_guidance(text_audit_summary["collision_count"],
-                                             text_audit_summary["clipped_count"])
+    if not text_audit_summary["available"]:
+        # A raster-only pilot can have a perfectly valid visual critique.
+        # Do not send synthetic zero counts to either planner or critic.
+        text_audit_summary = {
+            "available": False, "internal_clip_check_complete": False,
+            "reason": "pdf_audit_unavailable" if sibling_pdf.is_file() else "no_matching_pdf",
+            "next_check": "Export the matching editable PDF beside the PNG with the same stem, "
+                          "then recheck all text on that pair. Do not attach an unrelated PDF.",
+        }
+        label_hint = ("Text counts are unavailable. Inspect the actual raster for collisions and clipping. "
+                      "Do not infer a clean PDF from this result. " + (shared_row or ""))
+    else:
+        label_hint = shared_row or label_guidance(text_audit_summary["collision_count"],
+                                                 text_audit_summary["clipped_count"])
     if shared_row:
         # A feasible displacement in page coordinates can break the layout.
         # Keep all measured defects, omit untested move proposals for this row.
@@ -1185,8 +1197,11 @@ def critique_figure_pair(
                     "region": "Zoomed T1–T4 text collision regions (see text_collision_grid.png)",
                     "category": "labels_and_typography",
                     "reference_observation": "Text labels, ticks, and significance annotations remain clearly separated with zero overlapping letters or page clipping.",
-                    "generated_observation": f"PDF audit found {col_cnt} overlapping boxes, {clip_cnt} clipped labels "
-                                             f"and {contact} radial ink contacts. {text_audit_summary['top_collisions'][:6]}",
+                    "generated_observation": (
+                        f"PDF audit found {col_cnt} overlapping boxes and {clip_cnt} clipped labels. "
+                        + (f"Radial ink contacts: {contact}. " if ink.get("available")
+                           and not ink.get("partial_coverage") else "")
+                        + str(text_audit_summary["top_collisions"][:6])),
                     "fix_instruction": ("Inspect the actual touching glyphs in radial_capacity.ink and the zoomed "
                                         "regions. Preserve the reference rows and every required label."
                                         if contact and not (col_cnt or clip_cnt or shared_row) else label_hint),

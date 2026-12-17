@@ -114,6 +114,93 @@ class SignedLongInputTests(unittest.TestCase):
         self.counts.write_text("dir,n_members\nup_up_up,6\nNA_down_down,6\n")
         self.assertFalse(signed_input(self.data, planning=True))
 
+    def _write_repeated_selection(self, directory, *, ledger=True):
+        directory.mkdir(exist_ok=True)
+        sources = ["Axis one", "Axis+two", "Z"]
+        rows = "item,dataset,direction\n" + "".join(
+            f"{k},{source},{'up' if i < 6 else 'down'}\n"
+            for i, k in enumerate(self.labels) for source in sources[:3 if i < 6 else 2])
+        (directory / "relation.csv").write_text(
+            rows + "only1,Axis one,up\nonly2,Axis+two,down\nonly3,Z,down\n")
+        if ledger:
+            (directory / "ledger.tsv").write_text(
+                "source\tselected_up\tselected_down\nL\t7\t6\nM\t6\t7\nN\t6\t1\n")
+        return ("Axis.one,Axis.two,Z,n_items,dir,replicates\n"
+                "up,up,up,6,up_up_up,20\ndown,down,,6,down_down_NA,20\n")
+
+    def test_repeated_summaries_are_only_planning_evidence(self):
+        directory = self.work / "recomputed_results"
+        before = self._stamps()
+        trial = self._write_repeated_selection(directory)
+        observed = directory / "observed.csv"
+        observed.write_text(trial.replace(".one", " one").replace(".two", "+two")
+                            .replace(",replicates", "").replace(",20", ""))
+        (directory / "trial.csv").write_text(trial)
+        full = directory / "analysis.csv"
+        actual = trial.replace(",20", ",2000")
+        full.write_text(actual)
+        note = prepared_layout(self.work, "chord", before=before)
+        self.assertEqual((note["input_items"], note["input_patterns"], note["selection_rows"]), (12, 2, 33))
+        self.assertTrue(note["planning_only"] and note["source_aliases_unverified"])
+        self.assertNotIn("Private", repr(note))
+        self.assertNotIn("Axis", repr(note))
+        self.assertNotIn("source_totals_inferred", note)
+        self.assertFalse(prepared_layout(self.work, "chord", before=self._stamps()))
+        self.assertFalse(prepared_layout(self.work, "heatmap", before=before))
+        self.assertFalse(signed_input(directory))
+        self.assertFalse(signed_input(directory, planning=True, labels=self.labels))
+        for bad in (trial, actual.replace("2000", "20", 1), actual.replace("up,6", "up,5"),
+                    actual.replace(",2000", ",0"), actual.replace(",2000", ",1.5"),
+                    actual.replace("down,,6", "down,up,6"), actual.replace("Axis.one", "Alpha"),
+                    actual.replace(",Z,", ",Axis+two,"), actual.replace(",up,up,", ",up,,"),
+                    actual.replace("up_up_up", "up_up_down")):
+            full.write_text(bad)
+            self.assertFalse(signed_input(directory, planning=True), bad)
+        full.write_text(actual)
+        # A pilot with two possible draw counts is not a separate observed table.
+        observed.write_text(trial.replace("replicates", "n_draws,replicates").replace(",20", ",10,20"))
+        self.assertFalse(signed_input(directory, planning=True))
+        observed.write_text(trial.replace(",replicates", "").replace(",20", ""))
+        self.assertTrue(signed_input(directory, planning=True)["planning_only"])
+        ledger = directory / "ledger.tsv"
+        ledger.write_text(ledger.read_text().replace("L\t7", "L\t17"))
+        self.assertFalse(signed_input(directory, planning=True))
+
+    def _stamps(self):
+        from tools.column_profile import table_stamps
+        return table_stamps(self.work, panel_folders=True)
+
+    def test_margin_aliases_cannot_bypass_explicit_sign_columns(self):
+        folder = self.work / "aggregated_data"
+        trial = self._write_repeated_selection(folder)
+        path = folder / "summary.csv"
+        path.write_text(trial)
+        self.assertTrue(signed_input(folder, planning=True)["source_aliases_unverified"])
+        for conflict in (trial.replace("down,,6", "down,up,6"), trial.replace("Axis.one", "Axis.alt"),
+                         trial.replace("Axis.one,Axis.two", "Axis.two,Axis.one")):
+            path.write_text(conflict)
+            self.assertFalse(signed_input(folder, planning=True))
+
+    def test_dotted_headers_and_missing_signs_need_an_independent_explicit_direction(self):
+        folder = self.work / "rebuilt"
+        trial = self._write_repeated_selection(folder, ledger=False)
+        f = folder / "summary.csv"
+        f.write_text(trial)
+        plan = signed_input(folder, planning=True)
+        self.assertTrue(plan["planning_only"] and plan["source_totals_inferred"])
+        self.assertEqual(plan["input_signed_links"], 30)
+        self.assertFalse(signed_input(folder))
+        for bad in (trial.replace("down,,6", "down,unknown,6"), trial.replace("Axis.two", "Axis.one"),
+                    trial.replace("up,up,up", "up,,up"),
+                    trial.replace("down_down_NA", "down_down_"), trial.replace("Axis.one", "Axis.one.1"),
+                    trial.replace("n_items", "Axis one")):
+            f.write_text(bad)
+            self.assertFalse(signed_input(folder, planning=True), bad)
+        f.write_text(trial.replace("Axis.two", "Axis.one.1"))
+        data = folder / "relation.csv"
+        data.write_text(data.read_text().replace("Axis+two", "Axis.one"))
+        self.assertFalse(signed_input(folder, planning=True))
+
     def test_selection_and_display_tables_reconcile_triples_for_planning_only(self):
         totals = "comparison,selected_up,selected_down\nA,7,6\nB,6,7\nC,6,1\n"
         self.counts.write_text(totals)

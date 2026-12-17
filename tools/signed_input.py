@@ -683,6 +683,16 @@ def _selection_hint(tables, margins):
         if len(matches) != 1 or matches[0] in keys:
             return {}
         keys.append(matches[0])
+    if keys != list(margins):
+        # A histogram can be keyed by the source names, while the ledger
+        # uses short aliases. Do not treat actual sign columns as absent.
+        for _, header, records in histograms:
+            if any(k in header for k in margins):
+                continue  # Already checked by _summary_patterns.
+            if any(k in header or re.sub(r"[^A-Za-z0-9_.]", ".", k) in header for k in keys):
+                checked = _named_histogram(("", header, records), sources)
+                if not checked or checked[0] != keys:
+                    return {}
     selected = {m for m, v in vectors.items() if len(v) >= threshold}
     if (not 12 <= len(selected) <= 5000 or len(selected) == len(vectors)
             or Counter(tuple(vectors[m].get(s, 0) for s in keys) for m in selected) != patterns):
@@ -705,11 +715,51 @@ def _selection_hint(tables, margins):
             "selection_rows": len(rows), "source_aliases_unverified": keys != list(margins)}
 
 
-def _selection_without_ledger(tables):
-    """Infer a possible degree cut from a full relation and a named pattern histogram.
+def _named_histogram(table, axes):
+    """Resolve only unambiguous source columns for a planning hint.
 
-    There is no independent total for each source. This is only a routing hint
-    for a blank scaffold and must never become PDF coverage or source evidence.
+    Some R exports replace punctuation with dots, and write a missing
+    direction as an empty cell. Require a separate, explicit pattern token
+    for every cell. Do not change the table, infer arbitrary aliases, or
+    apply these conveniences to the evidence used for accepting a plot.
+    """
+    name, fields, rows = table
+    pattern = _one(fields, {"pattern", "dir", "signature", "direction_pattern"})
+    if pattern is None or not 2 <= len(rows) <= 1024:
+        return None
+    matches = {}
+    for axis in axes:
+        if not 1 <= len(axis) <= 96:
+            return None
+        candidates = {axis}
+        if re.fullmatch(r"[A-Za-z_.][-A-Za-z0-9_. +()]*", axis):
+            candidates.add(re.sub(r"[^A-Za-z0-9_.]", ".", axis))
+        indices = [i for i, key in enumerate(fields) if key in candidates]
+        if len(indices) != 1 or indices[0] in matches or indices[0] == pattern:
+            return None
+        matches[indices[0]] = axis
+    indices = sorted(matches)
+    columns = [matches.get(i, k) for i, k in enumerate(fields)]
+    resolved = []
+    for row in rows:
+        parts = row[pattern].casefold().split("_")
+        if len(parts) != len(indices):
+            return None
+        cells = list(row)
+        for i, part in zip(indices, parts):
+            if cells[i] == "" and part in {"na", "absent"}:
+                cells[i] = part
+            if part not in _SIGN or _SIGN.get(cells[i].casefold()) != _SIGN[part]:
+                return None
+        resolved.append(cells)
+    return [matches[i] for i in indices], (name, columns, resolved)
+
+
+def _named_selection_plan(tables, ledger=None):
+    """Cross-check repeated observed counts before suggesting a layout.
+
+    A pilot and a full randomization can repeat an observed histogram. Their
+    simulated statistics are never compared or used to select a final table.
     """
     relation, summaries = [], []
     for table in tables:
@@ -718,12 +768,13 @@ def _selection_without_ledger(tables):
         if aliases & _SOURCE:
             if not aliases & _ID and aliases & {"up", "down", "positive", "negative",
                                                 "selected_up", "selected_down", "direction", "sign"}:
-                return {}  # Do not override a malformed or conflicting margin ledger.
+                if not ledger or not any(_source_counts(fields, rows, selected=s) == ledger for s in (True, False)):
+                    return {}  # Do not override a malformed or conflicting margin ledger.
             if aliases & _ID and aliases & {"direction", "sign"}:
                 relation.append(table)
         if not aliases & _ID and aliases & {"pattern", "dir", "signature", "direction_pattern"}:
             summaries.append(table)
-    if len(relation) != 1 or not 1 <= len(summaries) <= 2:
+    if len(relation) != 1 or not 1 <= len(summaries) <= 4:
         return {}
     _, fields, rows = relation[0]
     source, side = _one(fields, _SOURCE), _one(fields, {"direction", "sign"})
@@ -734,21 +785,47 @@ def _selection_without_ledger(tables):
     if not 2 <= len(axes) <= 12 or not all(totals[key, i] for key in axes for i in (1, -1)):
         return {}
     matched, report = None, None
+    repetitions = set()
     for table in summaries:
-        _, fields, rows = table
-        order = [k for k in fields if k in axes]
-        if len(order) != len(axes) or set(order) != axes:
+        resolved = _named_histogram(table, axes)
+        if not resolved:
             return {}
+        order, normalized = resolved
+        if len(summaries) > 2 or ledger:
+            # Multiple indistinguishable copies are ambiguous. Allow at most
+            # one observed table and one per distinct, positive draw count.
+            _, header, values = normalized
+            draw_fields = {"replicates", "n_perm", "n_draws", "permutations"}
+            indices = [i for i, key in enumerate(header) if key.casefold() in draw_fields]
+            if len(indices) > 1:
+                return {}
+            reps = None
+            if indices:
+                j = indices[0]
+                reps = values[0][j]
+                if not re.fullmatch(r"[1-9][0-9]{0,8}", reps) or any(r[j] != reps for r in values):
+                    return {}
+            if reps in repetitions:
+                return {}
+            repetitions.add(reps)
         margins = {key: (totals[key, 1], totals[key, -1]) for key in order}
         if matched is not None and matched != order:
             return {}
         matched = order
         # Count and permutation tables may carry the same source columns.
         # Each must independently match every bin in the same order.
-        result = _selection_hint([relation[0], table], margins)
+        result = _selection_hint([relation[0], normalized], margins)
         if not result or (report and result != report):
             return {}
         report = result
+    if ledger:
+        if len(ledger) != len(matched):
+            return {}
+        for (key, pair), axis in zip(ledger.items(), matched):
+            if margins[axis] != pair or (key != axis and
+                    (key in axes or axis in ledger or list(margins.values()).count(pair) != 1)):
+                return {}
+        return {**report, "source_aliases_unverified": list(ledger) != matched}
     report.pop("matched_direction_counts", None)
     return {**report, "source_totals_inferred": True}
 
@@ -787,8 +864,10 @@ def signed_input(folder: Path, labels=None, *, rays=None, preview=None, pdf=None
             margins = counts + [v for _, fields, rows in tables
                                 if (v := _source_counts(fields, rows, selected=True))]
             if not margins:
-                return _partition_hint(tables) or _selection_without_ledger(tables)
-            return _selection_hint(tables, margins[0]) if len(margins) == 1 else {}
+                return _partition_hint(tables) or _named_selection_plan(tables)
+            if len(margins) == 1:
+                return _selection_hint(tables, margins[0]) or _named_selection_plan(tables, margins[0])
+            return {}
         if len(candidates) != 1:
             return {}
         names, signs, keys, diagnostics = candidates[0]

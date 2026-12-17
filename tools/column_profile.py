@@ -17,7 +17,8 @@ _KEY_NAME = re.compile(r"(?:(?:gene|protein|item|feature|entity|sample|subject|m
                        r"(?:id|identifier|symbol|name|key|label)|gene|feature|member|item", re.I)
 _WORK_TABLES = re.compile(r"(?:stage|step|phase)[0-9]{1,2}|(?:(?:stage|step|phase)[0-9]+[-_])?"
                           r"(?:analysis|data|derived|prepared|preparation|processed|reconstructed|reconstruction|results|statistics|layers|"
-                          r"tables|intermediate|inputs|normalized)(?:[-_](?:data|tables|inputs|layers))?", re.I)
+                          r"tables|intermediate|inputs|normalized|rebuilt|recomputed|aggregated|fitted|summaries)"
+                          r"(?:[-_](?:data|tables|inputs|layers|results))?", re.I)
 _PANEL_TABLES = re.compile(r"(?:figure|fig|panel|part|plot|block|group|table|layer)[-_]?"
                            r"(?:[0-9]{1,5}[a-z]{0,3}|[a-z]{1,2}[0-9]{0,5})", re.I | re.ASCII)
 

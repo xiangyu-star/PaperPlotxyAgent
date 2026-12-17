@@ -177,6 +177,8 @@ class RadialFidelityTests(unittest.TestCase):
             self.assertIn("cannot justify adding a second", prompt)
             self.assertNotIn("Do not require a single row", prompt)
             self.assertIn("V_TEXT_OVERLAP", [r["id"] for r in conflict["blocking_defects"]])
+            feedback = next(r for r in conflict["blocking_defects"] if r["id"] == "V_TEXT_OVERLAP")
+            self.assertNotIn("0 radial ink contacts", feedback["generated_observation"])
 
     def test_visual_gate_requires_combined_evidence_even_with_a_high_model_score(self):
         reviewer = Mock()
@@ -193,6 +195,12 @@ class RadialFidelityTests(unittest.TestCase):
                     (chart(radius=.175), False), (self.ref, False)], 1):
                 im.save(preview)
                 result = critique_figure_pair(reviewer, preview, ref, root / "audit", round_index=i)
+                measured = result["text_collision_audit"]
+                self.assertIs(measured["available"], False)
+                self.assertEqual(measured["reason"], "no_matching_pdf")
+                for field in ("collision_count", "clipped_count", "total_labels"):
+                    self.assertNotIn(field, measured)
+                self.assertIn("Text counts are unavailable", reviewer.analyze_images_prompt.call_args.kwargs["user_prompt"])
                 self.assertEqual(result["verdict"], "NEEDS_REFINEMENT" if block else "PASS")
                 self.assertEqual([x["id"] for x in result["blocking_defects"]],
                                  ["V_RING_GEOMETRY"] if block else [])
