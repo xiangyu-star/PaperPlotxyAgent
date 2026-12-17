@@ -181,6 +181,27 @@ def _axis_convention(positions, measured, radius, occupied, current):
             "median_error_deg": alternative["best_median_offset_deg"]}
 
 
+def _net_order(measured, fit):
+    """Report the clockwise net-value runs only for a unique full alignment.
+
+    Start at the transition into the positive block, not the top of the page.
+    Multiple blocks of either side do not support this comparison.
+    """
+    if (fit.get("ordered_pattern_fits") != 1 or fit.get("best_rays_over_cells") != len(measured)
+            or not measured):
+        return {}
+    nets = [sum(v) for _, v in sorted(measured)]
+    starts = [i for i, v in enumerate(nets) if v > 0 and nets[i-1] <= 0]
+    if len(starts) != 1:
+        return {}
+    start, = starts
+    walk = nets[start:] + nets[:start]
+    levels = [v for i, v in enumerate(walk) if not i or v != walk[i-1]]
+    if not 3 <= len(levels) <= 25 or len(levels) != len(set(levels)):
+        return {}
+    return {"clockwise_net_levels": levels}
+
+
 def vector_allocation(pdf: Path, names, signatures, rays, *, painted=None) -> dict:
     """Measure separation and alignment, abstaining on uncertain or multiple bands."""
     if not isinstance(pdf, Path) or not 24 <= len(names) == len(signatures) <= 3000:
@@ -255,6 +276,7 @@ def vector_allocation(pdf: Path, names, signatures, rays, *, painted=None) -> di
             fit = _alignment(positions, measured, min(radius / .025, 10000))
             if fit:
                 report["conditional_name_alignment"] = {"text_basis": basis, **fit}
+                report.update(_net_order(measured, fit))
             if hint := _axis_convention(positions, measured, radius, occupancy, fit):
                 report["angle_convention_probe"] = hint
         return report

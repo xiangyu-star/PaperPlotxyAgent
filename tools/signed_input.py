@@ -171,13 +171,15 @@ def _long_counts(fields, rows):
 def _paired_counts(idx, rows):
     counts = {}
     for row in rows:
-        key, raw, whole, visible = (row[i] for i in idx)
+        key, raw, whole = (row[i] for i in idx[:3])
+        visible = row[idx[3]] if len(idx) == 4 else None
         sign = _side(raw)
         if (not sign or not key or key.casefold() in {"na", "null"} or key != key.strip() or (key, sign) in counts
-                or not all(re.fullmatch("[0-9]{1,12}", v) for v in (whole, visible))
-                or int(visible) > int(whole)):
+                or not re.fullmatch("[0-9]{1,12}", whole)
+                or visible is not None and (not re.fullmatch("[0-9]{1,12}", visible)
+                                            or int(visible) > int(whole))):
             return None
-        counts[key, sign] = int(whole), int(visible)
+        counts[key, sign] = int(whole), int(visible) if visible is not None else None
     keys = list(dict.fromkeys(k for k, _ in counts))
     if 2 <= len(keys) <= 12 and len(counts) == 2 * len(keys):
         return keys, counts
@@ -513,6 +515,127 @@ def _pattern_edges(tables, margins):
     return result
 
 
+def _repeated_patterns(tables):
+    """Resolve signed pattern positions from complete item vectors, never row order.
+
+    The whole-population ledger only bounds displayed counts. Require separate
+    group sizes as well as a unique sign-column match across *all* items.
+    Ambiguous columns, repeated edges, missing signs and inconsistent summaries
+    cannot establish a mapping. No table or column names leave this check.
+    """
+    ledgers, links, histograms = [], [], []
+    for _, fields, rows in tables:
+        item, axis, sign, pattern = [_one(fields, options) for options in
+            (_ID, _SOURCE, {"direction", "sign"}, {"pattern", "direction_pattern", "signature"})]
+        if item is not None and axis is not None and sign is not None:
+            if pattern is None:
+                return None
+            links.append((fields, rows, item, axis, sign, pattern))
+        elif item is not None and pattern is not None:
+            return None  # A second per-item description needs its own reconciliation.
+        elif item is None and axis is not None and sign is not None:
+            total = _one(fields, {"total", "n_total", "selected", "selected_rows", "source_total"})
+            if total is None or any(_VISIBILITY_COUNT.fullmatch(k) or k.casefold() in _DISPLAY_COUNTS
+                                    for k in fields):
+                return None
+            ledgers.append((axis, sign, total, rows))
+        elif item is None and pattern is not None:
+            count = _one(fields, _COUNT | {"observed"})
+            if count is None:
+                return None
+            histograms.append(((pattern, count), fields, rows))
+    if not (len(ledgers) == len(links) == 1 and histograms):
+        return None
+    a, s, n, rows = ledgers[0]
+    if not 4 <= len(rows) <= 24:
+        return None
+    ledger = _paired_counts([a, s, n], rows)
+    if not ledger:
+        return None
+    axes, whole = ledger
+    fields, rows, item, axis, sign, pattern = links[0]
+    patterns, actual, visible = {}, {}, Counter()
+    for row in rows:
+        name, source, value = row[item], row[axis], _side(row[sign])
+        if (source, value) not in whole or (name, source) in actual:
+            return None
+        if patterns.setdefault(name, row[pattern]) != row[pattern]:
+            return None
+        actual[name, source] = value
+        visible[source, value] += 1
+    if not 12 <= len(patterns) <= 5000 or {k for _, k in actual} != set(axes):
+        return None
+    vectors = [tuple(_SIGN.get(t) for t in p.casefold().split("_")) for p in patterns.values()]
+    if (any(len(v) != len(axes) or None in v for v in vectors)
+            or len(set(patterns.values())) != len(set(vectors))
+            or _summary_patterns(histograms, axes) != Counter(vectors)
+            or _matrix_agreement(tables, set(patterns), set(axes), actual) is False):
+        return None
+    profiles = {tuple(actual.get((k, a), 0) for k in patterns): a for a in axes}
+    columns = list(zip(*vectors))
+    if len(profiles) != len(axes) or set(columns) != profiles.keys():
+        return None
+    keys = [profiles[v] for v in columns]
+    totals = {k: (n, visible[k]) for k, (n, _) in whole.items()}
+    result = _long_edges(fields, rows, (keys, totals))
+    if result:
+        report = result[-1]
+        report.pop("matched_direction_counts", None)
+        report.update(directions_cross_checked=True, source_order_from_pattern_signs=True,
+                      pattern_rows_checked=len(patterns), pattern_counts_checked=len(set(vectors)))
+    return result
+
+
+def _partition_hint(tables):
+    """Check a proposed membership subset against one full table per source.
+
+    Source partitions may be selected or truncated. Their lengths are a
+    planning hypothesis, never an observation about the author's margins.
+    Require a separate matrix, complete direction vectors and a histogram.
+    """
+    other, full, axes, totals = [], {}, set(), Counter()
+    for name, fields, rows in tables:
+        ids = [_one(fields, options) for options in (_ID, _SOURCE, {"direction", "sign"})]
+        if None in ids:
+            if ids[0] is None and ids[1] is not None and ids[2] is not None:
+                return {}
+            other.append((name, fields, rows))
+            continue
+        item, axis, side = ids
+        keys = {r[axis] for r in rows}
+        if len(keys) != 1:
+            other.append((name, fields, rows))
+            continue
+        key, = keys
+        if (key in axes or len(axes) >= 12 or not key or key != key.strip()
+                or key.casefold() in {"na", "null"} or len(full) + len(rows) > 50000):
+            return {}
+        axes.add(key)
+        for row in rows:
+            k, value = row[item], _side(row[side])
+            if (not value or not k or k != k.strip() or k.casefold() in {"na", "null"} or (k, key) in full):
+                return {}
+            full[k, key] = value
+            totals[key, value] += 1
+    if not 2 <= len(axes) <= 12 or len(totals) != 2 * len(axes):
+        return {}
+    ledger = [[k, str(sign), str(n)] for (k, sign), n in totals.items()]
+    candidate = _repeated_patterns([*other, ("", ["source", "sign", "total"], ledger)])
+    if not candidate:
+        return {}
+    names, signs, keys, report = candidate
+    degree = min(report["observed_degrees"])
+    if degree < 2 or len(full) <= report["input_signed_links"]:
+        return {}
+    counts = Counter(k for k, _ in full)
+    selected = {edge: sign for edge, sign in full.items() if counts[edge[0]] >= degree}
+    shown = {(k, a): v for k, vector in zip(names, signs) for a, v in zip(keys, vector) if v}
+    if selected != shown or not _matrix_agreement(other, set(names), axes, shown):
+        return {}
+    return {**report, "planning_only": True, "source_partition_tables": len(keys),
+            "summary_minimum_degree": degree, "selection_rows": len(full), "subset_rows_checked": len(shown)}
+
+
 def _selection_hint(tables, margins):
     """Recognize a full signed selection and a histogram, for planning only.
 
@@ -609,11 +732,14 @@ def signed_input(folder: Path, labels=None, *, rays=None, preview=None, pdf=None
             candidates = [result for _, fields, rows in tables
                           if (result := _long_edges(fields, rows, long_counts[0]))]
         else:
-            candidates = [v for v in (_corroborated_subset(tables), _sector_matrix(tables)) if v]
+            candidates = [v for v in (_corroborated_subset(tables), _sector_matrix(tables),
+                                      _repeated_patterns(tables)) if v]
         if (planning and not candidates and not long_counts
                 and all(arg is None for arg in (labels, rays, preview, pdf, expected_edges, painted))):
             margins = counts + [v for _, fields, rows in tables
                                 if (v := _source_counts(fields, rows, selected=True))]
+            if not margins:
+                return _partition_hint(tables)
             return _selection_hint(tables, margins[0]) if len(margins) == 1 else {}
         if len(candidates) != 1:
             return {}
@@ -697,11 +823,22 @@ def layout_options(report: dict, *, trial_only=False) -> str:
     if report.get("display_counts_from_matrix"):
         basis = ("The sector IDs and displayed signs agree between the edge table and the item matrix. "
                  "The supplied sector totals bound these counts. Verify the totals against the selection rule. ")
-    if report.get("pattern_rows_checked"):
+    if report.get("source_order_from_pattern_signs"):
+        basis = ("Every direction-pattern column uniquely matches the same named source across all items. "
+                 "Pattern counts agree, and displayed counts fit the supplied totals. Ledger order can differ "
+                 "from pattern order. Match source names by their full signed vectors, including absences. "
+                 "Confirm the author’s factor levels, group ranking, tie order and signed style exclusions. ")
+    elif report.get("pattern_rows_checked"):
         basis = ("The per-item direction vectors match every edge in the order of first appearance in "
                  "the totals table, including absent links. Preserve that track order, not the edge sort. "
                  "Keep the long inputs in _work, then prepare the two literal TSVs for the renderer. ")
-    if report.get("planning_only"):
+    if report.get("source_partition_tables"):
+        basis = ("Planning hypothesis only. The separate source tables reproduce every displayed relation "
+                 "at the observed degree threshold. The independent matrix and pattern counts agree. "
+                 "Verify which selection or truncation produced those tables before using their row counts "
+                 "as source totals. Do not substitute counts from only the displayed subset. Match each "
+                 "source to its complete sign vector. Matrix, pattern and painting order may differ. ")
+    elif report.get("planning_only"):
         basis = ("Planning hypothesis only. The complete selection agrees with the supplied positive and "
                  "negative margins. Its entire subset at the reported minimum degree reproduces the pattern "
                  "histogram. Verify the inclusion rule, group eligibility, identities and order against the "

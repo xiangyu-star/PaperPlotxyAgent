@@ -181,6 +181,24 @@ def _paired_exclusions(code: str) -> bool:
     return False
 
 
+def _sign_magnitude_sort(code: str, start: int):
+    """Locate a signed sort with an explicit tie key; retain only its line."""
+    if not all(t in code for t in ("arrange", "sign", "abs", "desc")):
+        return None
+    tokens = [(m[0], m.start()) for m in _R_TOKEN.finditer(code) if not m[0].startswith("#")]
+    words = [v for v, _ in tokens]
+    result = None
+    for i, word in enumerate(words):
+        if word != "arrange" or i + 16 >= len(words):
+            continue
+        key, tie = words[i+4], words[i+15]
+        if (key != tie and _ARG.fullmatch(key) and _ARG.fullmatch(tie)
+                and words[i+1:i+17] == ["(", "sign", "(", key, ")", ",", "desc", "(", "abs",
+                                          "(", key, ")", ")", ",", tie, ")"]):
+            result = start + code.count("\n", 0, tokens[i][1])
+    return result
+
+
 def _bound_row_sort(code: str, start: int):
     """Recognize explicit sorting of an id column from a named-list row bind.
 
@@ -288,6 +306,7 @@ class PlotCallHistory:
         self._row_sorts = {}
         self._pivot_sorts = {}
         self._sign_guards = {}
+        self._sign_sorts = {}
 
     def inspect(self, work: Path, path: Path, excerpt: str, start: int) -> dict:
         root = work.resolve()
@@ -304,6 +323,11 @@ class PlotCallHistory:
         except OSError:
             return {}
         self._sign_guards.pop((path, start), None)
+        self._sign_sorts.pop((path, start), None)
+        if path.suffix.lower() == ".r" and (line := _sign_magnitude_sort(excerpt, start)):
+            self._sign_sorts[path, start] = (stat.st_mtime_ns, stat.st_size, line)
+            if len(self._sign_sorts) > 8:
+                self._sign_sorts.pop(next(iter(self._sign_sorts)))
         if (path.suffix.lower() == ".r" and "circos.text" in calls and "str_detect" in excerpt
                 and _paired_exclusions(excerpt)):
             self._sign_guards[path, start] = (stat.st_mtime_ns, stat.st_size, True)
@@ -467,6 +491,50 @@ class PlotCallHistory:
                           "# @plotxy-include chord-endpoints，再调用 native_chord_order。"
                           "特殊叠绘或不能共用优先级时保留原生布局。"}}
         return {}
+
+    def signed_mapping_advice(self, work: Path, facts: dict) -> dict:
+        """Flag a possible rule mismatch, never infer the author's data or recolour a label."""
+        root = work.resolve()
+        charts = {p for p, _, calls in self._current_sources(root, ".r")
+                  if "chordDiagram" in calls}
+        if len(charts) != 1:
+            return {}
+        path, = charts
+        source = path.relative_to(root).as_posix()[:240]
+        coverage = facts.get("membership_coverage", {})
+        result = {}
+        styles = coverage.get("signed_label_styles", {})
+        guarded = any(p == path for p, _, _ in self._live(self._sign_guards, root, ".r"))
+        if guarded and styles.get("has_candidate_field"):
+            classes = styles.get("classes", [])
+            omitted = sum(v["count"] for v in classes if v["signs"] in ("positive", "negative")
+                          and v["candidate"] and not v["emphasis"])
+            extra = sum(v["count"] for v in classes if v["emphasis"]
+                        and (not v["candidate"] or v["signs"] == "mixed"))
+            if omitted or extra:
+                result["conditional_style_review"] = {
+                    "inspected": source, "uniform_candidates_unmarked": omitted,
+                    "mixed_or_non_candidates_marked": extra,
+                    "advice": "已读脚本有两支着色条件，分别检查同一名单并排除一个方向。"
+                              "核实名单的最终实参和这两支是否作用于本图，再逐行比较有效标记与实际字色。"
+                              "候选名单、特定来源的交集和全部非空方向一致是不同条件。"
+                              "不要按名称补色或改动统计量。"}
+        levels = coverage.get("pdf_cell_allocation", {}).get("clockwise_net_levels", [])
+        lines = [line for p, _, line in self._live(self._sign_sorts, root, ".r") if p == path]
+        if (lines and coverage.get("directions_cross_checked") and 4 <= len(levels) <= 25
+                and all(type(k) is int for k in levels) and len(set(levels)) == len(levels)):
+            pos = [v for v in levels if v > 0]
+            neg = [-v for v in levels if v < 0]
+            if (min(len(pos), len(neg)) >= 2
+                    and (pos == sorted(pos) and neg == sorted(neg, reverse=True)
+                         or neg == sorted(neg) and pos == sorted(pos, reverse=True))):
+                result["signed_group_order_review"] = {
+                    "inspected": source, "arrange_line": max(lines), "clockwise_net_levels": levels,
+                    "advice": "已读排序先分符号，两侧均按绝对值降序，再用独立字段处理并列。"
+                              "图上两侧的绝对值沿顺时针一增一减。核实排序字段是否为成员方向净和，"
+                              "以及分区后是否有意反转一侧。另按源码核实并列键如何由水平和缺失值组成，"
+                              "不要默认用组合文本的字典序。保留实际数据与组内稳定次序。"}
+        return result
 
     def emphasis_advice(self, work: Path, facts: dict) -> dict:
         """Compare candidate versus effective emphasis without imposing a sign rule."""

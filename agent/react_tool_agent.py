@@ -1572,6 +1572,7 @@ def build_default_registry(
                 if work:
                     diagnostics.update(registry.plot_calls.endpoint_advice(work, feedback))
                     diagnostics.update(registry.plot_calls.emphasis_advice(work, feedback))
+                    diagnostics.update(registry.plot_calls.signed_mapping_advice(work, feedback))
                     handoff = membership_plot.trial_inputs(work, bridge.skill_dir)
                     if handoff:
                         diagnostics["trial_input_check"] = handoff
@@ -1625,6 +1626,7 @@ def build_default_registry(
                 if work:
                     diagnostics.update(registry.plot_calls.endpoint_advice(work, feedback))
                     diagnostics.update(registry.plot_calls.emphasis_advice(work, feedback))
+                    diagnostics.update(registry.plot_calls.signed_mapping_advice(work, feedback))
                 diagnostics["pdf_preflight"] = feedback
                 # Advise on the same render, before time is spent composing manuals.
                 # An unfinished or invalid contract must not turn a valid run into a tool error.

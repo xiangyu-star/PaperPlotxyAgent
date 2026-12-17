@@ -130,21 +130,29 @@ def _signed_styles(inputs, edges, painted):
     expected = {item for item, _ in edges}
     if len(expected) != len(rows) or len({_label_key(k) for k in expected}) != len(rows):
         return {}
-    visible = defaultdict(list)
-    for run in painted:
-        visible[_label_key(run["text"])].append(run.get("fill_style"))
-    observed = Counter()
-    seen = set()
+    bindings = {}
     for record in rows:
         row = dict(zip(fields, record))
         key = row["item"]
         values = {s: row[s] for s in axes}
-        if (key not in expected or key in seen or row["emphasis"] not in ("-1", "0", "1")
+        if (key not in expected or key in bindings or row["emphasis"] not in ("-1", "0", "1")
                 or flag and row[flag] not in ("0", "1")
                 or any(v not in ("-1", "0", "1") or int(v) != edges.get((key, s), 0)
                        for s, v in values.items())):
             return {}
-        seen.add(key)
+        signs = set(values.values()) - {"0"}
+        cls = "mixed" if len(signs) == 2 else "positive" if "1" in signs else "negative"
+        bindings[key] = cls, int(row[flag]) if flag else None, int(row["emphasis"] != "0")
+    return _observed_styles(bindings, painted, bool(flag))
+
+
+def _observed_styles(bindings, painted, flag):
+    """Bind a declared role to exactly one painted name, including its actual ink."""
+    visible = defaultdict(list)
+    for run in painted:
+        visible[_label_key(run["text"])].append(run.get("fill_style"))
+    observed = Counter()
+    for key, (cls, candidate, marked) in bindings.items():
         appearances = visible.get(_label_key(key))
         if not appearances or len(appearances) != 1 or not appearances[0]:
             return {}
@@ -153,20 +161,67 @@ def _signed_styles(inputs, edges, painted):
                 or not all(type(v) in (int, float) and 0 <= v <= 1 for v in rgb)
                 or type(mask) is not int or type(alpha) not in (int, float) or not .999 <= alpha <= 1):
             return {}
-        signs = set(values.values()) - {"0"}
-        cls = "mixed" if len(signs) == 2 else "positive" if "1" in signs else "negative"
         color = bytes(round(v * 255) for v in rgb)
         color = (color * 3 if len(color) == 1 else color).hex()
-        candidate = int(row[flag]) if flag else None
-        marked = int(row["emphasis"] != "0")
         observed[cls, candidate, marked, color, bool(mask & 16), bool(mask & 2)] += 1
     if len(observed) > 18 or not any(row[1] or row[2] for row in observed):
         return {}
-    return {"checked": len(rows), "has_candidate_field": bool(flag),
+    return {"checked": len(bindings), "has_candidate_field": flag,
             "classes": [{"signs": cls, **({"candidate": candidate} if flag else {}),
                          "emphasis": marked, "rgb": "#" + color,
                          "bold": bold, "italic": italic, "count": size}
                         for (cls, candidate, marked, color, bold, italic), size in sorted(observed.items())]}
+
+
+def _member_export(inputs, exports, painted):
+    """Compare a repeated input pattern with a unique, per-member style export.
+
+    Call only after signed_input reconciles the complete repeated vectors,
+    counts and links. This does not claim an independent rendered-edge table.
+    """
+    patterns = {"pattern", "signature", "direction_pattern"}
+    candidates = {"highlight_candidate", "emphasis_candidate"}
+    flags = {"true": 1, "false": 0, "1": 1, "0": 0}
+
+    def find(tables, selectors):
+        options = []
+        for _, fields, rows in tables:
+            indices = [_single(fields, names) for names in selectors]
+            if None not in indices:
+                options.append((indices, fields, rows))
+        return options
+
+    source = find(inputs, (_ITEMS, _SOURCES, _DIRECTIONS, patterns, candidates))
+    result = find(exports, (_ITEMS, patterns, candidates, {"highlight", "emphasis"}))
+    if len(source) != 1 or len(result) != 1:
+        return {}
+    (item, _, sign, pattern, flag), _, edges = source[0]
+    declared, signed = {}, defaultdict(list)
+    for row in edges:
+        k = row[item]
+        entry = row[pattern], flags.get(row[flag].casefold())
+        if entry[1] is None or declared.setdefault(k, entry) != entry:
+            return {}
+        signed[k].append(_SIGNS[row[sign].casefold()])
+    (item, pattern, flag, marked), fields, rows = result[0]
+    if len(rows) != len(declared) or len({_label_key(k) for k in declared}) != len(rows):
+        return {}
+    degree = _single(fields, {"degree", "n_links", "n_sources"})
+    net = _single(fields, {"net", "balance"})
+    bindings = {}
+    for row in rows:
+        key, candidate, active = row[item], flags.get(row[flag].casefold()), flags.get(row[marked].casefold())
+        if (key in bindings or active is None or declared.get(key) != (row[pattern], candidate)
+                or degree is not None and row[degree] != str(len(signed[key]))
+                or net is not None and row[net] != str(sum(signed[key]))):
+            return {}
+        signs = set(signed[key])
+        cls = "mixed" if len(signs) == 2 else "positive" if 1 in signs else "negative"
+        bindings[key] = cls, candidate, active
+    profile = _observed_styles(bindings, painted, True)
+    if profile:
+        profile["basis"] = "input_patterns_and_member_export"
+    return profile
 
 
 def unbound_style_fields(package: Path, tables=None) -> dict:
@@ -548,7 +603,16 @@ def membership_evidence(pdf: Path, labels: list[str], *, runs=None, center=None,
         if not links:
             # Copied result matrices do not attest to rendered edges. We can
             # still measure names on the page against a corroborated input.
-            return _input_coverage(pdf, labels, runs, center, painted=painted)
+            summary = _input_coverage(pdf, labels, runs, center, painted=painted)
+            if summary.get("source_order_from_pattern_signs") and painted:
+                try:
+                    source = _tables(package / "example_input", display_columns=True, row_limit=20000)
+                    profile = _member_export(source, exports, painted)
+                except (KeyError, TypeError, ValueError, IndexError, ArithmeticError):
+                    profile = {}
+                if profile:
+                    summary["signed_label_styles"] = profile
+            return summary
         if len(links) != 1:
             return {}
         edge_table, actual = links[0]

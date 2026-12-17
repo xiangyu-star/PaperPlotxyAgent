@@ -896,8 +896,10 @@ def critique_figure_pair(
                     "the renderer. A candidate flag may still require filtering. Never infer a mapping by shape.")
             if text_audit["membership_coverage"].get("signed_label_styles"):
                 user_prompt += (
-                    "\nsigned_label_styles cross-checks each input sign against the current edge export "
-                    "and uses unique PDF paint runs. Counts separate all-positive, all-negative and "
+                    "\nsigned_label_styles uses unique PDF paint runs. For input_patterns_and_member_export, "
+                    "the signed inputs, group sizes and the exported item pattern and flags agree. "
+                    "That is not a rendered-edge check. Otherwise the input signs also match an edge export. "
+                    "Counts separate all-positive, all-negative and "
                     "mixed nonzero directions, optional candidate membership, final nonzero emphasis "
                     "and actual ink. A candidate can fail a later eligibility condition. Inspect the "
                     "whole mapping for dropped or swapped styles. A named colour difference alone does "
@@ -911,6 +913,7 @@ def critique_figure_pair(
                         "same label colour, each excluding one of two opposite directions before a "
                         "fallback. Check this clue against the panel and the measured counts. Under "
                         "that rule a mixed candidate takes the fallback even if its net sign is nonzero. "
+                        "Check for omitted same-direction candidates as well as included mixed ones. "
                         "Record a difference explained by changed eligibility in expected_data_differences. "
                         "The excerpt alone does not prove it was the active call.")
             if text_audit["membership_coverage"].get("pdf_label_styles"):
