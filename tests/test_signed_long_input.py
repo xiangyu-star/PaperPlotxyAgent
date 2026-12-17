@@ -77,6 +77,43 @@ class SignedLongInputTests(unittest.TestCase):
         (self.data / "second.tsv").write_text(original)
         self.assertFalse(note())
 
+    def test_named_histogram_can_guide_planning_without_independent_margins(self):
+        selection = "feature,source,direction\n" + "".join(
+            f"{k},{source},{'up' if i < 6 else 'down'}\n"
+            for i, k in enumerate(self.labels) for source in ("BAC" if i < 6 else "BA"))
+        full = selection + "only1,A,up\nonly2,B,down\nonly3,C,down\n"
+        self.table.write_text(full)
+        summary = "C,A,B,n_members,dir\nup,up,up,6,up_up_up\nNA,down,down,6,NA_down_down\n"
+        self.counts.write_text(summary)
+        note = prepared_layout(self.work, "chord")
+        self.assertTrue(note["source_totals_inferred"] and note["planning_only"])
+        self.assertEqual((note["input_items"], note["input_signed_links"], note["selection_rows"]),
+                         (12, 30, 33))
+        self.assertFalse(note["directions_cross_checked"])
+        self.assertNotIn("matched_direction_counts", note)
+        self.assertNotIn("Private", repr(note))
+        self.assertIn("Totals are inferred", layout_options(note))
+        self.assertFalse(signed_input(self.data))
+        self.assertFalse(signed_input(self.data, planning=True, labels=self.labels))
+        self.assertFalse(prepared_layout(self.work, "scatter"))
+        extra = self.data / "stat.csv"
+        extra.write_text(summary.replace("dir\n", "dir,q\n").replace("_up\n", "_up,.02\n")
+                         .replace("_down\n", "_down,.4\n"))
+        self.assertEqual(note, prepared_layout(self.work, "chord"))
+        for bad in (summary.replace("up,6", "up,5"), summary.replace("NA,down", "up,down"),
+                    summary.replace("C,A,B", "A,B,C"), summary.replace("C,A,B", "A,B,X"),
+                    "source,selected_up,down\nA,7,6\nB,6,7\nC,6,1\n", full):
+            extra.write_text(bad)
+            self.assertFalse(signed_input(self.data, planning=True), bad)
+        extra.unlink()
+        for bad in (selection, full + "only1,A,down\n", full.replace("only3,C,down", "only3,C,?"),
+                    full.replace("only3,C,down", "only3,C,up"), full.replace("only3,C", "only3,D")):
+            self.table.write_text(bad)
+            self.assertFalse(signed_input(self.data, planning=True), bad)
+        self.table.write_text(full)
+        self.counts.write_text("dir,n_members\nup_up_up,6\nNA_down_down,6\n")
+        self.assertFalse(signed_input(self.data, planning=True))
+
     def test_selection_and_display_tables_reconcile_triples_for_planning_only(self):
         totals = "comparison,selected_up,selected_down\nA,7,6\nB,6,7\nC,6,1\n"
         self.counts.write_text(totals)

@@ -2319,6 +2319,49 @@ class ReproductionTests(unittest.TestCase):
         self.assertEqual(call(1)["round_index"], 8)
         self.assertTrue((audit / "round_7/local_diagnostics.json").is_file())
 
+    @patch("agent.react_tool_agent.critique_figure_pair")
+    def test_metadata_only_redraw_reuses_only_the_last_rejection(self, critique):
+        import pymupdf
+        registry = build_default_registry(self.root, provider=Mock())
+        registry.active_work = self.work
+        audit = self.work / "visual_audit"
+        gen, pdf, ref = [self.work / s for s in ("test.png", "test.pdf", "source.png")]
+        gen.write_bytes(b"generated")
+        ref.write_bytes(b"source")
+
+        def draw(tag, label):
+            with pymupdf.open() as doc:
+                page = doc.new_page()
+                page.insert_text((10, 30), label)
+                doc.set_metadata({"title": tag})
+                pdf.write_bytes(doc.tobytes())
+
+        def review(**kw):
+            i = kw["round_index"]
+            receipt = audit / f"round_{i}" / f"critique_round_{i}.json"
+            receipt.parent.mkdir(parents=True)
+            receipt.write_text("{}")
+            blocked = i < 3
+            return {"ok": True, "round_index": i, "verdict": "NEEDS_REFINEMENT" if blocked else "PASS",
+                    "blocking_defects": [{"id": "T1"}] if blocked else [],
+                    "reviewed_files": {"example_output/preview.pdf": "test"}}
+        critique.side_effect = review
+        def call(i):
+            return json.loads(registry.execute("visual_critique_figures", {
+                "generated_image": str(gen), "reference_image": str(ref),
+                "output_dir": str(audit), "round_index": i}))
+        draw("A", "first")
+        self.assertEqual(call(1)["round_index"], 1)
+        draw("B", "first")
+        self.assertTrue(call(2)["unchanged_render"])
+        self.assertEqual(critique.call_count, 1)
+        self.assertFalse((audit / "round_2").exists())
+        draw("C", "second")
+        self.assertEqual(call(3)["round_index"], 3)
+        draw("D", "second")
+        self.assertEqual(call(4)["round_index"], 4)
+        self.assertEqual(critique.call_count, 3)
+
     def test_job_local_r_library_is_inherited_and_locks_are_diagnostic_only(self):
         import os
         registry = build_default_registry(self.root)

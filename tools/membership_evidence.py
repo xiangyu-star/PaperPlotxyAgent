@@ -426,6 +426,43 @@ def _symbol_counts(values):
     return Counter("NS" if v[0] != "*" else v for v in values if _MARK.fullmatch(v))
 
 
+def _display_mark_check(package, labels):
+    """Compare an explicit per-group display column present in both input and output.
+
+    An identical copy is a declaration, not independent scientific support.
+    Do not deduce cutoffs or recipient groups from the rendered counts.
+    """
+    def declared(folder):
+        tables = [(fields, rows) for _, fields, rows in _tables(folder, display_columns=True)
+                  if "display_mark" in fields]
+        if len(tables) != 1:
+            return {}
+        fields, rows = tables[0]
+        key = _single(fields, _PATTERNS | {"signature", "direction_pattern", "dir", "group_id"})
+        if key is None or not 2 <= len(rows) <= 1024 or _single(fields, _ITEMS) is not None:
+            return {}
+        col = fields.index("display_mark")
+        groups = {}
+        for row in rows:
+            ident, mark = row[key].strip(), row[col].strip()
+            if not ident or ident in groups or not _MARK.fullmatch(mark):
+                return {}
+            groups[ident] = mark
+        return groups
+
+    entries = declared(package / "example_output")
+    if not entries or entries != declared(package / "example_input"):
+        return {}
+    supplied = _symbol_counts(entries.values())
+    observed = _symbol_counts(v.strip() for v in labels)
+    if (sum(observed.values()) != len(entries) or observed == supplied
+            or not any("*" in s for s in observed)):
+        return {}
+    return {"display_mark_check": {"groups": len(entries), "supplied": dict(supplied),
+            "pdf": dict(observed), "different_bins_at_least": sum((supplied - observed).values()),
+            "check": "输入与导出表的 display_mark 相同，PDF 独立标记总数相同但分档不同。核对实际绘图调用是否绕过了显示列、重新计算了分档，或另有图例。保留原始统计值，逐组检查再决定。"}}
+
+
 def _export_marks(edge_table, edges, exports):
     """Join an explicit pattern label export only via unambiguous signed groups.
 
@@ -604,6 +641,7 @@ def membership_evidence(pdf: Path, labels: list[str], *, runs=None, center=None,
             # Copied result matrices do not attest to rendered edges. We can
             # still measure names on the page against a corroborated input.
             summary = _input_coverage(pdf, labels, runs, center, painted=painted)
+            summary.update(_display_mark_check(package, labels))
             if summary.get("source_order_from_pattern_signs") and painted:
                 try:
                     source = _tables(package / "example_input", display_columns=True, row_limit=20000)

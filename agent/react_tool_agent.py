@@ -2254,6 +2254,20 @@ def build_default_registry(
                 if receipt.is_file() and hashlib.sha256(receipt.read_bytes()).digest() == latest_visual["digest"]:
                     return {**latest_visual["review"], "reused_review": True,
                             "next_action": "Identical PNG, PDF and reference. Use the existing verdict."}
+            elif (cached and not witness and cached[:-1] == key[:-1]
+                  and cached[-1][::2] == key[-1][::2] and cached[-1][1][0] == assets[1]):
+                # A fresh creation date can change a rejected PDF's bytes even when
+                # the page and its text are identical. Never port a passing verdict.
+                prior = latest_visual["review"]
+                receipt = latest_visual["receipt"]
+                if (prior.get("verdict") == "NEEDS_REFINEMENT" and prior.get("blocking_defects")
+                        and prior.get("reviewed_pdf_content") and receipt.is_file()
+                        and hashlib.sha256(receipt.read_bytes()).digest() == latest_visual["digest"]
+                        and _pdf_content_digest(assets[1]) == prior["reviewed_pdf_content"]):
+                    return {**prior, "reused_review": True, "unchanged_render": True,
+                            "next_action": "The PNG, rendered PDF pages and text match the rejected drawing. "
+                                           "Verify the active branch, units and defaults. Measure a changed "
+                                           "render before requesting another review. No new verdict."}
             if witness:
                 table_candidate = (key[0], key[-1][0][1], _pdf_content_digest(assets[1]), key[-1][2][1])
                 if not prior.get("blocking_defects") or table_candidate in table_reviews:

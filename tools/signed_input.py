@@ -705,6 +705,54 @@ def _selection_hint(tables, margins):
             "selection_rows": len(rows), "source_aliases_unverified": keys != list(margins)}
 
 
+def _selection_without_ledger(tables):
+    """Infer a possible degree cut from a full relation and a named pattern histogram.
+
+    There is no independent total for each source. This is only a routing hint
+    for a blank scaffold and must never become PDF coverage or source evidence.
+    """
+    relation, summaries = [], []
+    for table in tables:
+        _, fields, rows = table
+        aliases = {name.casefold() for name in fields}
+        if aliases & _SOURCE:
+            if not aliases & _ID and aliases & {"up", "down", "positive", "negative",
+                                                "selected_up", "selected_down", "direction", "sign"}:
+                return {}  # Do not override a malformed or conflicting margin ledger.
+            if aliases & _ID and aliases & {"direction", "sign"}:
+                relation.append(table)
+        if not aliases & _ID and aliases & {"pattern", "dir", "signature", "direction_pattern"}:
+            summaries.append(table)
+    if len(relation) != 1 or not 1 <= len(summaries) <= 2:
+        return {}
+    _, fields, rows = relation[0]
+    source, side = _one(fields, _SOURCE), _one(fields, {"direction", "sign"})
+    if source is None or side is None:
+        return {}
+    totals = Counter((r[source], _side(r[side])) for r in rows)
+    axes = {name for name, _ in totals}
+    if not 2 <= len(axes) <= 12 or not all(totals[key, i] for key in axes for i in (1, -1)):
+        return {}
+    matched, report = None, None
+    for table in summaries:
+        _, fields, rows = table
+        order = [k for k in fields if k in axes]
+        if len(order) != len(axes) or set(order) != axes:
+            return {}
+        margins = {key: (totals[key, 1], totals[key, -1]) for key in order}
+        if matched is not None and matched != order:
+            return {}
+        matched = order
+        # Count and permutation tables may carry the same source columns.
+        # Each must independently match every bin in the same order.
+        result = _selection_hint([relation[0], table], margins)
+        if not result or (report and result != report):
+            return {}
+        report = result
+    report.pop("matched_direction_counts", None)
+    return {**report, "source_totals_inferred": True}
+
+
 def paint_counts(identifiers, painted):
     """Count whole draw operations only. This does not imply readable or correctly located text."""
     if not painted or len(painted) > 10000:
@@ -739,7 +787,7 @@ def signed_input(folder: Path, labels=None, *, rays=None, preview=None, pdf=None
             margins = counts + [v for _, fields, rows in tables
                                 if (v := _source_counts(fields, rows, selected=True))]
             if not margins:
-                return _partition_hint(tables)
+                return _partition_hint(tables) or _selection_without_ledger(tables)
             return _selection_hint(tables, margins[0]) if len(margins) == 1 else {}
         if len(candidates) != 1:
             return {}
@@ -838,6 +886,13 @@ def layout_options(report: dict, *, trial_only=False) -> str:
                  "Verify which selection or truncation produced those tables before using their row counts "
                  "as source totals. Do not substitute counts from only the displayed subset. Match each "
                  "source to its complete sign vector. Matrix, pattern and painting order may differ. ")
+    elif report.get("source_totals_inferred"):
+        basis = ("Planning only. The named direction columns, pattern labels and frequencies agree "
+                 "with the full long table at the reported minimum degree. Totals are inferred, not "
+                 "independently supplied. Confirm that the table contains the complete selection, "
+                 "including rows below the display threshold. Check source order, within-group ties "
+                 "and conditional highlights against the observed code. Do not use counts from the "
+                 "visible subset for source totals. ")
     elif report.get("planning_only"):
         basis = ("Planning hypothesis only. The complete selection agrees with the supplied positive and "
                  "negative margins. Its entire subset at the reported minimum degree reproduces the pattern "

@@ -29,6 +29,28 @@ class MembershipEvidenceTests(unittest.TestCase):
                       for i, name in enumerate(self.names)]
         self.edges.write_text("source\tsign\titem\n" + "".join(reversed(self.lines)), encoding="utf8")
 
+    def test_display_column_is_checked_independently_of_copied_output(self):
+        self.edges.unlink()
+        table = self.outputs / "preview.stats.tsv"
+        source = self.inputs / "stats.tsv"
+        values = "group_id\tdisplay_mark\traw_mark\np1\t****\t*****\np2\tns\tns\np3\t**\t**\n"
+        source.write_text(values)
+        table.write_text(values)
+        def note(labels):
+            return membership_evidence(self.pdf, self.names + labels).get("display_mark_check")
+        mismatch = ["*****", "N.S.", "**"]
+        self.assertEqual(note(mismatch)["different_bins_at_least"], 1)
+        self.assertNotIn("p1", json.dumps(note(mismatch)))
+        self.assertFalse(note(["****", "NS", "**"]))
+        self.assertFalse(note(mismatch + ["*"]))
+        for bad in (values.replace("p3", "p1"), values.replace("****\t", "**\t"),
+                    values.replace("group_id", "item"), values.replace("display_mark", "mark")):
+            table.write_text(bad)
+            self.assertFalse(note(mismatch))
+        table.write_text(values)
+        (self.inputs / "unrelated.tsv").write_text(values)
+        self.assertFalse(note(mismatch))
+
     def test_conditional_styles_use_signed_rows_and_observed_paint_not_a_candidate_list(self):
         # The wide table is not the profile interface. Require an exact edge
         # export and all painted names before reporting anonymous counts.
