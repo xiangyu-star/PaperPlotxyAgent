@@ -161,6 +161,57 @@ stopifnot(fails(edges, TRUE, TRUE), identical(old, dev.cur()))
             self.assertEqual(list(path.parent.iterdir()), [path])
 
     @unittest.skipUnless(shutil.which("Rscript"), "Rscript unavailable")
+    def test_tracking_keeps_radial_anchors_kerning_and_selectable_identifiers(self):
+        script = radial_label_source(SOURCE.parents[1]) + r"""
+stopifnot(name_tracking("Ab-2.x", 5) == .15, name_tracking("T3", 12) == .18,
+          name_tracking("X", 5) == 0, name_tracking("two words", 5) == 0,
+          name_tracking("\u4e2d\u6587", 5) == 0, name_tracking("Ae\u0301", 5) == 0)
+if (!capabilities("cairo")) quit(status=77)
+cairo_pdf("names.pdf", width=4, height=4, family="Helvetica", pointsize=10, onefile=TRUE)
+par(mar=rep(0,4), xaxs="i", yaxs="i")
+for (tracked in c(FALSE, TRUE)) {
+  plot.new()
+  plot.window(c(0,288), c(0,288))
+  words <- c("Ta7gj", "Tox12", "Yp-39", "AV4.T", "A")
+  for (i in seq_along(words)) {
+    step <- if (tracked) name_tracking(words[i], 5) else 0
+    paint_name(144, i * 47, words[i], c(32, -47, 83, -11, 0)[i],
+               i %% 2L == 0L, 5, 3L + i %% 2L, "black", step)
+  }
+}
+dev.off()
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            result = subprocess.run(["Rscript", "--vanilla", "-"], input=script, cwd=tmp,
+                                    capture_output=True, encoding="utf8", timeout=30)
+            if result.returncode == 77:
+                self.skipTest("Cairo unavailable")
+            self.assertEqual(result.returncode, 0, result.stderr[:900])
+            if not importlib.util.find_spec("pymupdf"):
+                self.skipTest("PyMuPDF unavailable")
+            import pymupdf
+            with pymupdf.open(Path(tmp) / "names.pdf") as doc:
+                def runs(page):
+                    return {"".join(chr(c[0]) for c in t["chars"]): t for t in page.get_texttrace()}
+                first, last = map(runs, doc)
+                self.assertEqual(set(first), {"Ta7gj", "Tox12", "Yp-39", "AV4.T", "A"})
+                self.assertEqual(first.keys(), last.keys())
+                for word, before in first.items():
+                    after = last[word]
+                    for k in ("dir", "size", "font", "flags", "color"):
+                        self.assertEqual(before[k], after[k])
+                    dx, dy = before["dir"]
+                    shifts = []
+                    for a, b in zip(before["chars"], after["chars"]):
+                        x, y = b[2][0] - a[2][0], b[2][1] - a[2][1]
+                        self.assertAlmostEqual(x * dy - y * dx, 0, delta=.015)
+                        shifts.append(x * dx + y * dy)
+                    inner = -1 if word in ("Tox12", "AV4.T") else 0
+                    self.assertAlmostEqual(shifts[inner], 0, delta=.015)
+                    for a, b in zip(shifts, shifts[1:]):
+                        self.assertAlmostEqual(b - a, .15, delta=.015)
+
+    @unittest.skipUnless(shutil.which("Rscript"), "Rscript unavailable")
     def test_native_radial_text_preserves_angles_groups_counts_and_page_limits(self):
         text = radial_label_source(SOURCE.parents[1]) + """
 pdf("radial.pdf", width=7.2, height=7.5, family="Helvetica")

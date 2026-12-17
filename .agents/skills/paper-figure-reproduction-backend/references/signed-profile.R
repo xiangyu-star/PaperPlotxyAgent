@@ -274,9 +274,38 @@ heading_distances <- function(angle, width, height, center, size, preferred,
   position
 }
 
+# Add a small advance inside short Latin identifiers. Keep complex scripts,
+# combining marks and phrases together so the device can shape them as usual.
+name_tracking <- function(value, pt, em = .03) {
+  if (!grepl("^[A-Za-z0-9][A-Za-z0-9_.+-]+$", value, perl = TRUE)) return(0)
+  min(pt, 6) * em
+}
+
+# The caller uses physical points on both axes. Preserve device kerning
+# by measuring suffixes, including the pair at each new glyph boundary.
+# Flip around the inner end of the entire name, not each character.
+paint_name <- function(x, y, value, rotation, flip, pt, face, col, step = 0) {
+  cex <- pt / par("ps")
+  if (step == 0) {
+    text(x, y, value, srt = rotation, adj = c(as.integer(flip), .5),
+         cex = cex, font = face, col = col)
+    return(invisible(NULL))
+  }
+  glyphs <- strsplit(value, "", fixed = TRUE)[[1]]
+  index <- seq_along(glyphs) - 1L
+  advance <- strwidth(substring(value, index + 1L), units = "inches",
+                      cex = cex, font = face) * 72
+  offset <- advance[1L] - advance + index * step
+  if (flip) offset <- offset - advance[1L] - max(index) * step
+  rad <- rotation * pi / 180
+  text(x + offset * cos(rad), y + offset * sin(rad), glyphs, srt = rotation,
+       adj = c(0, .5), cex = cex, font = face, col = col)
+}
+
 # Resolve only tangential conflicts inside each original slot. The name
 # anchor stays on the same track; no identifier or link changes position.
-fit_radial_names <- function(words, angle, radius, width, pt, face, upright, gap) {
+fit_radial_names <- function(words, angle, radius, width, pt, face, upright, gap,
+                             steps = numeric(length(words))) {
   n <- length(angle)
   shift <- numeric(n)
   native_pdf <- identical(names(grDevices::dev.cur()), "pdf")
@@ -317,8 +346,8 @@ fit_radial_names <- function(words, angle, radius, width, pt, face, upright, gap
       plot.window(c(-3, span - 3), c(0, band * chunk))
       for (k in seq_along(batch)) {
         i <- batch[k]
-        text(0, band * (chunk - k + .5), words[i], srt = 180 * left[i],
-             adj = c(as.integer(left[i]), .5), cex = pt[i] / 10, font = face[i])
+        paint_name(0, band * (chunk - k + .5), words[i], 180 * left[i],
+                   left[i], pt[i], face[i], "black", steps[i])
       }
     }
   }, finally = grDevices::dev.off())
@@ -420,13 +449,12 @@ plot_signed_layout <- function(layout, data, p, palette, titles) {
   rule <- function(a, b, width, col) {
     segments(Re(a), Im(a), Re(b), Im(b), col = col, lend = "butt", lwd = width * 4 / 3)
   }
-  label <- function(a, r, value, pt, col, face, upright, tangent = 0) {
+  label <- function(a, r, value, pt, col, face, upright, tangent = 0, step = 0) {
     z <- point(a, r)
     flip <- upright && Re(z) < 0
     z <- z + 1i * tangent * point(a)
     rotation <- (90 - a + 180 * flip) %% 360
-    text(Re(z), Im(z), value, srt = rotation, adj = c(as.integer(flip), .5),
-         cex = pt / par("ps"), col = col, font = face)
+    paint_name(Re(z), Im(z), value, rotation, flip, pt, face, col, step)
   }
   # For each edge connect opposite boundaries of the source and target
   # intervals. Quadratic curves share controls so adjacent ribbons meet.
@@ -479,9 +507,12 @@ plot_signed_layout <- function(layout, data, p, palette, titles) {
   # face. Restore the document family for marks, axes and source titles.
   narrow_items <- endsWith(p$item_layout, "_narrow")
   if (narrow_items) par(family = "Liberation Sans Narrow")
+  words <- rownames(data$x)
+  steps <- vapply(seq_along(words), function(i) name_tracking(words[i], item_size[i]), numeric(1))
   measured <- vapply(seq_along(item_size), function(i) {
     label_metrics(rownames(data$x)[i], item_size[i], item_face[i])
   }, c(width = 0, height = 0))
+  measured["width", ] <- measured["width", ] + (nchar(words) - 1L) * steps
   # em height includes unused ascender and descender space. Use the device
   # cap height for single-line labels, reserving more for descending glyphs.
   body_height <- pmax(.79 * item_size,
@@ -503,7 +534,7 @@ plot_signed_layout <- function(layout, data, p, palette, titles) {
   if (startsWith(p$item_layout, "aligned_fit") && sum(drawn) > 1L) {
     tangent[drawn] <- fit_radial_names(rownames(data$x)[drawn], item_angle[drawn],
       label_r[drawn], measured["width", drawn], item_size[drawn], item_face[drawn],
-      p$item_upright, p$item_space_pt)
+      p$item_upright, p$item_space_pt, steps[drawn])
   } else if (!aligned && any(drawn)) {
     anchors[drawn] <- pack_item_rays(item_angle[drawn], item_half[drawn], measured["width", drawn],
                                    label_r[drawn], bounds[drawn], p$item_row_gap_pt,
@@ -558,7 +589,7 @@ plot_signed_layout <- function(layout, data, p, palette, titles) {
   ordered <- ordered[order(anchors[ordered], seq_along(ordered))]
   for (j in ordered) {
     label(item_angle[j], anchors[j], rownames(data$x)[j], item_size[j],
-          item_col[j], item_face[j], p$item_upright, tangent[j])
+          item_col[j], item_face[j], p$item_upright, tangent[j], steps[j])
   }
   if (narrow_items) par(family = p$font_family)
   if (p$show_marks) {
