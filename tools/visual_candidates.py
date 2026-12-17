@@ -14,6 +14,7 @@ _PDF = "example_output/preview.pdf"
 _REF = "figure_ref/original_figure.png"
 _BASE = {_PNG, _PDF, "backend_contract.json"}
 _SETS = [_BASE | {"main" + ext, "plot" + ext} for ext in (".R", ".py")]
+_ENTRIES = set.union(*_SETS) - _BASE
 _DIMENSIONS = {
     "global_orientation_and_geometry": "整体几何", "tracks_and_layers_hierarchy": "图层",
     "color_palette_and_opacity": "配色与透明度", "labels_and_typography": "文字排版",
@@ -21,6 +22,29 @@ _DIMENSIONS = {
     "cleanliness_and_no_corner_tag": "画面整洁度",
 }
 _LIMIT = 64 << 20
+_HELPER = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,95}\.(?:[rR]|py)\Z")
+
+
+def _scripts(package: Path) -> set[str]:
+    """Capture a bounded set of root scripts, including temporary renderer modules."""
+    names = {p.name for p in package.iterdir() if p.suffix.lower() in (".r", ".py")}
+    if not _valid_files(_BASE | names):
+        raise ValueError("Ambiguous or unsafe renderer files")
+    return names
+
+
+def _valid_files(files) -> bool:
+    """Do not use a path from a saved receipt without checking its exact role."""
+    if not isinstance(files, (set, dict)) or len(files) > 13:
+        return False
+    names = set(files)
+    variants = [base for base in _SETS if base <= names]
+    if len(variants) != 1:
+        return False
+    extras = names - variants[0]
+    return (not extras.intersection(_ENTRIES)
+            and all(isinstance(k, str) and _HELPER.fullmatch(k) for k in extras)
+            and len({k.casefold() for k in names}) == len(names))
 
 
 def _digest(path: Path, limit: int, copy: Path | None = None) -> tuple[str, int]:
@@ -150,11 +174,7 @@ class RenderSources:
 
     @staticmethod
     def _source(package):
-        pairs = [(f"main{ext}", f"plot{ext}") for ext in (".R", ".py")]
-        found = [pair for pair in pairs if all((package / f).is_file() for f in pair)]
-        if len(found) != 1:
-            raise ValueError("No unique entry point")
-        scripts = {k: _digest(package / k, 4 << 20)[0] for k in found[0]}
+        scripts = {k: _digest(package / k, 4 << 20)[0] for k in sorted(_scripts(package))}
         return {**scripts, "example_input": _inputs(package / "example_input")}
 
     @staticmethod
@@ -188,7 +208,7 @@ class RenderSources:
         if entry.parent != package:
             return None
         changed = self.changed(package)
-        if not changed or "example_input" in changed:
+        if not changed or not set(changed) <= {entry.name, "plot" + entry.suffix}:
             return None
         try:
             current = _digest(package / "backend_contract.json", 4 << 20)[0]
@@ -208,13 +228,14 @@ class RenderSources:
         try:
             if edited is not None:
                 # Avoid re-reading a potentially large dataset for every edit.
-                if (edited.parent != package or edited.name not in previous
-                        or edited.name == "example_input"):
+                if edited.parent != package or not _HELPER.fullmatch(edited.name):
                     return []
                 current = {edited.name: _digest(edited, 4 << 20)[0]}
             else:
                 current = self._source(package)
             changed = [name for name, digest in current.items() if previous.get(name) != digest]
+            if edited is None:
+                changed.extend(sorted(previous.keys() - current.keys()))
             if changed and (edited is not None or self._images(package) == images):
                 return changed
         except (OSError, RuntimeError, ValueError):
@@ -235,7 +256,13 @@ def matches_review_inputs(package: Path, review: dict) -> bool:
     if not isinstance(candidate, dict) or not isinstance(candidate.get("input_sha256"), str):
         return False
     try:
-        return _inputs(package.absolute() / "example_input") == candidate["input_sha256"]
+        package = package.absolute()
+        if "helper_sha256" in candidate:
+            scripts = _scripts(package)
+            helpers = {k: _digest(package / k, 4 << 20)[0] for k in scripts - _ENTRIES}
+            if helpers != candidate["helper_sha256"]:
+                return False
+        return _inputs(package / "example_input") == candidate["input_sha256"]
     except (OSError, RuntimeError, ValueError):
         return False
 
@@ -314,7 +341,7 @@ def _comparable(candidate: Path, number: int, record: dict) -> dict:
             or prior.get("input_sha256") != record["input_sha256"]):
         return {}
     files = prior.get("files")
-    if (not isinstance(files, dict) or set(files) not in _SETS or files.keys() != record["files"].keys()
+    if (not isinstance(files, dict) or not _valid_files(files) or files.keys() != record["files"].keys()
             or not isinstance(prior.get("stats"), dict)):
         return {}
     remaining = _LIMIT
@@ -417,15 +444,13 @@ def archive_candidate(package: Path, round_dir: Path, review: dict) -> dict:
         dest = round_dir / "candidate"
         if dest.exists() or dest.is_symlink() or _digest(package / _REF, _LIMIT)[0] != checked[_REF]:
             return {}
-        variants = [names for names in _SETS if all((package / name).is_file() for name in names)]
-        if len(variants) != 1:
-            return {}
+        scripts = _scripts(package)
         inputs = _inputs(package / "example_input")
         saved, remaining = {}, _LIMIT
         with tempfile.TemporaryDirectory(dir=round_dir, prefix=".save-") as scratch:
             staged = Path(scratch) / "candidate"
             (staged / "example_output").mkdir(parents=True)
-            for name in sorted(variants[0]):
+            for name in sorted(_BASE | scripts):
                 limit = remaining if name in (_PNG, _PDF) else min(remaining, 4 << 20)
                 digest, size = _digest(package / name, limit, staged / name)
                 if name in checked and digest != checked[name]:
@@ -436,7 +461,8 @@ def archive_candidate(package: Path, round_dir: Path, review: dict) -> dict:
                       "files": saved, "stats": _summary(review)}
             (staged / "snapshot.json").write_text(json.dumps(record, indent=2), encoding="utf8")
             staged.rename(dest)
-        info = {"round": index, "input_sha256": inputs, "path": f"_work/visual_audit/round_{index}/candidate"}
+        info = {"round": index, "input_sha256": inputs, "path": f"_work/visual_audit/round_{index}/candidate",
+                "helper_sha256": {k: saved[k] for k in sorted(scripts - _ENTRIES)}}
         try:
             info.update(_previous(round_dir.parent, index, record))
         except (OSError, ValueError, RuntimeError):

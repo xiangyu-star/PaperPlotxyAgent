@@ -1911,6 +1911,16 @@ class ReproductionTests(unittest.TestCase):
         self.assertIn("required_outputs", compact_output_issue(self.package, spec))
         spec["required_outputs"] = ["preview.png", r"example_output\preview.pdf"]
         self.assertFalse(compact_output_issue(self.package, spec))
+        for name in ("main.R", "plot.R", "example_cn.Rmd"):
+            (self.package / name).touch()
+        self.assertFalse(compact_output_issue(self.package, spec))
+        for name in ("render_core.R", "helper.py"):
+            path = self.package / name
+            path.write_text("source material")
+            self.assertIn(name, compact_output_issue(self.package, spec))
+            self.assertFalse(compact_output_issue(self.package, {**spec, "delivery_profile": "evidence"}))
+            self.assertEqual(path.read_text(), "source material")
+            path.unlink()
         spec["required_outputs"][0] = "../preview.png"
         self.assertIn("../preview.png", compact_output_issue(self.package, spec))
         spec["delivery_profile"] = "evidence"

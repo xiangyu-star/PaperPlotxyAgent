@@ -9,7 +9,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageOps
 
 from tools.radial_layout import ring_evidence
-from tools.visual_candidates import _digest, _inputs
+from tools.visual_candidates import _digest, _inputs, _scripts, _valid_files
 
 
 _EXPLORATORY_PAIRS = 6
@@ -37,7 +37,8 @@ class ReviewDetail:
     def current(self):
         package = self.case / "package"
         try:
-            return (all(_digest(package / key, 64 << 20)[0] == digest for key, digest in self.files)
+            return (_scripts(package) == {k for k, _ in self.files if k.lower().endswith((".r", ".py"))}
+                    and all(_digest(package / key, 64 << 20)[0] == digest for key, digest in self.files)
                     and _inputs(package / "example_input") == self.inputs)
         except (OSError, ValueError, RuntimeError):
             return False
@@ -189,8 +190,7 @@ def review_detail(case: Path, review: dict) -> ReviewDetail | None:
         png, pdf, ref = "example_output/preview.png", "example_output/preview.pdf", "figure_ref/original_figure.png"
         files = saved["files"]
         if (saved["round"] != number or saved["input_sha256"] != candidate.get("input_sha256")
-                or set(files) not in [{png, pdf, "backend_contract.json", "main"+ext, "plot"+ext}
-                                      for ext in (".R", ".py")]
+                or not isinstance(files, dict) or not _valid_files(files)
                 or checked != {png: files[png], pdf: files[pdf], ref: saved["reference_sha256"]}):
             return None
         for name in names:

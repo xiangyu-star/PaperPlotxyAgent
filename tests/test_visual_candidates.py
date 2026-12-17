@@ -49,6 +49,50 @@ class CandidateTests(unittest.TestCase):
         tracker.remember(self.package)
         self.assertFalse(tracker.changed(self.package))
 
+    def test_review_preserves_support_code_and_detects_changed_scripts(self):
+        tracker = RenderSources()
+        entry = self.package / "main.R"
+        for index, ext in enumerate((".R", ".py"), 1):
+            if ext == ".py":
+                for stem in ("main", "plot"):
+                    (self.package / f"{stem}.R").rename(self.package / f"{stem}.py")
+                entry = self.package / "main.py"
+            helper = self.package / ("source_core" + ext)
+            tracker.remember(self.package, default_entry=entry)
+            helper.write_bytes(b"helper implementation text")
+            self.assertEqual(tracker.changed(self.package, edited=helper), [helper.name])
+            self.assertEqual(tracker.changed(self.package), [helper.name])
+            self.assertIsNone(tracker.unfinished_plot(self.package))
+            tracker.remember(self.package, default_entry=entry)
+            folder, review = self.review(index)
+            review.update(archive_candidate(self.package, folder, review))
+            self.assertTrue(matches_review_inputs(self.package, review))
+            self.assertEqual((folder / "candidate" / helper.name).read_bytes(), helper.read_bytes())
+            self.assertNotIn("helper implementation text", json.dumps(review))
+            helper.write_bytes(b"revised")
+            self.assertFalse(matches_review_inputs(self.package, review))
+            self.assertEqual(tracker.changed(self.package), [helper.name])
+            self.assertIsNone(tracker.unfinished_plot(self.package))
+            helper.unlink()
+            self.assertEqual(tracker.changed(self.package), [helper.name])
+            self.assertFalse(matches_review_inputs(self.package, review))
+
+    def test_reject_unsafe_or_unrelated_candidate_paths_and_tampered_helpers(self):
+        from tools.visual_candidates import _valid_files
+        core = {"main.R", "plot.R", "backend_contract.json", self.pdf, self.png}
+        for name in ("../x.R", "nested/a.R", r"..\bad.py", ".hidden.R", "x.txt", "x.py:payload",
+                     "plot.r", "/tmp/x.R", "example_input/settings.R", "bad.py\n"):
+            self.assertFalse(_valid_files(core | {name}), name)
+        self.assertFalse(_valid_files(core | {f"helper{i}.py" for i in range(9)}))
+        (self.package / "core.R").write_text("core")
+        (self.package / "notes.txt").write_text("exclude")
+        first = self.save(1)
+        path = self.case / first["path"]
+        self.assertFalse((path / "notes.txt").exists())
+        (path / "core.R").write_text("unreviewed")
+        (self.package / self.png).write_bytes(b"next")
+        self.assertNotIn("previous_path", self.save(2))
+
     def test_unfinished_plot_requires_the_same_default_and_no_other_changes(self):
         tracker = RenderSources()
         for ext in (".R", ".py"):

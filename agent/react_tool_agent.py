@@ -2990,6 +2990,13 @@ def compact_output_issue(package: Path, contract: dict) -> str:
     if actual != expected:
         return (f"Check required_outputs against example_output. Missing {sample(expected-actual)}, "
                 f"undeclared {sample(actual-expected)}. Restore intended outputs and keep diagnostics in _work.")
+    extra = {f.name for f in package.iterdir() if f.is_file() and f.suffix.lower() in (".r", ".py")
+             and f.name not in {"main.R", "plot.R", "main.py", "plot.py"}}
+    if extra:
+        return (f"Compact package has additional root scripts {sample(extra)}. "
+                "Keep defaults and the entry point in main, and fold required functions into plot "
+                "with their attribution and license. Move build-only code to _work. Verify the two "
+                "entry points offline and review the new render before preparing manuals.")
     return ""
 
 

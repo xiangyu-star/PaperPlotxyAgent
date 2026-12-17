@@ -71,6 +71,24 @@ class PlannerViewTests(unittest.TestCase):
             review["artifacts"][name] = str(path)
         return review
 
+    def test_review_detail_depends_on_every_root_renderer(self):
+        helper = self.case / "package/drawing.R"
+        helper.write_text("initial")
+        review = self.blocked_detail()
+        detail = review_detail(self.case, review)
+        self.assertTrue(detail.current())
+        helper.write_text("new")
+        self.assertFalse(detail.current())
+        helper.write_text("initial")
+        self.assertTrue(detail.current())
+        helper.with_name("extra.R").write_text("new")
+        self.assertFalse(detail.current())
+        saved = self.case / "_work/visual_audit/round_1/candidate/snapshot.json"
+        row = json.loads(saved.read_bytes())
+        row["files"]["../escape.R"] = row["files"].pop("drawing.R")
+        saved.write_text(json.dumps(row))
+        self.assertIsNone(review_detail(self.case, review))
+
     @patch("providers.openai_provider.requests.post")
     def test_requested_review_windows_are_current_bound_and_sent_as_one_image(self, post):
         post.return_value = reply()
