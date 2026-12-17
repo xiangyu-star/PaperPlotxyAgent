@@ -11,10 +11,13 @@ _OPERATION = re.compile(
     rf"^(?:{_ID}::)?(scale|normalizeBetweenArrays|normalizeQuantiles|"
     rf"calcNormFactors|estimateSizeFactors|DESeq|vst)\(\s*(?:{_ID}\s*=\s*)?")
 _ARG = re.compile(rf"({_ID})\s*[,)]")
-_CONSTRUCT = re.compile(
+_CONTAINER = (
     rf"^(?:{_ID}::)?(?:DESeqDataSetFromMatrix|DGEList|as\.matrix)\(\s*"
-    rf"(?:(?:countData|counts|x)\s*=\s*)?({_ID})\s*[,)]")
-_SUBSET = re.compile(rf"^({_ID})\s*\[\s*([^,\]]+?)\s*,\s*(?:,\s*drop\s*=\s*FALSE\s*)?\]$")
+    rf"(?:(?:countData|counts|x)\s*=\s*)?")
+_CONSTRUCT = re.compile(_CONTAINER + rf"({_ID})\s*[,)]")
+_ROW_SLICE = rf"({_ID})\s*\[\s*([^,\]]+?)\s*,\s*(?:,\s*drop\s*=\s*FALSE\s*)?\]"
+_SUBSET = re.compile("^" + _ROW_SLICE + "$")
+_CONSTRUCT_SLICE = re.compile(_CONTAINER + _ROW_SLICE + r"\s*[,)]")
 _PREDICATE = re.compile(
     rf"^(rowSums|rowMeans)\(\s*(?:({_ID})|counts\(\s*({_ID})\s*\))\s*\)"
     rf"\s*(?:>=?|<=?|!=|==)\s*(?:{_ID}|\d+(?:\.\d+)?L?)$")
@@ -62,6 +65,25 @@ def _masked(code, token_pattern):
     return token_pattern.sub(mask, code)
 
 
+def _selection_lines(code, token_pattern, start):
+    """Split complete R statements only after masking strings, quoted names and comments."""
+    for line, text in enumerate(_masked(code, token_pattern).splitlines(), start):
+        if not text.strip():
+            continue
+        if ";" in text:
+            # Don't infer adjacency across a compound expression or nested statement.
+            parts = text.split(";")
+            if any("{" in part or "}" in part or part.count("(") != part.count(")")
+                   or part.count("[") != part.count("]") for part in parts):
+                yield line, ""
+                continue
+        else:
+            parts = [text]
+        for part in parts:
+            if part.strip():
+                yield line, part.strip()
+
+
 def filter_order(code: str, token_pattern, start: int = 1) -> dict:
     """Match a single direct fit and adjacent row subset of the same object.
 
@@ -71,8 +93,7 @@ def filter_order(code: str, token_pattern, start: int = 1) -> dict:
     """
     if not (0 < len(code) <= 512_000 and ("rowSums" in code or "rowMeans" in code)):
         return {}
-    stripped = _masked(code, token_pattern)
-    lines = [(i, v.strip()) for i, v in enumerate(stripped.splitlines(), start) if v.strip()]
+    lines = list(_selection_lines(code, token_pattern, start))
     operations, rows = [], []
     for i, (line, value) in enumerate(lines):
         match = _ASSIGN.fullmatch(value)
@@ -92,9 +113,17 @@ def filter_order(code: str, token_pattern, start: int = 1) -> dict:
     at, output, method, arg = operations[0]
     evidence = []
     for i in range(max(0, at-2), min(len(rows), at+3)):
-        if not rows[i] or not (subset := _SUBSET.fullmatch(rows[i][1])):
+        if not rows[i]:
             continue
-        target, obj, expr = rows[i][0], subset[1], subset[2]
+        target, rhs = rows[i]
+        subset = _SUBSET.fullmatch(rhs)
+        if not subset:
+            # A direct row slice in the constructor's first argument feeds the
+            # very next fit. Other arguments and nested transforms are opaque.
+            if (i != at-1 or target != arg or not (subset := _CONSTRUCT_SLICE.match(rhs))
+                    or _call_end(rhs, 0) != len(rhs)):
+                continue
+        obj, expr = subset[1], subset[2]
         first = i
         if i and rows[i-1] and expr == rows[i-1][0]:
             first -= 1

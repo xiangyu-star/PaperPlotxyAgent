@@ -313,6 +313,43 @@ chordDiagram(tab, group=g, flag = list(secret=z), x==1, link.visible=ok)'''
             with self.subTest(rhs=call):
                 self.assertFalse(note(call))
 
+    def test_order_evidence_tracks_sliced_constructor_and_same_line_statements(self):
+        author = self.repo / "preprocess.R"
+        author.write_text("res <- DESeq(input)\nres <- res[rowSums(counts(res)) >= min_n,]\n")
+        self.read(author)
+        def check(code):
+            return self.registry.plot_calls.method_order(self.work, self.work / "local.R", code)
+        call = "obj <- pkg::DESeqDataSetFromMatrix(countData=mat[rowSums(mat)>=6,,drop=FALSE], meta, ~group)"
+        fit = "res <- lib::DESeq(obj); notes <- 'a; b' # ; res <- DESeq(other)"
+        for sep, expected in [("\n", 3), ("; ", 2)]:
+            msg = check("a <- 'v;w'\n" + call + sep + fit)["calculation_order_check"]
+            self.assertEqual(msg["current"], dict(method="DESeq", summary="rowSums", method_line=expected,
+                                                   filter_line=2, filter_order="before"))
+            self.assertEqual(msg["observed"]["filter_order"], "after")
+            self.assertNotIn("min_n", str(msg))
+        for invalid in (call.replace("rowSums(mat)", "rowSums(other)"), call.replace("mat[", "other["),
+                        call.replace("rowSums(mat)>=6", "keep"), call.replace(">=6", ">=6 & active"),
+                        call.replace(",,drop=FALSE]", ",2]"), call.replace("mat[", "log(mat[").replace("],", "]),"),
+                        call.replace("countData=", "unrelated="), call.replace("obj <-", "wrong <-"),
+                        call.replace("mat[", "another, mat["), call + " + delta", call + "; obj <- transform(obj)",
+                        call + "; second <- DESeq(x)", "f <- function(){ " + call + "; x <- obj }",
+                        "x <- '" + call + "'", "# unused; " + call):
+            with self.subTest(invalid=invalid):
+                self.assertFalse(check(invalid + "\n" + fit))
+
+    def test_row_filter_with_two_different_operation_families(self):
+        from tools.row_selection import filter_order
+        from tools.plot_calls import _R_TOKEN
+        source = ("# private; x <- scale(data)\n"
+                  "s <- as.matrix(x=d[rowMeans(d) > threshold,]); y <- scale(s)\n")
+        self.assertEqual(filter_order(source, _R_TOKEN, 14),
+                         dict(method="scale", summary="rowMeans", method_line=15,
+                              filter_line=15, filter_order="before"))
+        self.assertFalse(filter_order(source + "y <- y[rowMeans(y)>0,]\n", _R_TOKEN))
+        self.assertFalse(filter_order(source + "v <- vst(mat)\n", _R_TOKEN))
+        self.assertFalse(filter_order(source.replace("scale(s)", "scale(t(s))"), _R_TOKEN))
+        self.assertFalse(filter_order(source.replace("x=d[", "x=d[,").replace("threshold,]", "threshold]"), _R_TOKEN))
+
     def test_row_order_requires_one_direct_chain_and_same_live_method(self):
         author = self.repo / "matrix.R"
         original = "sub <- x[rowMeans(x) > 2,]\nx <- scale(sub)\n"
