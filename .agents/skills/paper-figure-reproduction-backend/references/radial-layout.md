@@ -16,6 +16,27 @@
 
 若绘图脚本和出版图的字形、字色或标注排版有出入，依据出版图核对最终外观，依据实际调用和本次输入核对计算与映射。扇区表、双端宽度长表和方向矩阵同时存在时，用扇区标识逐行关联，检查每个成员在各来源的方向，包括没有连线的项。display_counts_from_matrix 表示两张表对展示子集的记录相符。扇区总量是上限，仍须另核全集和筛选。若已有手写后端，只在独立试排目录比较另一种实现。
 
+### 将长表转为绘图输入
+
+先用 settings 初始化绘图函数。source_keys 是简短的来源列名，标题和颜色按同一顺序填写。原函数的 cex 是相对字号，需根据设备和实际字形换算，再设置 item_pt、accent_pt、mark_pt、title_pt 和 tick_pt。单排名称可用 item_layout = "aligned_fit"。仅设置已确认含义的参数，其余沿用初值，在试排后逐项调整。
+
+已有入选长表时，可再次调用 configure_membership_chords，只传 prepare_inputs。下面示例使用两个来源，短列名依次为 A 和 B。路径相对于当前任务的 _work。独立试排时另传 trial_only = true。
+
+```json
+{
+  "prepare_inputs": {
+    "table": "derived/selected.tsv", "display": "derived/visible.tsv",
+    "item": "name", "source": "group", "direction": "sign",
+    "source_levels": ["Group One", "Group Two"], "positive": "+", "negative": "-",
+    "patterns": {"table": "derived/groups.tsv", "count": "observed", "mark": "label"}
+  }
+}
+```
+
+table 保留未展示的入选项。display 对每个展示项保留全部来源及方向。若展示条件仅为连接的来源数下限，可传 minimum_degree 代替 display。两者都传时会核对两份结果。每对成员和来源只能有一行。生成的 members.tsv 每行一个 item，其后是各来源列，值为 1、0 或 -1。totals.tsv 每个来源一行，三列分别为 source、positive 和 negative，按全集计数。
+
+有分组标记时，patterns 表中每个方向组合一行，count 是该组的成员数。方向列默认按 source_levels 的原名读取。列名有变时，按同一顺序提供 patterns.columns。缺失方向默认读空字符串，可用 patterns.absent 明确其他写法。mark 指向实际显示的标记列。没有分组证据时省略 patterns。emphasis 只填写已应用所有条件的最终强调项，混合方向等排除条件须另核。表格核对不确认统计方法。来源端点和组内并列顺序需再按原调用核实，符合条件时另传 native_order。
+
 ### 保留原绘图函数，单独排环形文字
 
 已有 circlize 图，且每个扇区居中标一个名称时，可用 write_job_file 在 plot.R 顶层嵌入下列函数。在所有扇区就绪后、circos.clear() 之前调用一次，替换原来逐个扇区写名称的循环。弦、轨道、统计符号和坐标轴沿用原来的绘制方法。先试排文字，再检查完整图。

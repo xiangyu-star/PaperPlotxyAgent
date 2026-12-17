@@ -96,7 +96,13 @@ def _validated(work, args):
             raise ValueError("Invalid native_order field: " + key)
     if args["positive"] == args["negative"] or len({args[k] for k in ("item", "source", "direction")}) != 3:
         raise ValueError("Specify distinct direction values and three distinct fields.")
-    rel = Path(args["table"].replace("\\", "/"))
+    return _prepared_path(work, args["table"])
+
+
+def _prepared_path(work, path_text):
+    if not isinstance(path_text, str) or not 0 < len(path_text) <= 256 or any(c in path_text for c in ":\x00"):
+        raise ValueError("Use a relative TSV path inside the current _work.")
+    rel = Path(path_text.replace("\\", "/"))
     if rel.parts[:1] == ("jobs",):
         if (work.parent.parent.name != "jobs" or work.name != "_work"
                 or rel.parts[:3] != ("jobs", work.parent.name, "_work")):

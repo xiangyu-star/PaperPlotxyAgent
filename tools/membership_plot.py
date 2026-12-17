@@ -59,7 +59,9 @@ def schema():
                            "description": "Bearing denotes the first bank center (default) or its leading edge. "
                                           "Convert mathematical degrees to clockwise from north first."},
         "defaults": {"type": "object", "description": "Optional named overrides such as bearing, group_gap, "
-                     "source_gap, link_opacity (1 minus transparency), link_order, major_step and item_layout. "
+                     "source_gap, link_opacity (1 minus transparency), major_step and item_layout (aligned_fit "
+                     "for one rim). Sizes in pt: item_pt, accent_pt, mark_pt, title_pt, tick_pt. Omit author "
+                     "argument names. For verified input painting order apply native_order separately. "
                      "For weighted allocation prefer endpoint_examples. item_weight sums all incident item ends "
                      "in units of a single source observation."},
     }, "required": list(fields), "additionalProperties": False}
@@ -267,44 +269,69 @@ def _parameters(settings):
     return params
 
 
+class ControlErrors(ValueError):
+    """All bad control fields in one reply. No good override is applied on error."""
+
+    def __init__(self, failures):
+        self.fields = failures
+        super().__init__(" ".join(failures.values()) + " Nothing changed. Retry with the remaining overrides intact.")
+
+
+def _unknown(key, by_name):
+    if not isinstance(key, str) or not _KEY.fullmatch(key):
+        return "Use existing control names."
+    hint = ""
+    if key in {"transparency", "link_transparency"}:
+        hint = " For links use link_opacity = 1 - transparency, in [0, 1]."
+    elif key.endswith("_cex") or key == "cex":
+        hint = " Check actual pt for item_pt, accent_pt, mark_pt, title_pt or tick_pt."
+    elif matches := get_close_matches(key, by_name, n=2, cutoff=.72):
+        hint = " Check " + " or ".join(matches) + "."
+    return f"Unknown control '{key}'." + hint
+
+
 def _overrides(params, values, n):
     by_name = {row["name"]: row for row in params}
     if not isinstance(values, dict):
         raise ValueError("Expected a dictionary of existing control names.")
-    unknown = [k for k in values if k not in by_name]
-    if unknown:
-        key = unknown[0]
-        if not isinstance(key, str) or not _KEY.fullmatch(key):
-            raise ValueError("Use the existing control names. Keep the other overrides when retrying.")
-        hint = ""
-        if key in {"transparency", "link_transparency"}:
-            hint = " For links use link_opacity = 1 - transparency, in [0, 1]."
-        elif matches := get_close_matches(key, by_name, n=2, cutoff=.68):
-            hint = " Check " + " or ".join(matches) + "."
-        raise ValueError(f"Unknown control '{key}'.{hint} Nothing changed. Retry with the remaining "
-                         "overrides intact, including any verified angles, gaps and ordering.")
+    if len(values) > 2 * len(params):
+        raise ValueError("Too many overrides for the current renderer.")
+    failures = {}
     for key, value in values.items():
-        row = by_name[key]
-        kind = row["type"]
-        if kind in {"colors", "titles"}:
-            _vector(key, value, n)
-        elif kind == "boolean":
-            if type(value) is not bool:
-                raise ValueError(f"{key}: expected boolean")
-        elif kind in ("number", "integer"):
-            low, high = row["range"]
-            if (type(value) not in (int, float) or not low <= value <= high or not math.isfinite(value)
-                    or (kind == "integer" and int(value) != value)):
-                raise ValueError(f"{key}: expected {kind} between {low} and {high}")
-        elif kind == "color":
-            if not isinstance(value, str) or (value != "transparent" and not _COLOR.fullmatch(value)):
-                raise ValueError(f"{key}: expected #RRGGBB or transparent")
-        elif value not in row["choices"]:
-            raise ValueError(f"{key}: expected one of {row['choices']}")
-        row["default"] = value
-    defaults = {key: row["default"] for key, row in by_name.items()}
+        if key not in by_name:
+            name = key if isinstance(key, str) and _KEY.fullmatch(key) else f"<field {len(failures)+1}>"
+            failures[name] = _unknown(key, by_name)
+            continue
+        try:
+            _validate_override(by_name[key], value, n)
+        except ValueError as exc:
+            failures[key] = str(exc)
+    if failures:
+        raise ControlErrors(failures)
+    defaults = {key: values.get(key, row["default"]) for key, row in by_name.items()}
     if defaults["figure_width"] * defaults["figure_height"] * defaults["dpi"]**2 > 49_000_000:
         raise ValueError("PNG would exceed 49 megapixels. Reduce the export resolution.")
+    for key, value in values.items():
+        by_name[key]["default"] = value
+
+
+def _validate_override(row, value, n):
+    key, kind = row["name"], row["type"]
+    if kind in {"colors", "titles"}:
+        _vector(key, value, n)
+    elif kind == "boolean":
+        if type(value) is not bool:
+            raise ValueError(f"{key}: expected boolean")
+    elif kind in ("number", "integer"):
+        low, high = row["range"]
+        if (type(value) not in (int, float) or not low <= value <= high or not math.isfinite(value)
+                or (kind == "integer" and int(value) != value)):
+            raise ValueError(f"{key}: expected {kind} between {low} and {high}")
+    elif kind == "color":
+        if not isinstance(value, str) or (value != "transparent" and not _COLOR.fullmatch(value)):
+            raise ValueError(f"{key}: expected #RRGGBB or transparent")
+    elif value not in row["choices"]:
+        raise ValueError(f"{key}: expected one of {row['choices']}")
 
 
 def _literal(value):
@@ -538,7 +565,7 @@ def try_layout(work: Path, skill: Path, settings=None, changes=None) -> dict:
             raise ValueError("Initialize the trial with settings first.")
         result = prepare(target, skill, None, changes)
     result.update(trial_only=True, directory="_work/membership_trial/package",
-                  next="Build the trial TSVs from the same verified observations. Run the trial main.R and compare "
+                  next="Use prepare_inputs with trial_only=true for verified long TSV data. Run the trial main.R and compare "
                        "its PDF, label coverage, endpoints and totals with the current drawing. No active files "
                        "changed. For an empty scaffold, call with adopt_trial=true after checking the trial. "
                        "For existing custom code, transfer the verified mapping, code, input and contract to the "
@@ -787,6 +814,7 @@ def prepare(package: Path, skill: Path, settings=None, changes=None):
             **checks,
             "inputs": contract["routine_input"], "outputs": _OUTPUTS,
             "defaults": defaults,
-            "next": "Provide verified TSV input, source records and scientific rules in the contract. "
+            "next": "For long TSV data use prepare_inputs separately before native_order. Provide source records "
+                    "and scientific rules in the contract. "
                     "Check author order, counts, labels and any optional marks. Run main.R and review current outputs. "
                     "Use changes for named controls. Reports and release gates still apply."}

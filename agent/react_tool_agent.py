@@ -33,7 +33,7 @@ from tools.pipeline_status import publish_checkpoint
 from agent import layout_plan as drawing_plan
 from agent.revision_memory import RevisionMemory, pending_text_advice, radial_ink_count, text_obstacles
 from tools.parameter_probe import probe_parameters
-from tools import membership_order, membership_plot, pattern_null
+from tools import membership_inputs, membership_order, membership_plot, pattern_null
 from tools.membership_trials import blocked_layout_trials
 from tools.text_search import repeated_catalogue, text_hits
 from providers.openai_provider import OpenAIProvider, request_failure, wait_for_retry
@@ -1808,12 +1808,17 @@ def build_default_registry(
 
     def _membership_backend(settings: dict | None = None, changes: dict | None = None,
                             trial_only: bool = False, adopt_trial: bool = False,
-                            native_order: dict | None = None) -> dict:
+                            native_order: dict | None = None, prepare_inputs: dict | None = None) -> dict:
         if registry.active_work is None:
             return {"ok": False, "error": "Requires an active reproduction case."}
         try:
             if type(trial_only) is not bool or type(adopt_trial) is not bool:
                 raise ValueError("trial_only and adopt_trial must be boolean.")
+            if prepare_inputs is not None:
+                if adopt_trial or settings is not None or changes is not None or native_order is not None:
+                    raise ValueError("Call prepare_inputs alone after settings and before native_order.")
+                return membership_inputs.prepare_inputs(registry.active_work, bridge.skill_dir, prepare_inputs,
+                                                        trial=trial_only)
             if native_order is not None:
                 if adopt_trial or settings is not None or changes is not None:
                     raise ValueError("Use native_order separately after preparing the two input tables.")
@@ -1836,6 +1841,11 @@ def build_default_registry(
                 return {**registry.plot_calls.chord_order_check(registry.active_work),
                         **membership_plot.rim_hint(_active_case() / "package"), **report}
             return report
+        except membership_plot.ControlErrors as exc:
+            return {"ok": False, "installed": False, "invalid_controls": dict(list(exc.fields.items())[:16]),
+                    "invalid_count": len(exc.fields),
+                    "error": "No changes. Retry with corrected controls, preserving all verified overrides. "
+                             "Do not pass author-specific argument names or copy cex values directly into pt."}
         except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError) as exc:
             return {"ok": False, "error": str(exc)[:250]}
 
@@ -2701,7 +2711,8 @@ def build_default_registry(
                      "derives each item's TOTAL weight. Set bearing_anchor=start for an initial edge. Without "
                      "examples defaults.item_weight > 0 shares a scale with sources, 0 fixes opposite banks. "
                      "On a blank scaffold apply settings directly. Use trial_only for alternatives beside "
-                     "existing code. Input members.tsv has item, signed columns "
+                     "existing code. Then call prepare_inputs separately to convert a verified long selection "
+                     "and optional annotations to both TSVs. Input members.tsv has item, signed columns "
                      "(-1,0,1), optional final emphasis (0/1 after all source conditions, including direction "
                      "filters), literal display mark for each tested pattern and rank.<key> columns for "
                      "known connection order at both ends. Optional totals.tsv supplies "
@@ -2710,6 +2721,7 @@ def build_default_registry(
                      "Requires normal review and release checks."),
         parameters={"type": "object", "properties": {
             "settings": membership_plot.schema(),
+            "prepare_inputs": membership_inputs.schema(),
             "native_order": membership_order.schema(),
             "trial_only": {"type": "boolean", "description": "Use true for a separate trial in _work when an implementation already exists. Never changes the active package."},
             "adopt_trial": {"type": "boolean", "description": "Use alone to regenerate an inspected trial on a blank scaffold with its non-conflicting TSV inputs. Redraw and review separately."},

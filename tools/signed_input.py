@@ -995,7 +995,9 @@ def layout_options(report: dict, *, trial_only=False) -> str:
     return (basis + "This does not establish the chart type. "
             + detail + "For two source banks and equal total item widths, check compatibility. " + first +
             "It includes editable R functions, 100 controls, fixed-angle label packing, both endpoint tables "
-            "and exports. Read radial_layout for the input format. Before the first render compare the "
+            "and exports. With verified long TSVs, call prepare_inputs separately to create members.tsv "
+            "and totals.tsv from the entire selection plus the displayed subset. Read radial_layout for "
+            "the input format. Before the first render compare the "
             "source call's visible row order, unused counts, tie rules and painting order with the tables. "
             "When the original uses circlize with compatible sorting, apply native_order to a verified "
             "ordered edge table after preparing inputs. A different member count can change the arc lengths "
