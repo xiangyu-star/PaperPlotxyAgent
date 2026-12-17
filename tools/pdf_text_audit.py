@@ -26,6 +26,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 from tools.radial_layout import radial_capacity
 from tools.radial_row_probe import probe_slots
+from tools.radial_ticks import radial_tick_hints
 from tools.membership_evidence import membership_evidence
 from tools.text_clip import inspect_radial_ink, inspect_text_clips
 
@@ -805,6 +806,9 @@ def audit_pdf_text_collisions(
         # actual ink when isolated descender contacts could change the diagnosis.
         try:
             with fitz.open(str(pdf_p)) as document:
+                ticks = radial_tick_hints(document[0], fitz, capacity.get("center_pt_xy"))
+                if ticks:
+                    capacity["numeric_track_hints"] = ticks
                 probe = probe_slots(pdf_p, matching, pw, ph) if not collisions and not clipped else {}
                 capacity["ink"] = inspect_radial_ink(document[0], fitz, capacity["center_pt_xy"], row_probe=probe)
                 ink = capacity["ink"]

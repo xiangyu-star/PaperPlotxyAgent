@@ -170,6 +170,38 @@ class SignedLongInputTests(unittest.TestCase):
         from tools.column_profile import table_stamps
         return table_stamps(self.work, panel_folders=True)
 
+    def test_inferred_margins_require_identity_agreement_with_any_displayed_subset(self):
+        self.table.unlink()
+        self.counts.unlink()
+        folder = self.work / "derived"
+        trial = self._write_repeated_selection(folder, ledger=False)
+        full = (folder / "relation.csv").read_text()
+        header, *rows = full.splitlines()
+        shown = "\n".join([header, *reversed(rows[:-3])]) + "\n"
+        view = folder / "display.csv"
+        view.write_text(shown)
+        self.assertFalse(prepared_layout(self.work, "circos"))
+        (folder / "counts.csv").write_text(trial)
+        result = prepared_layout(self.work, "circos")
+        self.assertEqual(result["subset_rows_checked"], 30)
+        self.assertEqual(result["selection_rows"], 33)
+        self.assertTrue(result["source_totals_inferred"] and result["planning_only"])
+        self.assertFalse(result["directions_cross_checked"])
+        self.assertIn("every displayed item", layout_options(result))
+        self.assertNotIn("Private", repr(result))
+        self.assertFalse(signed_input(folder))
+        self.assertFalse(signed_input(folder, planning=True, labels=self.labels))
+        for invalid in (full, shown.replace("Private6,Axis one,down", "Private0,Axis one,down"),
+                        shown.replace("Private6,Axis one,down", "Private6,Axis one,up").replace(
+                            "Private0,Axis one,up", "Private0,Axis one,down"),
+                        shown.replace("Private0", "only1"), shown.replace("Private7,Axis one,down\n", ""),
+                        shown + "only2,Axis+two,down\n"):
+            view.write_text(invalid)
+            self.assertFalse(prepared_layout(self.work, "chord"))
+        view.write_text(shown)
+        shutil.copyfile(view, folder / "another.csv")
+        self.assertFalse(prepared_layout(self.work, "chord"))
+
     def test_margin_aliases_cannot_bypass_explicit_sign_columns(self):
         folder = self.work / "aggregated_data"
         trial = self._write_repeated_selection(folder)

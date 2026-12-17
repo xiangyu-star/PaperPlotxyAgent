@@ -774,7 +774,12 @@ def _named_selection_plan(tables, ledger=None):
                 relation.append(table)
         if not aliases & _ID and aliases & {"pattern", "dir", "signature", "direction_pattern"}:
             summaries.append(table)
-    if len(relation) != 1 or not 1 <= len(summaries) <= 4:
+    if not 1 <= len(relation) <= 2 or not 1 <= len(summaries) <= 4:
+        return {}
+    # Derive possible margins only from the larger selection. A second
+    # relation must agree on every displayed item, source and direction.
+    relation.sort(key=lambda t: len(t[2]), reverse=True)
+    if len(relation) == 2 and len(relation[0][2]) == len(relation[1][2]):
         return {}
     _, fields, rows = relation[0]
     source, side = _one(fields, _SOURCE), _one(fields, {"direction", "sign"})
@@ -814,7 +819,7 @@ def _named_selection_plan(tables, ledger=None):
         matched = order
         # Count and permutation tables may carry the same source columns.
         # Each must independently match every bin in the same order.
-        result = _selection_hint([relation[0], normalized], margins)
+        result = _selection_hint([*relation, normalized], margins)
         if not result or (report and result != report):
             return {}
         report = result
@@ -972,6 +977,9 @@ def layout_options(report: dict, *, trial_only=False) -> str:
                  "including rows below the display threshold. Check source order, within-group ties "
                  "and conditional highlights against the observed code. Do not use counts from the "
                  "visible subset for source totals. ")
+        if report.get("subset_rows_checked"):
+            basis += ("The smaller relation agrees on every displayed item, source and sign. "
+                      "Its row order and styles still need verification. ")
     elif report.get("planning_only"):
         basis = ("Planning hypothesis only. The complete selection agrees with the supplied positive and "
                  "negative margins. Its entire subset at the reported minimum degree reproduces the pattern "
