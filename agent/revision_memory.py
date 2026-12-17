@@ -101,6 +101,28 @@ def radial_ink_count(audit) -> int | None:
     return count
 
 
+def text_obstacles(audit) -> dict[str, int]:
+    """Report observed defects only. Missing or partial coverage is not a clean result."""
+    if not isinstance(audit, dict) or audit.get("available") is not True:
+        return {}
+    counts = {"collision_count": audit.get("collision_count"), "clipped_count": audit.get("clipped_count"),
+              "ink_contacts": radial_ink_count(audit)}
+    return {key: n for key, n in counts.items() if type(n) is int and n > 0}
+
+
+def pending_text_advice(audit) -> str:
+    """Guide a repair from the newly rendered PDF, independently of any previous verdict."""
+    observed = text_obstacles(audit)
+    if not observed:
+        return ""
+    terms = {"collision_count": "文字框相交", "clipped_count": "页边裁切", "ink_contacts": "笔画接触"}
+    counts = "，".join(f"{terms[key]} {n} 处" for key, n in observed.items())
+    suggestion = ""
+    if "ink_contacts" in observed:
+        suggestion = _ADVICE["compare_radial_packing" if _distributed_contacts(audit) else "verify_glyph_clearance"]
+    return f"当前 PDF 预检发现{counts}。{suggestion}先修复并重绘，再复核新稿。"
+
+
 def _distributed_contacts(audit) -> bool:
     """Choose a diagnostic, never a verdict, from measured hits around the ring."""
     count = radial_ink_count(audit)

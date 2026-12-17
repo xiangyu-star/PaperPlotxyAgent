@@ -14,6 +14,7 @@ from urllib.parse import quote
 
 if not __package__:  # Also support python scripts/blind_summary.py from any directory.
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from agent.revision_memory import radial_ink_count
 from tools.table_witness import current_witness
 from tools.visual_candidates import matches_review_inputs
 
@@ -150,15 +151,33 @@ def visual_status(job, review):
         audit = {}
     counts = (audit.get("collision_count"), audit.get("clipped_count"))
     text = f"{counts[0]} / {counts[1]}" if audit.get("available") else "未检测"
+    contacts = radial_ink_count(audit)
+    if contacts:
+        text += f"，笔画接触 {contacts} 处"
     reviewed = review.get("reviewed_files") or {}
     if (not matches_render(job, reviewed)
             or not matches_review_inputs(job / "package", review)
             or ("table_witness" in review and not current_witness(job, review["table_witness"]))):
         return "需重新评审", "上轮 " + text
     if (review.get("blocking_defects") or review.get("convergence_status") not in
-            ("PASSED", "CONVERGED_READY_FOR_RELEASE") or any(counts)):
+            ("PASSED", "CONVERGED_READY_FOR_RELEASE") or any(counts) or contacts):
         return "待修正", text
     return "视觉通过", text
+
+
+def pending_text_status(job, events):
+    """Keep the latest local findings distinct from the last formal review."""
+    for entry in reversed(events):
+        if not isinstance(entry, dict) or entry.get("event") != "handoff_text_check":
+            continue
+        counts = entry.get("observed")
+        if not isinstance(counts, dict) or not matches_render(job, entry.get("files")):
+            return ""
+        labels = {"collision_count": "文字框相交", "clipped_count": "页边裁切", "ink_contacts": "笔画接触"}
+        terms = [f"{name} {counts[key]} 处" for key, name in labels.items()
+                 if type(counts.get(key)) is int and counts[key] > 0]
+        return "当前稿预检发现" + "，".join(terms) if terms else ""
+    return ""
 
 
 def matches_render(job, reviewed):
@@ -368,6 +387,8 @@ def review_history(root, work):
             audit = {}
         if audit.get("available") is True:
             note += " / 重叠 {}，裁切 {}".format(audit.get("collision_count"), audit.get("clipped_count"))
+            if contacts := radial_ink_count(audit):
+                note += f" / 笔画接触 {contacts} 处"
         for detail in _review_counts(data, audit):
             note += " / " + detail
         rows.append(f"<li>{label} {escape(note)}</li>")
@@ -478,6 +499,9 @@ def _summary(case):
             host_visual = "图已更新，待复核"
     rounds = [read(p) for p in reviews(work)]
     visual, typography = visual_status(job, rounds[-1] if rounds else {})
+    if visual in {"未评审", "需重新评审", "评审异常"}:
+        if pending := pending_text_status(job, budget.get("events", [])):
+            typography = pending
     preview = job / "package/example_output/preview.png"
     try:
         rendered = (preview.is_file() and not preview.is_symlink() and preview.stat().st_size > 0
@@ -679,7 +703,7 @@ td:first-child{{font-weight:700}}td:last-child{{border:0}}td:before{{display:blo
 <tbody>{''.join(rows)}</tbody></table></div>
 <p>只统计已启动任务。耗时截至最近一次程序进度上报，重试按已写入阶段记录的次数计算。
 阶段栏的等待时长按汇总时间计算，单次接口请求达到 60 秒标为慢请求。重试时间为预计值。队列未确认运行时只显示最后记录。
-看图请求成功仅代表服务端接受图文请求，无法证明模型理解了图片。“本轮未报”只记录评审差异，不证明问题已经修好。点击自动评审查看最近一次同尺寸对照。重叠与裁切取自该轮 PDF 检测。自动通过需核对当前文件指纹。独立看图单列，若发现缺陷，不能仅凭自动评分认定视觉验收通过。数据来源与交付校验单独记录，近似重建本身不构成视觉失败。交付校验核对 ZIP 的 SHA-256。
+看图请求成功仅代表服务端接受图文请求，无法证明模型理解了图片。“本轮未报”只记录评审差异，不证明问题已经修好。点击自动评审查看最近一次同尺寸对照。文字框重叠与裁切取自该轮 PDF 检测。若最后一次重绘在送审前检出问题，当前稿预检会单列实测缺陷。笔画接触与文字框重叠可能指向同一处，不相加。自动通过需核对当前文件指纹。独立看图单列，若发现缺陷，不能仅凭自动评分认定视觉验收通过。数据来源与交付校验单独记录，近似重建本身不构成视觉失败。交付校验核对 ZIP 的 SHA-256。
 展开“智能体调用”可查看同一阶段每次尝试从首次请求视觉评审起的写文件、脚本执行及送评步骤。数字为阶段内步号，同一步可调用多个工具。调用记录不表示执行成功，评分和对照图见“逐轮对照”。
 数据差异由评审单列，不计入绘图阻断项。有向关系只比较当轮输入和导出表。PDF 名称命中和标注计数无法证明文字可见、位置正确或每条连线都已绘制，仍需查看对应轮次的图。
 参数实测分母为契约声明项，分子为独立验证生效的绘图、导出或路径项。未测项不计为失败，单项未见变化会标记复测。点击可查记录。

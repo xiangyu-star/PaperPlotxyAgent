@@ -31,7 +31,7 @@ from tools.script_process import run_script
 from tools.network_routes import valid_proxy
 from tools.pipeline_status import publish_checkpoint
 from agent import layout_plan as drawing_plan
-from agent.revision_memory import RevisionMemory, radial_ink_count
+from agent.revision_memory import RevisionMemory, pending_text_advice, radial_ink_count, text_obstacles
 from tools.parameter_probe import probe_parameters
 from tools import membership_order, membership_plot, pattern_null
 from tools.membership_trials import blocked_layout_trials
@@ -3203,11 +3203,14 @@ def repair_context(case: Path, stage: str) -> str:
     else:
         tasks.append(feedback)
         moves = []
+        pending_text = ""
         pdf = package / "example_output" / "preview.pdf"
         if pdf.is_file():
             from tools.pdf_text_audit import audit_pdf_text_collisions
             try:
                 audit = audit_pdf_text_collisions(pdf)
+                if feedback == STALE_VISUAL_REVIEW:
+                    pending_text = pending_text_advice(audit)
                 if edge := edge_overflow(audit):
                     tasks.insert(0, _edge_advice(edge))
                 capacity = audit.get("radial_capacity", {})
@@ -3229,7 +3232,7 @@ def repair_context(case: Path, stage: str) -> str:
             ids = [int(p.parent.name[6:]) for p in reviews if p.parent.name[6:].isdigit()]
             tasks.append(f"上轮检查 {latest.relative_to(case).as_posix()}，下轮 round_index={max(ids, default=0)+1}。")
             if feedback == STALE_VISUAL_REVIEW:
-                tasks.append("默认图或参考图已经更新。先核对当前 PDF 的重叠与裁切，预检干净后直接复核现有文件。")
+                tasks.append(pending_text or "默认图或参考图已经更新。先核对当前 PDF 的重叠与裁切，预检干净后直接复核现有文件。")
                 return "\n".join(tasks)
             try:
                 review = json.loads(latest.read_bytes())
@@ -3899,6 +3902,19 @@ class ReActToolAgent:
             return
         if (not audit.get("ok") or audit.get("collision_count") != 0 or audit.get("clipped_count") != 0
                 or radial_ink_count(audit)):
+            # A final redraw can be newer than every formal review. Bind the
+            # reason for skipping that call to the exact three files, never
+            # replace a review receipt or grant budget for this local check.
+            if observed := text_obstacles(audit):
+                try:
+                    files = {PREVIEW_PNG: current[PREVIEW_PNG], REFERENCE_PNG: current[REFERENCE_PNG],
+                             PREVIEW_PDF: hashlib.sha256((package / PREVIEW_PDF).read_bytes()).hexdigest()}
+                except OSError:
+                    return
+                event = {"stage": budget.stage, "step": budget.used, "event": "handoff_text_check",
+                         "files": files, "observed": observed}
+                if not budget.events or budget.events[-1] != event:
+                    budget.events.append(event)
             return
         name = "visual_critique_figures"
         args = {"generated_image": str(package / PREVIEW_PNG),

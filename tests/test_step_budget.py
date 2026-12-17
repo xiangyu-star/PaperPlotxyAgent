@@ -311,14 +311,50 @@ class BudgetTests(unittest.TestCase):
         self.assertTrue((pkg / "main.py").is_file())
 
     def test_handoff_does_not_spend_a_visual_call_on_detected_ink_contacts(self):
-        self._pending_render()
+        from agent.react_tool_agent import repair_context
+        from scripts.blind_summary import pending_text_status
+
+        _, files = self._pending_render()
+        budget = self.agent._budget
+        initial = budget.used
         evidence = {"ok": True, "available": True, "collision_count": 0, "clipped_count": 0,
                     "radial_capacity": {"ink": {"available": True, "partial_coverage": True,
                                                "label_count": 220, "contact_count": 1}}}
         with patch.object(self.agent.registry, "execute") as run, \
                 patch("agent.react_tool_agent.audit_pdf_text_collisions", return_value=evidence):
-            self.agent._review_pending_render({"status": "max_steps_reached", "steps_used": 80}, "goal")
+            for _ in range(2):
+                self.agent._review_pending_render({"status": "max_steps_reached", "steps_used": 80}, "goal")
         run.assert_not_called()
+        self.assertEqual(budget.used, initial)
+        events = [e for e in budget.events if e["event"] == "handoff_text_check"]
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["files"], files)
+        self.assertEqual(events[0]["observed"], {"ink_contacts": 1})
+        case = self.work.parent
+        self.assertIn("笔画接触 1 处", pending_text_status(case, events))
+        previous = self.work / "visual_audit/round_4/critique_round_4.json"
+        previous.write_text(json.dumps({"reviewed_files": {**files, "example_output/preview.pdf": "earlier"},
+                                        "summary_zh": "old-instructions"}))
+        with patch("tools.pdf_text_audit.audit_pdf_text_collisions", return_value=evidence):
+            hint = repair_context(case, budget.stage)
+        self.assertIn("笔画接触 1 处", hint)
+        self.assertNotIn("old-instructions", hint)
+        self.assertNotIn("直接复核现有文件", hint)
+        (case / "package/example_output/preview.pdf").write_bytes(b"changed")
+        self.assertFalse(pending_text_status(case, events))
+
+    def test_partial_or_unavailable_audit_never_invents_a_clean_result(self):
+        from agent.revision_memory import pending_text_advice, text_obstacles
+
+        audit = {"available": False, "collision_count": 7, "clipped_count": 3}
+        self.assertFalse(pending_text_advice(audit))
+        audit.update(available=True, clipped_count=False)
+        self.assertEqual(text_obstacles(audit), {"collision_count": 7})
+        audit.update(collision_count=0, radial_capacity={"ink": {
+            "label_count": 12, "available": True, "partial_coverage": True, "contact_count": 0}})
+        self.assertFalse(pending_text_advice(audit))
+        audit["clipped_count"] = 2
+        self.assertIn("页边裁切 2 处", pending_text_advice(audit))
 
     def test_last_redraw_at_stage_ceiling_receives_one_formal_review(self):
         from agent.react_tool_agent import stage_issue

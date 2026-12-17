@@ -361,6 +361,10 @@ class BlindTrialTests(unittest.TestCase):
                 target.write_bytes(b"same")
                 data["reviewed_files"][name] = hashlib.sha256(b"same").hexdigest()
             self.assertEqual(visual_status(job, data), ("视觉通过", "0 / 0"))
+            data["text_collision_audit"]["radial_capacity"] = {
+                "ink": {"available": True, "contact_count": 4, "label_count": 15}}
+            self.assertEqual(visual_status(job, data), ("待修正", "0 / 0，笔画接触 4 处"))
+            del data["text_collision_audit"]["radial_capacity"]
             data["text_collision_audit"]["clipped_count"] = 1
             self.assertEqual(visual_status(job, data), ("待修正", "0 / 1"))
             data["text_collision_audit"]["clipped_count"] = 0
@@ -368,6 +372,30 @@ class BlindTrialTests(unittest.TestCase):
             self.assertEqual(visual_status(job, data)[0], "需重新评审")
             data["blocking_defects"] = [{"id": "previous-label"}]
             self.assertEqual(visual_status(job, data), ("需重新评审", "上轮 0 / 0"))
+
+    def test_local_preflight_cannot_stand_in_for_a_review_or_follow_a_different_render(self):
+        from scripts.blind_summary import summarize
+        with tempfile.TemporaryDirectory() as tmp:
+            case = Path(tmp) / "case01"
+            job = case / "jobs/trial"
+            work = job / "_work"
+            work.mkdir(parents=True)
+            files = {}
+            for name in ("example_output/preview.png", "example_output/preview.pdf", "figure_ref/original_figure.png"):
+                p = job / "package" / name
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(name.encode())
+                files[name] = hashlib.sha256(p.read_bytes()).hexdigest()
+            item = {"event": "handoff_text_check", "files": files,
+                    "observed": {"collision_count": 2, "clipped_count": False, "ink_contacts": 5,
+                                 "outside": "private-text"}}
+            (work / "progress.json").write_text(json.dumps({"budget": {"events": [item]}}))
+            row = summarize(case)
+            self.assertEqual(row[8], "未评审")
+            self.assertEqual(row[10], "当前稿预检发现文字框相交 2 处，笔画接触 5 处")
+            self.assertNotIn("private-text", str(row))
+            p.write_bytes(b"new reference")
+            self.assertEqual(summarize(case)[10], "—")
 
     def test_snapshot_only_contains_runtime_and_approved_style(self):
         buf = io.BytesIO()
