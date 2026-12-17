@@ -76,6 +76,7 @@ from tools.visual_critic import critique_figure_pair, orientation_check
 from tools.visual_candidates import RenderSources, matches_review_inputs
 from tools.text_retention import TextBaseline
 from tools.column_profile import changed_key_profiles, first_column_profile, table_stamps
+from tools.download_alias import DownloadAliases
 from tools.signed_input import chord_family, layout_options, prepared_layout, signed_input
 from tools.pdf_text_audit import audit_pdf_text_collisions, compare_label_layouts
 from tools.table_witness import build_witness, current_witness
@@ -211,6 +212,7 @@ class ToolRegistry:
         self.review_windows = None
         self.r_library: Path | None = None
         self._paper_evidence: dict[tuple, dict] = {}
+        self.download_aliases = DownloadAliases()
         self.resolved_citation: dict[str, str] = {}
         self.discovery_status = ""
         self.probe_receipts: dict[str, str] = {}
@@ -1213,6 +1215,13 @@ def build_default_registry(
                         "error": "Configure a download proxy URL with host and port only."}
             route["proxies"] = {"https": proxy}
 
+        if not partial.exists() and not validator.exists():
+            found = registry.download_aliases.reuse(registry.active_work, target_url, target, limit)
+            if found:
+                if target.name.lower().endswith((".csv.gz", ".tsv.gz")):
+                    registry.table_downloads[target] = found["sha256"]
+                return found
+
         # A TLS EOF before headers has no byte checkpoint. Give this idempotent
         # GET one more chance without consuming a planning turn or losing Range.
         def open_stream():
@@ -1385,6 +1394,8 @@ def build_default_registry(
                         and target.is_relative_to(registry.active_work.resolve())
                         and target.suffix.lower() in {".jpg", ".jpeg", ".png"}):
                     registry.image_downloads[target] = digest.hexdigest()
+                registry.download_aliases.remember(registry.active_work, target_url, target, size,
+                                                   digest.hexdigest(), ctype, inventory)
                 return {"ok": True, "url": resp.url, "file_path": str(target), "size_bytes": size, **opening_retry,
                         "sha256": digest.hexdigest(), "content_type": ctype, "resumed_from": offset, **inventory}
         except (OSError, requests.RequestException) as exc:
@@ -4557,6 +4568,7 @@ class ReActToolAgent:
         outline = {}
         if isinstance(self.registry, ToolRegistry):
             self.registry._paper_evidence.clear()
+            self.registry.download_aliases.clear()
             self.registry.render_sources = RenderSources()
             self.registry.pending_chord_layout = None
             self.registry.resolved_citation.clear()
@@ -4860,6 +4872,7 @@ class ReActToolAgent:
             self._repair_checkpoint = {}
             if isinstance(self.registry, ToolRegistry):
                 self.registry._paper_evidence.clear()
+                self.registry.download_aliases.clear()
                 self.registry.render_sources = RenderSources()
                 self.registry.pending_chord_layout = None
                 self.registry.resolved_citation.clear()

@@ -22,9 +22,51 @@ _PANEL_TABLES = re.compile(r"(?:figure|fig|panel|part|plot|block|group|table|lay
                            r"(?:[0-9]{1,5}[a-z]{0,3}|[a-z]{1,2}[0-9]{0,5})", re.I | re.ASCII)
 
 
+_GTF_ATTRIBUTE = re.compile(r'(?:^|;)\s*(gene_id|gene_name|gene_symbol|transcript_id)\s+"([^"]{1,300})"')
+
+
+def _feature_profile(path: Path) -> dict:
+    """Summarise complete records from a bounded prefix, without returning identifiers."""
+    try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1:
+            return {}
+        opener = gzip.open if path.suffix.lower() == ".gz" else open
+        with opener(path, "rb") as stream:
+            prefix = stream.read(256 << 10)
+        lines = prefix.split(b"\n")[:-1]
+        rows, paired, different, names = 0, 0, 0, Counter()
+        for raw in lines:
+            if not raw or raw.startswith(b"#"):
+                continue
+            cols = raw.decode("utf-8").split("\t")
+            if len(cols) != 9 or not cols[3].isdigit() or not cols[4].isdigit():
+                return {}
+            fields = dict(_GTF_ATTRIBUTE.findall(cols[-1]))
+            names.update(fields.keys())
+            rows += 1
+            identifier = fields.get("gene_id")
+            label = fields.get("gene_name") or fields.get("gene_symbol")
+            if identifier and label:
+                paired += 1
+                different += int(identifier != label)
+            if rows >= 512:
+                break
+        if not rows or not names:
+            return {}
+        return {"annotation_sample": {
+            "format": "GTF", "prefix_rows": rows, "attribute_rows": dict(names),
+            "id_name_pairs": paired, "distinct_id_and_name": different,
+            "note": "Sample only. Verify the actual ID and name fields and the full join coverage. "
+                    "A filename or a name field that repeats the ID does not confirm a mapping."}}
+    except (OSError, ValueError, EOFError, zlib.error):
+        return {}
+
+
 def first_column_profile(path: Path) -> dict:
     """Do not extrapolate the first screen of an ordered file to its full identifier space."""
     name = path.name.lower().removesuffix(".gz")
+    if name.endswith(".gtf"):
+        return _feature_profile(path)
     if not name.endswith((".csv", ".tsv", ".txt", ".tab")):
         return {}
     try:
