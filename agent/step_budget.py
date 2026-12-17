@@ -525,14 +525,21 @@ class StepBudget:
                 and all(measured[i] >= prior_text[1][i] for i in (2, 4))
                 and not review.get("invalid_review_fields")
                 and record.get("regressions") == [] and review.get("convergence_status") == "REFINING")
-            # A verified last repair can remove every collision while a separate
-            # style finding keeps the same score and blocker count. Give it the
-            # same bounded opportunity as a redraw just before formal review.
+            # When every measured text fault clears, the critic can still
+            # score the same remaining visual dimensions differently. Keep the
+            # existing spare window if blockers strictly shrink without a
+            # new category. This never changes the review or the release gate.
             if (complete_pair and prior_text and prior_text[0] == digest and self._last_review
-                    and self._last_review == previous_review and record.get("regressions") == []
+                    and previous_review and previous_review[0] == candidate[2]
+                    and not review.get("invalid_review_fields") and record.get("regressions") == []
                     and review.get("convergence_status") == "REFINING"):
                 before = prior_text[1]
-                if (any(before[i] for i in (0, 1, 3)) and not any(measured[i] for i in (0, 1, 3))
+                rows = self.revisions.snapshot()
+                fewer = (0 < self._last_review[2] < previous_review[2] and len(rows) >= 2
+                         and rows[-1].get("reported") and set(rows[-1]["reported"]) <= set(rows[-2]["reported"])
+                         and all(isinstance(d, dict) and d.get("category") in rows[-1]["reported"] for d in defects))
+                if ((self._last_review == previous_review or fewer)
+                        and any(before[i] for i in (0, 1, 3)) and not any(measured[i] for i in (0, 1, 3))
                         and measured[2] >= before[2] and measured[4] >= before[4]):
                     self._progress_reason = "verified_text_clearance"
         if not audit.get("available"):
