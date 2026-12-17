@@ -1126,6 +1126,50 @@ class BudgetTests(unittest.TestCase):
                 "text_collision_audit": {"available": True, "collision_count": 0, "clipped_count": 0},
                 **extra}
 
+    def test_last_mapping_check_only_uses_surplus_after_an_improving_clean_review(self):
+        from agent.step_budget import PREVIEW_PNG, PREVIEW_PDF, REFERENCE_PNG
+        from tools.visual_candidates import _inputs
+        root = self.work.parent / "package"
+        inputs = root / "example_input"
+        inputs.mkdir(parents=True, exist_ok=True)
+        path = inputs / "data.tsv"
+        path.write_text("x\n1\n")
+        current = {PREVIEW_PNG: "two", PREVIEW_PDF: "second", REFERENCE_PNG: "ref"}
+        digest = _inputs(inputs)
+        audit = {"available": True, "internal_clip_check_complete": True,
+                 "collision_count": 0, "clipped_count": 0, "total_labels": 75}
+
+        def eligible(score=90, count=1, used=121, **values):
+            b = StepBudget()
+            b.used = 31
+            b.start_stage("stage2_reconstruction")
+            b._borrowed = True
+            options = {"reference_extent": "complete", "text_collision_audit": audit,
+                       "visual_candidate": {"input_sha256": digest, "regressions": []}}
+            b.observe_layout(self._scored_review("one", "first", 89, 1, **options))
+            b.used = used
+            options.update(values)
+            b.observe_layout(self._scored_review("two", "second", score, count, **options))
+            return b
+
+        b = eligible()
+        self.assertEqual(b.final_check_window(current, root), 4)
+        self.assertEqual(b.remaining - 4 - 1, 34)
+        self.assertEqual(b.final_check_window(current, root), 0)
+        self.assertEqual(eligible(used=112).final_check_window(current, root), 5)
+        for case in (eligible(score=89), eligible(score=88), eligible(count=0), eligible(count=2),
+                     eligible(used=123), eligible(reference_extent="uncertain"),
+                     eligible(text_collision_audit={**audit, "collision_count": 1}),
+                     eligible(text_collision_audit={**audit, "total_labels": 74}),
+                     eligible(visual_candidate={"input_sha256": digest, "regressions": ["clip"]}),
+                     eligible(invalid_review_fields=["score"]), eligible(ref="changed")):
+            self.assertEqual(case.final_check_window(current, root), 0)
+        for key in current:
+            self.assertEqual(eligible().final_check_window({**current, key: "stale"}, root), 0)
+        b = eligible()
+        path.write_text("x\n2\n")
+        self.assertEqual(b.final_check_window(current, root), 0)
+
     def test_revision_memory_receives_successful_registered_plot_and_count_operations(self):
         agent = self.agent
         agent._case = self.work.parent

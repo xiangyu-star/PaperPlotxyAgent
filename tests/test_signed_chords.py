@@ -212,6 +212,44 @@ dev.off()
                         self.assertAlmostEqual(b - a, .15, delta=.015)
 
     @unittest.skipUnless(shutil.which("Rscript"), "Rscript unavailable")
+    def test_tracking_on_projected_coordinates_preserves_device_advances_and_whole_words(self):
+        code = radial_label_source(SOURCE.parents[1]) + r"""
+if (!capabilities("cairo")) quit(status=77)
+cairo_pdf("projected.pdf", width=5, height=4, family="Helvetica", pointsize=10, onefile=TRUE)
+par(mar=rep(0,4), xaxs="i", yaxs="i")
+for (advance in c(0,.03)) {
+  plot.new()
+  plot.window(c(-1,1),c(-1.4,1.4))
+  radial_labels(c(32, 128, 242, 320), c("Ta7gj","AV2r","Ta9","800"), .7, 5,
+                face=c(3L,4L,3L,1L), projected=TRUE, tracking_em=advance)
+}
+dev.off()
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            run = subprocess.run(["Rscript", "--vanilla", "-"], cwd=tmp, input=code,
+                                 capture_output=True, encoding="utf8", timeout=30)
+            if run.returncode == 77 or not importlib.util.find_spec("pymupdf"):
+                self.skipTest("Cairo or PyMuPDF unavailable")
+            self.assertEqual(run.returncode, 0, run.stderr[:900])
+            import pymupdf
+            with pymupdf.open(Path(tmp) / "projected.pdf") as doc:
+                def runs(page):
+                    return {"".join(chr(c[0]) for c in x["chars"]): x for x in page.get_texttrace()}
+                old, new = map(runs, doc)
+                self.assertEqual(set(old), {"Ta7gj", "AV2r", "Ta9", "800"})
+                self.assertEqual(set(old), set(new))
+                for key, t in old.items():
+                    dx, dy = t["dir"]
+                    shifts = []
+                    for a, b in zip(t["chars"], new[key]["chars"]):
+                        x, y = b[2][0] - a[2][0], b[2][1] - a[2][1]
+                        shifts.append(x * dx + y * dy)
+                        self.assertAlmostEqual(x * dy - y * dx, 0, delta=.018)
+                    self.assertAlmostEqual(shifts[-1 if key in ("AV2r", "Ta9") else 0], 0, delta=.018)
+                    for a, b in zip(shifts, shifts[1:]):
+                        self.assertAlmostEqual(b - a, 0 if key == "800" else .15, delta=.018)
+
+    @unittest.skipUnless(shutil.which("Rscript"), "Rscript unavailable")
     def test_native_radial_text_preserves_angles_groups_counts_and_page_limits(self):
         text = radial_label_source(SOURCE.parents[1]) + """
 pdf("radial.pdf", width=7.2, height=7.5, family="Helvetica")
@@ -318,6 +356,14 @@ draw <- function(device, projected) {
   deg <- expected[1,] * pi/180
   angle <- atan2(sin(deg)*scale[2],cos(deg)*scale[1]) * 180/pi
   z <- circos_label_row(key,names,1,0,5,face=rep(1:2,18),col=rep(c("blue","black"),18))
+  natural <- circos_label_row(key,names,1,0,5,face=rep(1:2,18),draw=FALSE,tracking_em=0)
+  advance <- if (device == "cairo") .15 else 0
+  delta <- (z$end-natural$end)*z$pt_per_unit
+  stopifnot(max(abs(delta-advance*(nchar(names)-1))) < 1e-6)
+  special <- rep(c("23", "two words", "X"),12)
+  unchanged <- circos_label_row(key,special,1,0,5,draw=FALSE,tracking_em=0)
+  automatic <- circos_label_row(key,special,1,0,5,draw=FALSE)
+  stopifnot(identical(unchanged$end,automatic$end))
   stopifnot(identical(z$sectors,key), max(abs(z$theta-expected[1,]))<1e-6,
             max(abs(z$radius-expected[2,]))<1e-7,
             max(abs((z$page_theta-angle+180)%%360-180))<1e-6,
@@ -331,11 +377,15 @@ draw <- function(device, projected) {
   bad <- function(...) inherits(try(circos_label_row(...,draw=FALSE),silent=TRUE),"try-error")
   stopifnot(bad(key,names[-1],1,0,5),bad(c(key[-1],key[2]),names,1,0,5),
             bad(key,names,2,0,5),bad("unlisted","X",1,0,5),bad(key,names,1,c(0,1),5),
-            bad(key,names,1,0,NaN),bad(key,names,1,0,5,space_pt=-1))
+            bad(key,names,1,0,NaN),bad(key,names,1,0,5,space_pt=-1),
+            bad(key,names,1,0,5,tracking_em=-.01),bad(key,names,1,0,5,tracking_em=NaN))
 }
 draw("pdf",FALSE)
 draw("pdf",TRUE)
-if (capabilities("cairo")) draw("cairo",TRUE)
+if (capabilities("cairo")) {
+  draw("cairo",FALSE)
+  draw("cairo",TRUE)
+}
 """
         with tempfile.TemporaryDirectory() as tmp:
             run = subprocess.run(["Rscript", "--vanilla", "-"], input=text, cwd=tmp,

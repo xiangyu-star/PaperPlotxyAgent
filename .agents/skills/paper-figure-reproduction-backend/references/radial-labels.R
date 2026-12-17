@@ -8,7 +8,8 @@ radial_labels <- function(theta, labels, radius, pt, face = 1L, col = "black",
                           space_pt = NULL, gap_pt = 1, inset_pt = 1.5,
                           group = NULL, mark = NULL, mark_pt = 6, mark_face = 1L,
                           mark_col = "black", mark_gap_pt = 2, mark_min_pt = 0,
-                          mark_family = par("family"), draw = TRUE, projected = FALSE) {
+                          mark_family = par("family"), draw = TRUE, projected = FALSE,
+                          tracking_em = 0) {
   n <- length(theta)
   if (!n) return(invisible(NULL))
   expand <- function(x) {
@@ -63,7 +64,16 @@ radial_labels <- function(theta, labels, radius, pt, face = 1L, col = "black",
   }
   metric <- vapply(seq_len(n), function(i) measure(labels[[i]], pt[i], face[i]),
                    c(width = 0, height = 0))
+  # Leave ticks and plotmath intact. Only actual sector identifiers request tracking.
+  stopifnot(is.numeric(tracking_em), length(tracking_em) == 1L,
+            is.finite(tracking_em), tracking_em >= 0)
+  steps <- vapply(seq_len(n), function(i) {
+    if (tracking_em == 0 || !is.character(labels[[i]]) ||
+        !grepl("[a-zA-Z]", labels[[i]])) return(0)
+    name_tracking(labels[[i]], pt[i], tracking_em)
+  }, numeric(1))
   width <- metric["width", ]
+  for (i in which(steps > 0)) width[i] <- width[i] + (nchar(labels[[i]]) - 1L) * steps[i]
   heights <- metric["height", ]
   half <- angle_pad(heights + space_pt, base)
   limit <- page_limit(a, center, size, heights / 2 + inset_pt)
@@ -73,22 +83,22 @@ radial_labels <- function(theta, labels, radius, pt, face = 1L, col = "black",
   if (is.null(paired)) {
     at <- rep_len(base, n)
     if (all(vapply(labels, is.character, logical(1))) && requireNamespace("pdftools", quietly = TRUE)) {
-      shift <- fit_radial_names(unlist(labels), a, at, width, pt, face, upright, space_pt)
+      shift <- fit_radial_names(unlist(labels), a, at, width, pt, face, upright, space_pt, steps)
     }
   } else {
     at <- pack_item_rays(a, half, width, base, limit, gap_pt, paired)
   }
   ends <- at + width
-  paint <- function(value, angle, start, size, font, color, tangent = 0) {
+  paint <- function(value, angle, start, size, font, color, tangent = 0, step = 0) {
     if (!draw) return(invisible(NULL))
     if (is.language(value) && !is.expression(value)) value <- as.expression(list(value))
     direction <- exp(1i * (90 - angle) * pi / 180)
     flip <- upright && Re(direction) < 0
     z <- (start + 1i * tangent) * direction
-    text(Re(z) / scale[1], Im(z) / scale[2], value, srt = (90 - angle + 180 * flip) %% 360,
-         adj = c(as.integer(flip), .5), cex = size / par("ps"), font = font, col = color)
+    paint_name(Re(z) / scale[1], Im(z) / scale[2], value, (90 - angle + 180 * flip) %% 360,
+               flip, size, font, color, step, scale)
   }
-  for (i in order(at, a)) paint(labels[[i]], a[i], at[i], pt[i], face[i], col[i], shift[i])
+  for (i in order(at, a)) paint(labels[[i]], a[i], at[i], pt[i], face[i], col[i], shift[i], steps[i])
   symbols <- data.frame(group = character(), angle = numeric(), start = numeric(),
                         end = numeric(), half = numeric(), available = numeric())
   if (!is.null(mark)) {
@@ -167,7 +177,8 @@ radial_labels <- function(theta, labels, radius, pt, face = 1L, col = "black",
 # its own x limits, including unequal sector widths and reversed axes.
 circos_label_row <- function(sectors, labels, track.index, y, pt, face = 1L,
                              col = "black", family = par("family"), upright = TRUE,
-                             space_pt = NULL, inset_pt = 1.5, draw = TRUE) {
+                             space_pt = NULL, inset_pt = 1.5, draw = TRUE,
+                             tracking_em = NULL) {
   if (!requireNamespace("circlize", quietly = TRUE)) stop("This track requires circlize.")
   sectors <- as.character(sectors)
   if (!length(sectors) || length(labels) != length(sectors) || anyNA(sectors) ||
@@ -185,9 +196,12 @@ circos_label_row <- function(sectors, labels, track.index, y, pt, face = 1L,
   if (any(!is.finite(polar)) || diff(range(polar[2, ])) > 1e-7) {
     stop("Choose a common radius. Check the y limits of the selected track.")
   }
+  if (is.null(tracking_em)) {
+    tracking_em <- if (identical(names(grDevices::dev.cur()), "cairo_pdf")) .03 else 0
+  }
   fit <- radial_labels(polar[1, ], labels, polar[2, 1], pt, face = face, col = col,
                        family = family, upright = upright, space_pt = space_pt,
-                       inset_pt = inset_pt, draw = draw, projected = TRUE)
+                       inset_pt = inset_pt, draw = draw, projected = TRUE, tracking_em = tracking_em)
   fit$sectors <- sectors
   invisible(fit)
 }

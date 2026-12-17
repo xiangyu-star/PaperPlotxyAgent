@@ -31,6 +31,35 @@ class PlotCallTests(unittest.TestCase):
         self.assertTrue(result.get("ok"), result)
         return result
 
+    def test_opposite_candidate_filters_must_share_names_signs_and_the_colour_in_a_live_source(self):
+        path = self.repo / "styles.R"
+        check = self.registry.plot_calls.paired_exclusions
+        source = (
+            'if (z %in% candidates & !str_detect(phase, "negative")) { shade <- "firebrick" }\n'
+            'else if (z %in% candidates & !str_detect(phase, "positive")) { shade <- "navy" }\n'
+            'else { shade <- "grey" }\n'
+            'circlize::circos.text(mean(pos), y, z, col = shade, font = face)\n')
+        path.write_text(source)
+        self.assertFalse(check(self.work))
+        self.read(path)
+        self.assertTrue(check(self.work))
+        self.assertFalse(check(self.work.parent / "other"))
+        path.write_text(source + "# modified outside the observed excerpt")
+        self.assertFalse(check(self.work))
+        for value in (source.replace("positive", "negative"), source.replace("phase", "other", 1),
+                      source.replace(" %in% candidates", " %in% obsolete", 1),
+                      source.replace("col = shade", "col = fixed"),
+                      source.replace("else if", "if"), source.replace("!str_detect", "str_detect", 1),
+                      source.replace("!str_detect", "other | !str_detect", 1),
+                      "\n".join("# " + line for line in source.splitlines()), repr(source)):
+            path.write_text(value)
+            self.read(path)
+            self.assertFalse(check(self.work), value)
+        outside = self.work / "local.R"
+        outside.write_text(source)
+        self.read(outside)
+        self.assertFalse(check(self.work))
+
     def test_advises_before_render_only_after_inspection_and_tracks_repairs(self):
         source = self.repo / "figure.R"
         source.write_text('chordDiagram(m, group=g, order=ord, link.visible=keep, col=rep("x", times=3))\n'

@@ -106,6 +106,69 @@ def _label_key(text):
     return text.strip().replace("\u2212", "-")
 
 
+def _signed_styles(inputs, edges, painted):
+    """Cross-tabulate observed word styles with signed edges and explicit flags.
+
+    A native renderer may carry a wider matrix, signed emphasis or no formal
+    backend profile. Require the full matrix to agree with the matching edge
+    tables. Never infer eligibility from a column's shape, the sign of a sum
+    or a glyph colour. Return counts only, with no text, IDs or source names.
+    """
+    matrices = [(fields, rows) for name, fields, rows in inputs if name == "members.tsv"]
+    if len(matrices) != 1 or not painted or not edges:
+        return {}
+    fields, rows = matrices[0]
+    axes = {source for _, source in edges}
+    if (len(set(fields)) != len(fields) or not 2 <= len(axes) <= 12
+            or not {"item", "emphasis", *axes} <= set(fields)
+            or axes & {"item", "emphasis", "highlight_candidate", "emphasis_candidate"}):
+        return {}
+    flags = {"highlight_candidate", "emphasis_candidate"} & set(fields)
+    if len(flags) > 1:
+        return {}
+    flag = next(iter(flags), None)
+    expected = {item for item, _ in edges}
+    if len(expected) != len(rows) or len({_label_key(k) for k in expected}) != len(rows):
+        return {}
+    visible = defaultdict(list)
+    for run in painted:
+        visible[_label_key(run["text"])].append(run.get("fill_style"))
+    observed = Counter()
+    seen = set()
+    for record in rows:
+        row = dict(zip(fields, record))
+        key = row["item"]
+        values = {s: row[s] for s in axes}
+        if (key not in expected or key in seen or row["emphasis"] not in ("-1", "0", "1")
+                or flag and row[flag] not in ("0", "1")
+                or any(v not in ("-1", "0", "1") or int(v) != edges.get((key, s), 0)
+                       for s, v in values.items())):
+            return {}
+        seen.add(key)
+        appearances = visible.get(_label_key(key))
+        if not appearances or len(appearances) != 1 or not appearances[0]:
+            return {}
+        rgb, mask, _, alpha = appearances[0]
+        if (not isinstance(rgb, (tuple, list)) or len(rgb) not in (1, 3)
+                or not all(type(v) in (int, float) and 0 <= v <= 1 for v in rgb)
+                or type(mask) is not int or type(alpha) not in (int, float) or not .999 <= alpha <= 1):
+            return {}
+        signs = set(values.values()) - {"0"}
+        cls = "mixed" if len(signs) == 2 else "positive" if "1" in signs else "negative"
+        color = bytes(round(v * 255) for v in rgb)
+        color = (color * 3 if len(color) == 1 else color).hex()
+        candidate = int(row[flag]) if flag else None
+        marked = int(row["emphasis"] != "0")
+        observed[cls, candidate, marked, color, bool(mask & 16), bool(mask & 2)] += 1
+    if len(observed) > 18 or not any(row[1] or row[2] for row in observed):
+        return {}
+    return {"checked": len(rows), "has_candidate_field": bool(flag),
+            "classes": [{"signs": cls, **({"candidate": candidate} if flag else {}),
+                         "emphasis": marked, "rgb": "#" + color,
+                         "bold": bold, "italic": italic, "count": size}
+                        for (cls, candidate, marked, color, bold, italic), size in sorted(observed.items())]}
+
+
 def unbound_style_fields(package: Path, tables=None) -> dict:
     """Locate unused columns by shape. Their meaning is for the planner to verify.
 
@@ -524,6 +587,13 @@ def membership_evidence(pdf: Path, labels: list[str], *, runs=None, center=None,
                 return {}
         export_marks = _export_marks(edge_table, actual, exports) if exact and not marks else {}
         summary = _summarize(edges, marks, actual, labels, export_marks, painted)
+        if summary and exact and painted:
+            try:
+                profile = _signed_styles(original_inputs, edges, painted)
+            except (KeyError, ValueError, IndexError, TypeError, ArithmeticError):
+                profile = {}
+            if profile:
+                summary["signed_label_styles"] = profile
         if summary and extra:
             summary["non_rendering_columns_in_matrix"] = extra
             if exact and (unused := unbound_style_fields(package, original_inputs)):

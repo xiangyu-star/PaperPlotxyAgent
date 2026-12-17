@@ -144,6 +144,43 @@ def _has_filtered_membership(code: str) -> bool:
     return False
 
 
+def _paired_exclusions(code: str) -> bool:
+    """Recognize opposing exclusions on the same candidate and direction field.
+
+    This is a syntactic observation from inspected R code, not a claim that a
+    specific branch ran. Only pass the boolean on, never a name or string.
+    """
+    terms = []
+    for match in _R_TOKEN.finditer(code):
+        token = match[0]
+        if token.startswith("#"):
+            continue
+        if token[0] in ("'", '"'):
+            value = token[1:-1]
+            token = ":" + value if value in ("up", "down", "positive", "negative") else "?"
+        elif token.startswith(chr(96)):
+            token = "?"
+        terms.append(token)
+    expression = " ".join(terms)
+    # Accept a narrow, paired if / else if / else chain only. A second
+    # condition, negated list membership, unmatched guards or two unrelated
+    # branches do not provide this evidence.
+    guard = re.compile(
+        r"\bif \( ([\w.]+) % in % ([\w.]+) & ! str_detect \( ([\w.]+) , :(\w+) \) \) "
+        r"\{ ([^{}]{1,350}) \} else if \( \1 % in % \2 & ! str_detect \( \3 , :(\w+) \) \) "
+        r"\{ ([^{}]{1,350}) \} else \{ ([^{}]{1,350}) \} (?:circlize : : )?circos\.text \( ([^{}]{1,450}?) \)(?: \}|$)")
+    for m in guard.finditer(expression):
+        if {m[4], m[6]} not in ({"up", "down"}, {"positive", "negative"}):
+            continue
+        var = re.search(r"\bcol = ([\w.]+)(?: ,|$)", m[9])
+        if not var or not re.search(r"(?:^| )" + re.escape(m[1]) + r" ,", m[9]):
+            continue
+        assign = r"(?:^|; )" + re.escape(var[1]) + r" (?:=|< -) "
+        if all(re.search(assign, m[k]) for k in (5, 7, 8)):
+            return True
+    return False
+
+
 def _bound_row_sort(code: str, start: int):
     """Recognize explicit sorting of an id column from a named-list row bind.
 
@@ -250,6 +287,7 @@ class PlotCallHistory:
         self._sampling = {}
         self._row_sorts = {}
         self._pivot_sorts = {}
+        self._sign_guards = {}
 
     def inspect(self, work: Path, path: Path, excerpt: str, start: int) -> dict:
         root = work.resolve()
@@ -265,6 +303,12 @@ class PlotCallHistory:
                 return {}
         except OSError:
             return {}
+        self._sign_guards.pop((path, start), None)
+        if (path.suffix.lower() == ".r" and "circos.text" in calls and "str_detect" in excerpt
+                and _paired_exclusions(excerpt)):
+            self._sign_guards[path, start] = (stat.st_mtime_ns, stat.st_size, True)
+            if len(self._sign_guards) > 8:
+                self._sign_guards.pop(next(iter(self._sign_guards)))
         if path.suffix.lower() == ".r" and (line := _bound_row_sort(excerpt, start)):
             self._row_sorts[path, line] = (stat.st_mtime_ns, stat.st_size, True)
             if len(self._row_sorts) > 8:
@@ -323,6 +367,10 @@ class PlotCallHistory:
 
     def _current_sources(self, root, extension):
         return self._live(self._seen, root, extension)
+
+    def paired_exclusions(self, work: Path) -> bool:
+        """A live excerpt has two direction-conditioned colour branches."""
+        return any(self._live(self._sign_guards, work.resolve(), ".r"))
 
     def method_order(self, work: Path, target: Path, source: str) -> dict:
         """Compare preparation steps only for source operations observed in this job."""

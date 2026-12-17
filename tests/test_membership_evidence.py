@@ -29,6 +29,48 @@ class MembershipEvidenceTests(unittest.TestCase):
                       for i, name in enumerate(self.names)]
         self.edges.write_text("source\tsign\titem\n" + "".join(reversed(self.lines)), encoding="utf8")
 
+    def test_conditional_styles_use_signed_rows_and_observed_paint_not_a_candidate_list(self):
+        # The wide table is not the profile interface. Require an exact edge
+        # export and all painted names before reporting anonymous counts.
+        (self.inputs / "edges.tsv").write_bytes(self.edges.read_bytes())
+        source = ("item\tA\tB\tbalance\thighlight_candidate\temphasis\n" + "".join(
+            f"{name}\t1\t{1 if i % 2 else -1}\t{2 * (i % 2)}\t{int(i < 6)}\t{int(i in (1, 3, 5))}\n"
+            for i, name in enumerate(self.names)))
+        self.items.write_text(source)
+        gray = ((.4,), 2, 5, 1)
+        red = ((1, 0, 0), 18, 5, 1)
+        words = [{"text": name, "fill_style": (red if i in (1, 3, 5) else gray)}
+                 for i, name in enumerate(self.names)]
+
+        def profile(runs):
+            return membership_evidence(self.pdf, self.names, painted=runs).get("signed_label_styles")
+
+        facts = profile(words)
+        self.assertEqual(facts["checked"], 30)
+        self.assertNotIn("Private", json.dumps(facts))
+        self.assertTrue(facts["has_candidate_field"])
+        selected = [r for r in facts["classes"] if r["candidate"]]
+        self.assertEqual([(r["signs"], r["emphasis"], r["rgb"], r["bold"], r["count"])
+                          for r in selected],
+                         [("mixed", 0, "#666666", False, 3), ("positive", 1, "#ff0000", True, 3)])
+        # A missing style and an inappropriate accent must both remain visible.
+        words[1]["fill_style"] = gray
+        words[4]["fill_style"] = red
+        after = profile(words)["classes"]
+        self.assertEqual(sum(r["count"] for r in after if r["bold"] != bool(r["emphasis"])), 2)
+        missing = profile([dict(w, fill_style=gray) for w in words])["classes"]
+        self.assertEqual(sum(r["count"] for r in missing if r["emphasis"] and not r["bold"]), 3)
+        for runs in (words[1:], words + words[:1], words + [dict(words[0], text="Private\u22120")]):
+            self.assertIsNone(profile(runs))
+        for altered in (source.replace("\t-1\t", "\t1\t", 1),
+                        source.replace("Private-2\t", "Private-1\t"),
+                        source.replace("\t0\t1\t0\n", "\t0\tX\t0\n", 1)):
+            self.items.write_text(altered)
+            self.assertIsNone(profile(words))
+        self.items.write_text(source)
+        self.edges.write_text(self.edges.read_text().replace("B\t1\t", "B\t-1\t", 1))
+        self.assertIsNone(profile(words))
+
     def test_order_independent_coverage_keeps_annotation_and_text_issues_separate(self):
         result = membership_evidence(self.pdf, self.names[:22] + ["**", "NS", "Title"])
         self.assertEqual(result, {"input_items": 30, "input_signed_links": 60,

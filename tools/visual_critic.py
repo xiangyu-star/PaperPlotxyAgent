@@ -639,6 +639,7 @@ def critique_figure_pair(
     published_geometry: bool | None = None,
     table_witness: dict | None = None,
     raster_sources: dict[Path, str] | None = None,
+    paired_exclusions: bool = False,
 ) -> dict[str, Any]:
     """Run deterministic diff cropping + multimodal LLM visual QA critique and persist report."""
     out_dir = Path(output_dir).resolve()
@@ -656,6 +657,9 @@ def critique_figure_pair(
     collision_grid_path: str | None = None
     if sibling_pdf.is_file():
         text_audit = audit_pdf_text_collisions(sibling_pdf)
+        styles = text_audit.get("membership_coverage", {}).get("signed_label_styles")
+        if styles and paired_exclusions:
+            styles["inspected_paired_exclusions"] = True
         if text_audit.get("available") and (
             text_audit.get("collision_count", 0) > 0 or text_audit.get("clipped_count", 0) > 0
             or text_audit.get("internal_clip_warnings")
@@ -890,6 +894,25 @@ def critique_figure_pair(
                     "column with compatible values. This alone is not a defect. If the reference shows a "
                     "missing visual layer, check the final source rule and the field actually read by "
                     "the renderer. A candidate flag may still require filtering. Never infer a mapping by shape.")
+            if text_audit["membership_coverage"].get("signed_label_styles"):
+                user_prompt += (
+                    "\nsigned_label_styles cross-checks each input sign against the current edge export "
+                    "and uses unique PDF paint runs. Counts separate all-positive, all-negative and "
+                    "mixed nonzero directions, optional candidate membership, final nonzero emphasis "
+                    "and actual ink. A candidate can fail a later eligibility condition. Inspect the "
+                    "whole mapping for dropped or swapped styles. A named colour difference alone does "
+                    "not demonstrate lost emphasis when eligibility is recomputed on public data. "
+                    "Block a demonstrably wrong rule, colour mapping, lost hierarchy or absent required "
+                    "emphasis. Put an uncertain identity-specific mapping in minor_polish for source "
+                    "verification rather than instructing the artist to recolour that one item.")
+                if paired_exclusions:
+                    user_prompt += (
+                        " An inspected source excerpt contains paired candidate-list branches for the "
+                        "same label colour, each excluding one of two opposite directions before a "
+                        "fallback. Check this clue against the panel and the measured counts. Under "
+                        "that rule a mixed candidate takes the fallback even if its net sign is nonzero. "
+                        "Record a difference explained by changed eligibility in expected_data_differences. "
+                        "The excerpt alone does not prove it was the active call.")
             if text_audit["membership_coverage"].get("pdf_label_styles"):
                 user_prompt += (
                     "\npdf_label_styles compares isolated name fills in the PDF to the current matrix and "

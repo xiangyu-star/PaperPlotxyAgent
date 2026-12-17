@@ -2265,6 +2265,8 @@ def build_default_registry(
                 **({"raster_sources": rasters} if rasters else {}),
                 figure_context=figure_context,
                 published_geometry=published_geometry,
+                **({"paired_exclusions": True} if registry.active_work is not None
+                   and registry.plot_calls.paired_exclusions(registry.active_work) else {}),
                 **({"table_witness": witness} if witness else {}),
             )
 
@@ -4348,6 +4350,12 @@ class ReActToolAgent:
                                         break
                             except (TypeError, ValueError, OSError, RuntimeError):
                                 continue
+                    if not extra:
+                        extra = budget.final_check_window(snapshot, self._case / "package")
+                        if extra:
+                            guidance += ("仅剩一项视觉问题。核对实际图层、数据条件和来源。确认有误时只修该项，"
+                                         "重绘后正式复核。数据差异应提交可核验的证据，不按原图改数值或单独改某个对象。"
+                                         "没有新的画面或有效证据时不得重复送审。")
                     if extra:
                         self.max_steps += extra
                         guidance += (f"已记录本阶段的新成果，追加 {extra} 步完成验证。"

@@ -110,6 +110,7 @@ class StepBudget:
     _last_review: tuple[str, float, int] | None = None
     _progress_reason: str = ""
     _borrowed: bool = False
+    _final_check_ready: bool = False
     _baselines: set[str] = field(default_factory=set)
     review_unavailable: bool = False
     last_completed_check: int = 0
@@ -141,6 +142,7 @@ class StepBudget:
         self._last_review = None
         self._progress_reason = ""
         self._borrowed = False
+        self._final_check_ready = False
         self._baselines.clear()
         self.review_unavailable = False
         self.last_completed_check = 0
@@ -382,6 +384,7 @@ class StepBudget:
                 or not isinstance(defects, list)):
             return False
         self._table_reviewed = True
+        self._final_check_ready = False
         self._text_baseline = None
         self.revisions.replace_latest(candidate[2], review, self.used)
         self._progress_reason = ""
@@ -505,9 +508,23 @@ class StepBudget:
         record = review.get("visual_candidate")
         digest = record.get("input_sha256") if isinstance(record, dict) else None
         measured = _text_measurement(audit)
+        self._final_check_ready = False
         if (unseen_render and defects and measured and review.get("reference_extent") == "complete"
                 and isinstance(digest, str) and re.fullmatch("[0-9a-f]{64}", digest)):
             self._text_baseline = digest, measured
+            # A fresh, complete review can surface one remaining style or
+            # mapping question just as the shared repair allowance ends.
+            # Eligibility is evidence to keep working, never a pass.
+            self._final_check_ready = bool(
+                complete_pair and prior_text and prior_text[0] == digest
+                and previous_review and previous_review[0] == candidate[2]
+                and self._last_review and self._last_review[2] == 1
+                and self._last_review[1] >= max(85, previous_review[1])
+                and (previous_review[2] > 1 or self._last_review[1] > previous_review[1])
+                and not any(measured[i] for i in (0, 1, 3))
+                and all(measured[i] >= prior_text[1][i] for i in (2, 4))
+                and not review.get("invalid_review_fields")
+                and record.get("regressions") == [] and review.get("convergence_status") == "REFINING")
             # A verified last repair can remove every collision while a separate
             # style finding keeps the same score and blocker count. Give it the
             # same bounded opportunity as a redraw just before formal review.
@@ -601,6 +618,25 @@ class StepBudget:
         reason = "reviewed_layout_repair" if sum(self._labels[-1]) else self._progress_reason
         self.events.append({"stage": self.stage, "step": self.used, "event": "extend",
                             "steps": grant, "reason": reason})
+        return grant
+
+    def final_check_window(self, files: dict[str, str], package) -> int:
+        """Use only surplus steps for one last check of a current improving pair."""
+        if (self.stage != "stage2_reconstruction" or not self._borrowed or not self._final_check_ready
+                or self.review_unavailable or self._idle >= 3 or not self._text_baseline
+                or any(e.get("reason") == "final_mapping_check" for e in self.events)
+                or tuple(files.get(k) for k in (PREVIEW_PNG, PREVIEW_PDF, REFERENCE_PNG)) != self._reviewed_candidate):
+            return 0
+        _, ceiling, reserve = WINDOWS[self.stage]
+        grant = min(5, self.remaining - reserve - 1)
+        if self.used - self.stage_start < ceiling or grant < 3:
+            return 0
+        from tools.visual_candidates import matches_review_inputs
+        if not matches_review_inputs(package, {"visual_candidate": {"input_sha256": self._text_baseline[0]}}):
+            return 0
+        self._final_check_ready = False
+        self.events.append({"stage": self.stage, "step": self.used, "event": "extend",
+                            "steps": grant, "reason": "final_mapping_check"})
         return grant
 
     def redraw_window(self, files: dict[str, str], package, audit_pdf) -> int:

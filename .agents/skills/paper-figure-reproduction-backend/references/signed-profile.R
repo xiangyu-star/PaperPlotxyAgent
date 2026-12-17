@@ -281,10 +281,11 @@ name_tracking <- function(value, pt, em = .03) {
   min(pt, 6) * em
 }
 
-# The caller uses physical points on both axes. Preserve device kerning
+# Convert advances from points back to plot units. Preserve device kerning
 # by measuring suffixes, including the pair at each new glyph boundary.
 # Flip around the inner end of the entire name, not each character.
-paint_name <- function(x, y, value, rotation, flip, pt, face, col, step = 0) {
+paint_name <- function(x, y, value, rotation, flip, pt, face, col, step = 0,
+                       pt_per_unit = c(1, 1)) {
   cex <- pt / par("ps")
   if (step == 0) {
     text(x, y, value, srt = rotation, adj = c(as.integer(flip), .5),
@@ -298,7 +299,8 @@ paint_name <- function(x, y, value, rotation, flip, pt, face, col, step = 0) {
   offset <- advance[1L] - advance + index * step
   if (flip) offset <- offset - advance[1L] - max(index) * step
   rad <- rotation * pi / 180
-  text(x + offset * cos(rad), y + offset * sin(rad), glyphs, srt = rotation,
+  text(x + offset * cos(rad) / pt_per_unit[1], y + offset * sin(rad) / pt_per_unit[2],
+       glyphs, srt = rotation,
        adj = c(0, .5), cex = cex, font = face, col = col)
 }
 
