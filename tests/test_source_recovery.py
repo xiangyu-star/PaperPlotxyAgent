@@ -518,3 +518,53 @@ class SourceRecoveryTests(unittest.TestCase):
         self.assertEqual(json.loads(receipt)["resumed_from"], 3)
         self.assertEqual((self.work / "table.csv").read_bytes(), b"id\n10\n")
         self.assertFalse(state.hint(self.work, False))
+
+    def test_resume_uses_the_archive_request_that_created_the_checkpoint(self):
+        registry = build_default_registry(self.root)
+        registry.active_work = self.work
+        registry._paper_evidence[("record",)] = {"pmcid": "PMC111"}
+        state = SourceRecovery()
+        original = "https://pmc.ncbi.nlm.nih.gov/articles/PMC111/bin/table.csv"
+        mirror = "https://www.ebi.ac.uk/biostudies/files/S-EPMC111/table.csv"
+        args = {"url": original, "rel_path": "demo/_work/local.csv", "max_mb": 3}
+        archive = {"url": mirror, "file": "table.csv", "pmcid": "PMC111", "doi": "10.1234/sample"}
+        denied = Mock(status_code=403, url=original)
+        part = Mock(status_code=200, url=mirror, headers={"Content-Length": "6", "ETag": '"r1"'})
+        part.iter_content.return_value = [b"id\n"]
+        tail = Mock(status_code=206, url=mirror, headers={"Content-Range": "bytes 3-5/6", "ETag": '"r1"'})
+        tail.iter_content.return_value = [b"10\n"]
+        with patch("agent.react_tool_agent.listed_pmc_attachment", return_value=archive) as lookup, \
+                patch("requests.get", side_effect=[nullcontext(a) for a in (denied, part, tail)]) as http:
+            observation = registry.execute("download_to_job", args)
+            self.assertEqual(json.loads(observation)["resume_url"], mirror)
+            self.assertFalse((self.work / "local.csv").exists())
+            state.observe("download_to_job", args, observation)
+            route, = state.remaining(self.work, False)["untried_links"]
+            self.assertEqual(route, {**args, "url": mirror, "kind": "resume_download",
+                                     "action": "download_to_job", "partial_bytes": 3})
+            retry = {key: route[key] for key in ("url", "rel_path", "max_mb")}
+            receipt = registry.execute(route["action"], retry)
+            state.observe(route["action"], retry, receipt)
+        self.assertEqual([r.args[0] for r in http.call_args_list], [original, mirror, mirror])
+        self.assertEqual(lookup.call_count, 1)
+        self.assertEqual(http.call_args.kwargs["headers"]["Range"], "bytes=3-")
+        self.assertEqual(http.call_args.kwargs["headers"]["If-Range"], '"r1"')
+        self.assertEqual(json.loads(receipt)["resumed_from"], 3)
+        self.assertEqual((self.work / "local.csv").read_bytes(), b"id\n10\n")
+        self.assertFalse(state.hint(self.work, False))
+
+    def test_archive_failure_cannot_redirect_a_resume_or_offer_it_twice(self):
+        original = {"url": "https://example.org/source.csv", "rel_path": "demo/_work/local.csv"}
+        archive = "https://www.ebi.ac.uk/biostudies/files/S-EPMC111/table.csv"
+        receipt = {"ok": False, "archive_match": {"url": archive}, "partial_bytes": 70,
+                   "resumable": True, "retryable": True, "resume_url": archive}
+        for update in ({"resume_url": "https://example.org/other.csv"}, {"retryable": False},
+                       {"resume_url": None}, {"partial_bytes": 0}):
+            state = SourceRecovery()
+            state.observe("download_to_job", original, json.dumps({**receipt, **update}))
+            self.assertFalse(state.hint(self.work, False))
+        state = SourceRecovery()
+        state.observe("download_to_job", original, json.dumps(receipt))
+        self.assertIn("resume_download", state.hint(self.work, False))
+        state.observe("download_to_job", original, json.dumps(receipt))
+        self.assertFalse(state.hint(self.work, False))

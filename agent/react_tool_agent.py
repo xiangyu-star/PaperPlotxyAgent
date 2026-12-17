@@ -1145,11 +1145,18 @@ def build_default_registry(
             # Never restart a partial file or try a second destination.
             source = {**source, "interrupted_location": source["url"], "url": source["listed_url"]}
             other = _download_once(source["url"], rel_path, max_mb, allow_matching_prefix)
+        resume = (other.get("resumable") is True and other.get("retryable") is True
+                  and not other.get("ok"))
+        next_check = "Check the downloaded table or attachment contents against the source method."
+        if resume:
+            next_check = ("Resume the verified archive request once with resume_url and the identical rel_path. "
+                          "The original article URL does not identify this checkpoint.")
+        elif not other.get("ok"):
+            next_check = ("A catalogue entry does not establish retrieval. "
+                          "Check the failure and other verified sources before retrying.")
         return {"ok": other.get("ok") is True, "archive_match": source,
                 "original_status": first.get("http_status") or first.get("error", "")[:90],
-                "next_check": ("Check the downloaded table or attachment contents against the source method."
-                               if other.get("ok") else "A catalogue entry does not establish retrieval. "
-                               "For a transient error retry archive_match.url with the same destination."),
+                "next_check": next_check, **({"resume_url": source["url"]} if resume else {}),
                 **other}
 
     def _download_once(url: str, rel_path: str, max_mb: int, allow_matching_prefix: bool) -> dict:

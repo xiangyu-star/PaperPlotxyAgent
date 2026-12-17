@@ -236,7 +236,16 @@ class SourceRecovery:
                 return
         if tool == "download_to_job":
             register_table(self.tables, response)
-            self._resume_download(requested, args, response)
+            archive = response.get("archive_match")
+            fallback = _url(archive.get("url")) if isinstance(archive, dict) else ""
+            if fallback:
+                # A verified archive fallback is a separate GET, not an HTTP
+                # redirect. Its partial is keyed by the fallback request URL.
+                self._visit(fallback, {})
+                if response.get("resume_url") == fallback:
+                    self._resume_download(fallback, {**args, "url": fallback}, response)
+            else:
+                self._resume_download(requested, args, response)
         self.cited_tables.observe(tool, args, response, self.paper_query, self.figure_id)
         if tool == "search_preprint_and_oa":
             openalex = response.get("openalex")
