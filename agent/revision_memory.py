@@ -372,6 +372,22 @@ def _order_hint(result, coverage) -> str:
             "再重绘评审。不能靠视觉猜测留白比例。")
 
 
+def _dominant_print_size(audit, labels):
+    """Summarize a majority text size on a known page, without inferring text identity."""
+    fit = audit.get("print_fit")
+    if not isinstance(fit, dict) or labels < 40:
+        return None
+    page, sizes = fit.get("page_mm"), fit.get("common_label_sizes")
+    if (not isinstance(page, list) or len(page) != 2
+            or not all(type(v) in (int, float) and 0 < v <= 5000 for v in page)
+            or not isinstance(sizes, list) or not sizes or not isinstance(sizes[0], dict)):
+        return None
+    n, pt = sizes[0].get("count"), sizes[0].get("native_pt")
+    if type(n) is int and labels / 2 < n <= labels and type(pt) in (int, float) and 0 < pt <= 500:
+        return tuple(page), pt
+    return None
+
+
 @dataclass
 class RevisionMemory:
     """A fresh, file-bound review is the only source of a new observation."""
@@ -381,7 +397,7 @@ class RevisionMemory:
     _regions: deque = field(default_factory=lambda: deque(maxlen=4), repr=False)
     _source_rows: deque = field(default_factory=lambda: deque(maxlen=4), repr=False)
     _actions: set[str] = field(default_factory=set, repr=False)
-    _last_preflight: tuple[int, int] | None = field(default=None, repr=False)
+    _last_preflight: tuple[int, int, tuple | None] | None = field(default=None, repr=False)
     _order_noted: bool = field(default=False, repr=False)
 
     def preflight_hint(self, result: dict) -> str:
@@ -394,7 +410,7 @@ class RevisionMemory:
         if current.get("available") is not True or any(type(n) is not int or n < 0 for n in values):
             return ""
         count, overlap, clipped = values
-        self._last_preflight = count, overlap + clipped
+        self._last_preflight = count, overlap + clipped, _dominant_print_size(current, count)
         coverage = current.get("membership_coverage")
         order = "" if self._order_noted else _order_hint(result, coverage)
         if order:
@@ -460,10 +476,19 @@ class RevisionMemory:
                             "先核实本稿实际格中心、组序与文字角度，排除引线或其他标注规则。"
                             "若错位，固定格中心角，保留原图的行数和对齐方式。不要按原图增删数据。"
                             "有可兼容的等权双向成员结构时可在独立目录试排 configure_membership_chords。")
-        if previous and count == previous[0] and overlap + clipped >= max(20, 4 * previous[1], count // 4):
-            return (f"两稿检测到的文字段数量相同，文字相交和裁切合计从 {previous[1]} 增至 {overlap+clipped}。"
-                    "先核对文字内容、输入和画布是否一致。若是相同输入的排版退步，参考上次已评审的代码重新修订。"
-                    "保留确有依据的修改，用 compare_label_layouts 在工作区比较，再渲染和正式评审。")
+        if previous and overlap + clipped >= max(20, 4 * previous[1], count // 4):
+            now = _dominant_print_size(current, count)
+            then = previous[2]
+            comparable = (then and now and then[0] == now[0] and abs(count - previous[0]) <= .05 * previous[0])
+            if comparable and now[1] >= then[1] * 1.15:
+                return (f"纸面尺寸相同，检测到的文字段 {previous[0]} → {count}，"
+                        f"最常见字号 {then[1]:g} → {now[1]:g} pt，文字相交与裁切从 {previous[1]} 增至 "
+                        f"{overlap+clipped}。先核对两稿内容和实际字号。检查入口配置、封装函数显式传参是否"
+                        "覆盖了修改的默认值，及设备是否对字号取整。按实际生效的参数重绘并预检，再送审。")
+            if count == previous[0]:
+                return (f"两稿检测到的文字段数量相同，文字相交和裁切合计从 {previous[1]} 增至 {overlap+clipped}。"
+                        "先核对文字内容、输入和画布是否一致。若是相同输入的排版退步，参考上次已评审的代码重新修订。"
+                        "保留确有依据的修改，用 compare_label_layouts 在工作区比较，再渲染和正式评审。")
         if (not previous and isinstance(capacity, dict) and isinstance(coverage, dict)
                 and coverage.get("link_coordinates_checked") is False and overlap >= 20
                 and type(capacity.get("tight_neighbors_if_one_row")) is int
@@ -488,7 +513,7 @@ class RevisionMemory:
                 return info
         if not previous:
             return ""
-        old, errors = previous
+        old, errors = previous[:2]
         if errors <= overlap + clipped or old - count < 10 or count * 4 > old * 3:
             return ""
         return (f"连续两份生成 PDF 的可检测标签从 {old} 降至 {count}，重叠与裁切合计从 {errors} 降至 "

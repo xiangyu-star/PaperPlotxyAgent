@@ -677,6 +677,9 @@ class OpenAIProvider(LLMProvider):
 
         Automatically uses `/v1/responses` (with `input_image` + transient retry) for
         reasoning models (`gpt-5` / `gpt-6`), or `/v1/chat/completions` otherwise.
+        For a large high-effort review, a first default read timeout combines
+        the remaining two attempts into one longer read of the same request.
+        Short probes, custom timeouts and connection failures keep their limits.
         """
         import time
         from tools.image_utils import encode_image_base64, get_image_mime_type
@@ -733,11 +736,12 @@ class OpenAIProvider(LLMProvider):
 
             last_exc: Exception | None = None
             data: dict | None = None
+            final_long_read = False
             for attempt in range(1, 4):
                 try:
                     self._before_request()
                     resp = _post_with_rate_limit(endpoint, usage=self.usage, json=payload, **req_base)
-                    if resp.status_code in (500, 502, 503, 504) and attempt < 3:
+                    if resp.status_code in (500, 502, 503, 504) and attempt < 3 and not final_long_read:
                         wait_for_retry(2 * attempt, "server_error")
                         continue
                     resp.raise_for_status()
@@ -752,7 +756,14 @@ class OpenAIProvider(LLMProvider):
                     last_exc = e
                     if _connection_interruption(e):
                         raise APIError(f"OpenAI Vision Responses API failed: {e}") from e
-                    if attempt < 3:
+                    if attempt < 3 and not final_long_read:
+                        if (attempt == 1 and isinstance(e, requests.ReadTimeout) and timeout == 180
+                                and len(encoded) >= 3 and self.reasoning_effort in ("high", "xhigh", "max")):
+                            # A non-streaming review can exceed 180 s even when
+                            # the service is healthy. Avoid three identical cutoffs.
+                            # Read allowance: 180 + 300 instead of 3 × 180 seconds.
+                            req_base["timeout"] = (30, 300)
+                            final_long_read = True
                         wait_for_retry(2 * attempt, _transport_label(e))
                         continue
                     raise APIError(f"OpenAI Vision Responses API failed after retries: {e}")

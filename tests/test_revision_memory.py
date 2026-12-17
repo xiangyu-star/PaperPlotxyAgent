@@ -125,6 +125,25 @@ class RevisionRoutingTests(unittest.TestCase):
         self.assertFalse(render(None, 0))
         self.assertFalse(render(2, 0))
 
+    def test_large_type_regression_with_small_text_segmentation_changes_points_to_effective_arguments(self):
+        def result(n, overlap, size, majority, width=185):
+            fit = dict(page_mm=[width, 180], common_label_sizes=[dict(native_pt=size, count=majority)])
+            return dict(ok=True, pdf_preflight={**audit(overlap), "total_labels": n, "print_fit": fit})
+        before = result(205, 8, 5, 155)
+        self.assertFalse(self.memory.preflight_hint(before))
+        text = self.memory.preflight_hint(result(211, 85, 7, 157))
+        self.assertIn("5 → 7 pt", text)
+        self.assertIn("显式传参", text)
+        self.assertIn("205 → 211", text)
+        self.assertFalse(self.memory.snapshot())
+        for after in (result(211, 85, 7, 101), result(211, 85, 7, 157, 235),
+                      result(211, 85, 5, 156), result(211, 85, True, 154), result(211, 11, 7, 158),
+                      result(248, 85, 7, 157), result(211, 85, 7, 231)):
+            with self.subTest(after=after):
+                memory = RevisionMemory()
+                memory.preflight_hint(before)
+                self.assertFalse(memory.preflight_hint(after))
+
     def test_source_padding_is_independent_of_count_driven_sector_positions(self):
         layout = dict(source_arcs=6, matching_source_arcs=6, item_slots=85, matching_item_slots=85,
                       departure_from_180_deg={"combined": -8.4})

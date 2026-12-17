@@ -56,6 +56,50 @@ class OpenAITLSRecoveryTests(unittest.TestCase):
         return OpenAIProvider(api_key="fixture", model=model, base_url="https://provider.invalid/v1",
                               reasoning_effort="high")
 
+    def test_large_review_coalesces_default_read_retries_without_switching_request_or_model(self):
+        provider = self.provider("gpt-6.2-sol")
+        provider.strict_model = True
+        reply = provider_reply(provider.model)
+        reply._content = json.dumps({**reply.json(), "reasoning": {"effort": "high"}}).encode()
+        self.post.side_effect = [requests.ReadTimeout(), reply]
+        images = [(k, self.image) for k in ("reference", "render", "details")]
+        self.assertEqual(provider.analyze_images_prompt(images, "compare"), "ok")
+        first, second = self.post.call_args_list
+        self.assertEqual(first.args, second.args)
+        self.assertEqual(first.kwargs["json"], second.kwargs["json"])
+        self.assertEqual(first.kwargs["timeout"], 180)
+        self.assertEqual(second.kwargs["timeout"], (30, 300))
+        self.assertEqual(provider.usage["verified_responses"], 1)
+        self.assertEqual(provider.usage["total"], 12)
+        self.sleep.assert_called_once_with(2)
+
+    def test_final_long_read_does_not_gain_a_third_attempt_on_failure(self):
+        images = [(k, self.image) for k in ("one", "two", "three")]
+        unavailable = requests.Response()
+        unavailable.status_code = 503
+        unavailable._content = b"unavailable"
+        for final in (requests.ReadTimeout(), requests.ConnectTimeout(), unavailable):
+            with self.subTest(reason=type(final).__name__):
+                self.post.reset_mock()
+                self.sleep.reset_mock()
+                self.post.side_effect = [requests.ReadTimeout(), final]
+                with self.assertRaises(APIError):
+                    self.provider("gpt-6.2-sol").analyze_images_prompt(images, "compare")
+                self.assertEqual(self.post.call_count, 2)
+                self.sleep.assert_called_once_with(2)
+
+    def test_connection_failures_probes_and_custom_limits_do_not_change_vision_timeouts(self):
+        for n, limit, failure in ((1, 180, requests.ReadTimeout), (3, 12, requests.ReadTimeout),
+                                  (4, 180, requests.ConnectTimeout)):
+            with self.subTest(n=n, limit=limit):
+                self.post.reset_mock()
+                self.sleep.reset_mock()
+                self.post.side_effect = [failure(), failure(), provider_reply("gpt-5")]
+                data = [(str(i), self.image) for i in range(n)]
+                self.assertEqual(self.provider("gpt-5").analyze_images_prompt(data, "compare", timeout=limit), "ok")
+                self.assertEqual([c.kwargs["timeout"] for c in self.post.call_args_list], [limit] * 3)
+                self.assertEqual(self.sleep.call_args_list, [call(2), call(4)])
+
     def test_explicit_https_proxy_reaches_only_model_requests_on_both_routes(self):
         proxy = "http://host.docker.internal:8888"
         with patch("providers.openai_provider.os.environ", {"OPENAI_HTTPS_PROXY": proxy}):
