@@ -373,6 +373,12 @@ def _score_label(review):
 def _score_detail(data):
     if "scorecard" in data or "scoring_method" in data:
         if not data.get("ok") or not consistent_rubric(data):
+            card = data.get("scorecard")
+            if isinstance(card, dict) and card.get("status") == "incomplete" and isinstance(card.get("pending"), list):
+                names = {**CHECK_LABELS, "reference_extent": "原图裁切范围"}
+                pending = [names[k] for k in names if k in card["pending"]]
+                if pending:
+                    return "待核实 " + "、".join(pending) + "，不计分"
             return "检查记录不完整或复算不一致，不计分"
         card = data["scorecard"]
         labels = {"fail": "未达标", "minor": "可润色", "na": "不适用"}
@@ -415,7 +421,12 @@ def review_history(root, work):
         if path.name == "local_diagnostics.json":
             note = "仅本地检测，未评分"
         elif data.get("ok") is not True or not consistent_rubric(data):
-            note = "评审无效"
+            card = data.get("scorecard")
+            note = "评审未完成" if isinstance(card, dict) and card.get("pending") else "评审无效"
+            if isinstance(card, dict) and isinstance(card.get("measured_failures"), dict):
+                confirmed = [name for key, name in CHECK_LABELS.items() if key in card["measured_failures"]]
+                if confirmed:
+                    note += " / 已测得 " + "、".join(confirmed)
         else:
             current = {DIMENSIONS.get(str(d.get("category")), "其他")
                        for d in (data.get("blocking_defects") or []) if isinstance(d, dict)}

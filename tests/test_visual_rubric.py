@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 from PIL import Image
 
 from agent.react_tool_agent import visual_issue
-from scripts.blind_summary import CHECK_LABELS, render, visual_status
+from scripts.blind_summary import CHECK_LABELS, render, visual_status, _score_detail
 from tools import visual_rubric as rubric
 from tools.visual_critic import critique_figure_pair, VISUAL_CRITIC_SYSTEM_PROMPT
 from visual_fixtures import review_answer, defect
@@ -35,6 +35,61 @@ class ChecklistTests(unittest.TestCase):
                 self.assertEqual(card["dimension_scores"][category], 67)
                 self.assertEqual(card["overall_score"], 95)
                 self.assertEqual(sum(s < 100 for s in card["dimension_scores"].values()), 1)
+
+    def test_unknown_is_not_a_failure_or_a_repair_instruction(self):
+        answer = review_answer(changes={"reading": "unknown"})
+        del answer["checks"]["hierarchy"]
+        card = self.report(answer, extent="uncertain")
+        self.assertEqual(card["pending"], ["reading", "hierarchy", "reference_extent"])
+        self.assertIsNone(card["overall_score"])
+        self.assertIn("待核实 文字可读性、字号与字形、原图裁切范围", _score_detail({"scorecard": card}))
+        self.assertIsNone(self.report(review_answer(), extent="uncertain")["overall_score"])
+
+    def test_measured_problem_survives_an_unresolved_relationship(self):
+        answer = review_answer(changes={"mapping": "unknown"})
+        card = self.report(answer, audit={"available": True, "collision_count": 23})
+        self.assertEqual(card["status"], "incomplete")
+        self.assertEqual(card["pending_evidence"], {"layers": answer["evidence"]["layers"]})
+        self.assertEqual(card["measured_failures"], {"overlap": ["pdf_text_collision"]})
+        self.assertEqual(card["pending"], ["mapping"])
+        self.assertNotIn("satisfied", card)
+        self.assertIsNone(card["overall_score"])
+        self.assertIn("Missing row-level evidence alone", VISUAL_CRITIC_SYSTEM_PROMPT)
+
+    def test_retry_independent_of_round_and_duplicate_keys_do_not_erase_a_finding(self):
+        provider = Mock()
+        original = json.dumps(review_answer())
+        provider.analyze_images_prompt.side_effect = [original, original, original.replace(
+            '"marks": "met"', '"marks": "fail", "marks": "met"')]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            im = root / "plot.png"
+            Image.new("RGB", (200, 165), "white").save(im)
+            reports = [critique_figure_pair(provider, im, im, root, i) for i in (1, 2, 3)]
+        prompts = [call.kwargs["user_prompt"] for call in provider.analyze_images_prompt.call_args_list]
+        self.assertEqual(len(set(prompts)), 1)
+        self.assertEqual([r["overall_score"] for r in reports], [100, 100, None])
+        self.assertEqual([r["round_index"] for r in reports], [1, 2, 3])
+
+    def test_local_text_blocker_is_added_only_for_unreported_checks(self):
+        provider = Mock()
+        provider.analyze_images_prompt.return_value = json.dumps(review_answer(
+            changes={"overlap": "fail"}, blocking_defects=[defect("overlap")]))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            im = root / "plot.png"
+            Image.new("RGB", (200, 165), "white").save(im)
+            im.with_suffix(".pdf").touch()
+            for n in (0, 1):
+                audit = {"available": True, "collision_count": 1, "clipped_count": n}
+                with patch("tools.visual_critic.audit_pdf_text_collisions", return_value=audit), \
+                        patch("tools.visual_critic.render_text_collision_grid", return_value=None):
+                    result = critique_figure_pair(provider, im, im, root, n + 1)
+                self.assertEqual(len(result["blocking_defects"]), n + 1)
+                if n:
+                    self.assertEqual(result["blocking_defects"][0]["measured_checks"], ["clipping"])
+                self.assertEqual(result["scorecard"]["failed"], ["overlap", "clipping"][:1+n])
+                self.assertTrue(rubric.consistent(result))
 
     def test_free_points_priority_and_order_cannot_change_evaluated_findings(self):
         answer = review_answer(changes={"roles": "fail", "placement": "fail", "strokes": "minor"},

@@ -2173,9 +2173,10 @@ def build_default_registry(
             comparison["active_baseline_content"] = _pdf_content_digest(paths[0])
         return comparison
 
-    # Only one in-memory entry, scoped to this registry and case. Do not hydrate
-    # provider feedback from arbitrary JSON a plotting script may have written.
+    # Keep only in-process evidence. Never read a verdict back from a file a job
+    # script may have written. Previous rejections cannot confer approval.
     latest_visual = {}
+    recent_rejections = []
     # One source query per render, even if the planner switches output paths,
     # refreshes PDF metadata, or restores an older image.
     table_reviews = set()
@@ -2255,12 +2256,13 @@ def build_default_registry(
             witness["source_file"] = table_check["source"]
         key = None
         rasters = registry.resume_images | registry.image_downloads
+        paired = bool(registry.active_work is not None and registry.plot_calls.paired_exclusions(registry.active_work))
         if registry.active_work is not None and all(path.is_file() for path in assets):
             page_versions = tuple((p, page, p.stat().st_mtime_ns) for p, page in inspected_pdf_pages if p.is_file())
             raster_versions = tuple((p, digest, p.stat().st_mtime_ns) for p, digest in rasters.items()
                                     if p.is_relative_to(registry.active_work) and p.is_file())
             key = (registry.active_work.resolve(), figure_context, published_geometry, out_p, page_versions, raster_versions,
-                   json.dumps(witness, sort_keys=True),
+                   paired, json.dumps(witness, sort_keys=True),
                    tuple((path, hashlib.sha256(path.read_bytes()).digest()) for path in assets))
             cached = latest_visual.get("key")
             if cached and not matches_review_inputs(gen_p.parent.parent, latest_visual["review"]):
@@ -2290,6 +2292,24 @@ def build_default_registry(
                             "next_action": "The PNG, rendered PDF pages and text match the rejected drawing. "
                                            "Verify the active branch, units and defaults. Measure a changed "
                                            "render before requesting another review. No new verdict."}
+            if not witness and cached != key:
+                # Returning from B to a rejected A must not become a fresh draw
+                # from the judge. Require the original input and receipt too.
+                for entry in reversed(recent_rejections):
+                    old, prior = entry["key"], entry["review"]
+                    if (old[:-1] != key[:-1] or old[-1][::2] != key[-1][::2] or old[-1][1][0] != assets[1]
+                            or not matches_review_inputs(gen_p.parent.parent, prior)):
+                        continue
+                    receipt = entry["receipt"]
+                    if (not receipt.is_file() or hashlib.sha256(receipt.read_bytes()).digest() != entry["digest"]
+                            or (old != key and (not prior.get("reviewed_pdf_content")
+                                or _pdf_content_digest(assets[1]) != prior["reviewed_pdf_content"]))):
+                        continue
+                    latest_visual.clear()
+                    latest_visual.update(entry)
+                    return {**prior, "reused_review": True, "unchanged_render": True,
+                            "next_action": "This exact rejected drawing was reviewed earlier. Recheck the "
+                                           "reported locations and active settings. No new verdict."}
             if witness:
                 table_candidate = (key[0], key[-1][0][1], _pdf_content_digest(assets[1]), key[-1][2][1])
                 if not prior.get("blocking_defects") or table_candidate in table_reviews:
@@ -2314,8 +2334,7 @@ def build_default_registry(
                 **({"raster_sources": rasters} if rasters else {}),
                 figure_context=figure_context,
                 published_geometry=published_geometry,
-                **({"paired_exclusions": True} if registry.active_work is not None
-                   and registry.plot_calls.paired_exclusions(registry.active_work) else {}),
+                **({"paired_exclusions": True} if paired else {}),
                 **({"table_witness": witness} if witness else {}),
             )
 
@@ -2337,6 +2356,12 @@ def build_default_registry(
                                  digest=hashlib.sha256(receipt.read_bytes()).digest())
             if gen_p == _active_case() / "package" / PREVIEW_PNG:
                 latest_visual["text_baseline"] = TextBaseline.capture(gen_p.parent.parent, review)
+            if witness or review.get("verdict") == "PASS":
+                recent_rejections.clear()
+            elif (review.get("verdict") == "NEEDS_REFINEMENT" and review.get("blocking_defects")
+                  and review.get("visual_candidate") and consistent_rubric(review)):
+                recent_rejections.append(dict(latest_visual))
+                del recent_rejections[:-8]
             if table_candidate:
                 table_reviews.add(table_candidate)
             # A finite, local type comparison follows the independent review.
@@ -4241,8 +4266,15 @@ class ReActToolAgent:
                             failed_edit = None
                         budget.review_unavailable = not isinstance(outcome, dict) or not outcome.get("ok")
                         if isinstance(outcome, dict) and outcome.get("invalid_review_fields"):
-                            guidance += ("评审记录有缺项，尚未形成有效结论。保留当前画面，先核实缺少的证据，"
-                                         "再对同一稿复核。不要因回执格式或未计分而改动图形。")
+                            card = outcome.get("scorecard")
+                            measured = card.get("measured_failures") if isinstance(card, dict) else None
+                            if measured:
+                                guidance += ("评审尚未计分，但本地检测已确认以下问题，"
+                                             + "、".join(measured) + "。先检查这些位置并修复实测问题，"
+                                             "核实其余待确认的证据再复评。不要仅因缺少分数而重画或重复送评。")
+                            else:
+                                guidance += ("尚未形成有效评分。保留当前画面，先核实缺少的证据，"
+                                             "再对同一稿复核。不要因回执格式或未计分而改动图形。")
                     if isinstance(outcome, dict) and outcome.get("failure_kind") == "provider_error":
                         guidance += ("视觉服务未完成评审。先检查本地的文字、裁切、方向和色块位置诊断。"
                                     "不要凭单一指标修改数据或反复提交相同图片，恢复后仍须正式复核。")

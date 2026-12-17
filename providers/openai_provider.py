@@ -1,10 +1,12 @@
 import errno
+import hashlib
 import json
 import os
 import re
 import random
 import ssl
 import time
+import uuid
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 
@@ -684,6 +686,7 @@ class OpenAIProvider(LLMProvider):
         import time
         from tools.image_utils import encode_image_base64, get_image_mime_type
 
+        self.last_visual_call = None
         encoded: list[tuple[str, str, str]] = []
         for label, raw_path in image_paths:
             p = Path(raw_path).resolve()
@@ -776,6 +779,16 @@ class OpenAIProvider(LLMProvider):
 
             if data is None:
                 raise APIError(f"OpenAI Vision Responses API returned no data: {last_exc}")
+            # Fingerprint the actual instructions and encoded images after resizing.
+            # No credentials, URLs, local paths or request IDs are recorded verbatim.
+            self.last_visual_call = {
+                "invocation": uuid.uuid4().hex,
+                "input_sha256": hashlib.sha256(json.dumps(
+                    payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest(),
+                "profile_verified": self.strict_model,
+            }
+            if isinstance(data.get("id"), str) and data["id"].strip():
+                self.last_visual_call["response_id_sha256"] = hashlib.sha256(data["id"].encode()).hexdigest()
             text_parts: list[str] = []
             for item in data.get("output") or []:
                 if item.get("type") == "message":

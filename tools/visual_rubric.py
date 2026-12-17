@@ -13,13 +13,13 @@ METHOD = "visual-checklist-1"
 GROUPS = {
     "layout": ("global_orientation_and_geometry", {
         "scope": "All requested panels, boundaries and their arrangement are present.",
-        "direction": "Orientation, relative positions and ordering rules agree.",
+        "direction": "Panel orientation, group positions and ordering rules agree.",
         "body": "Body size, aspect and margins preserve the reference hierarchy at equal width.",
     }),
     "layers": ("tracks_and_layers_hierarchy", {
         "marks": "The required data marks and visual encoding are present.",
         "stacking": "Layer order, grouping and foreground/background relationships are intact.",
-        "mapping": "Visible membership, endpoints or mark placement follow the supported data rules.",
+        "mapping": "Visible marks attach to the intended categories, axes, bands or endpoints.",
     }),
     "color": ("color_palette_and_opacity", {
         "roles": "Classes and signs retain their color roles, checked on isolated marks.",
@@ -76,7 +76,20 @@ can still decode the plot, hierarchy and associations without ambiguity. Both sa
 "fail" requires an observable departure affecting interpretation, legibility, layout or an explicit constraint.
 For a confirmed text collision use overlap, for truncation use clipping. Do not fail reading a second time
 unless a separate problem exists. A changed number of observations alone cannot fail a check.
+Use the most specific check for a single cause. A reversed numerical axis belongs to scales;
+an otherwise unchanged category with its hue swapped belongs to roles. Do not count the same
+problem again under direction, mapping or keys. A legend belongs to keys, an independently
+misplaced callout to placement and an incorrect sign or significance convention to notation.
+For mapping, inspect observable relationships at representative locations. For example, check
+that bars land on the correct categories or that links end at the intended tracks. Use any
+supplied measurements of assignments. Describe what was inspected. A visible misattachment or
+a verified assignment conflict is a failure. A visual check does not certify every plotted
+identity, the original records or the statistical analysis. Missing row-level evidence alone
+does not make the visible relationship unknown. If the relationship itself cannot be inspected,
+report unknown and explain what view or measurement would resolve it.
 "na" is only for a feature absent on BOTH figures, and only for: """ + ", ".join(sorted(OPTIONAL)) + """.
+Use na consistently for absent features, e.g. no transparency or overprinting on either side
+means opacity is na. If neither side has statistical or signed notation, notation is na.
 Use "unknown" if evidence is genuinely insufficient to judge a required check. Do not infer absence
 from a cut-off source or classify missing required features as na. Review only visible encoding;
 do not require raw research data to assess the appearance of a reconstructed chart."""
@@ -91,12 +104,14 @@ def findings(answer):
     checks = answer.get("checks")
     evidence = answer.get("evidence")
     errors, defects = [], []
-    if not isinstance(checks, dict) or checks.keys() != CATEGORY.keys():
+    if not isinstance(checks, dict) or checks.keys() - CATEGORY.keys():
         errors.append("checks")
-    if not isinstance(evidence, dict) or evidence.keys() != GROUPS.keys():
+    if not isinstance(evidence, dict) or evidence.keys() - GROUPS.keys():
         errors.append("evidence")
     if errors:
         return [], errors
+    errors.extend("missing." + k for k in CATEGORY if k not in checks)
+    errors.extend("evidence." + k for k in GROUPS if k not in evidence)
     for key, state in checks.items():
         if state not in STATES or (state == "na" and key not in OPTIONAL):
             errors.append("checks." + key)
@@ -130,38 +145,29 @@ def _fraction(met, count):
 
 def assess(answer, blockers, audit, extent, invalid):
     """Count one finding at most once per criterion. Measurements can veto a model 'met'."""
-    if invalid:
-        return {"method": METHOD, "status": "incomplete", "overall_score": None, "dimension_scores": {}}
+    if invalid or extent not in ("complete", "incomplete", "unavailable"):
+        unresolved = {s.split(".", 1)[-1] for s in invalid
+                      if s.startswith(("unresolved.", "missing.", "checks.", "missing_finding."))}
+        pending = [k for k in CATEGORY if k in unresolved]
+        if extent not in ("complete", "incomplete", "unavailable"):
+            pending.append("reference_extent")
+        # Do not erase a verified defect just because a different question is unresolved.
+        # Keep only the relevant group notes, never arbitrary fields from a malformed reply.
+        notes = answer.get("evidence")
+        relevant = {group: notes[group] for group, (_, keys) in GROUPS.items()
+                    if isinstance(notes, dict) and _text(notes.get(group)) and (
+                        any(k in pending for k in keys) or (group == "layout" and "reference_extent" in pending))}
+        measured = _measured_failures(blockers, audit, extent)
+        return {"method": METHOD, "status": "incomplete", "overall_score": None, "dimension_scores": {},
+                "pending": pending, "pending_evidence": relevant, "measured_failures": measured}
     decisions = {key: answer["checks"][key] for key in CATEGORY}
-    overrides = {}
-
-    def fail(key, reason):
-        decisions[key] = "fail"
-        if reason not in overrides.setdefault(key, []):
-            overrides[key].append(reason)
-
     for defect in blockers:
         key = defect.get("criterion")
         if key in CATEGORY:
             decisions[key] = "fail"
-        kind = defect.get("id")
-        if kind == "V_RADIAL_BANDS":
-            if "names" in defect.get("roles", []):
-                fail("attachment", kind)
-            if "marks" in defect.get("roles", []):
-                fail("placement", kind)
-        elif kind == "V_RING_GEOMETRY":
-            fail("body", kind)
-    if extent in ("incomplete", "uncertain"):
-        fail("scope", "reference_extent")
-    if audit.get("available"):
-        if audit.get("collision_count", 0):
-            fail("overlap", "pdf_text_collision")
-        if audit.get("clipped_count", 0):
-            fail("clipping", "pdf_text_clipping")
-        ink = audit.get("radial_capacity", {}).get("ink", {})
-        if ink.get("available") and ink.get("contact_count", 0):
-            fail("overlap", "pdf_ink_contact")
+    overrides = _measured_failures(blockers, audit, extent)
+    for key in overrides:
+        decisions[key] = "fail"
     scores = {}
     for name, questions in GROUPS.values():
         counts = Counter(decisions[k] for k in questions)
@@ -179,6 +185,35 @@ def assess(answer, blockers, audit, extent, invalid):
     }
 
 
+def _measured_failures(blockers, audit, extent):
+    overrides = {}
+
+    def fail(key, reason):
+        if reason not in overrides.setdefault(key, []):
+            overrides[key].append(reason)
+
+    for defect in blockers:
+        kind = defect.get("id")
+        if kind == "V_RADIAL_BANDS":
+            if "names" in defect.get("roles", []):
+                fail("attachment", kind)
+            if "marks" in defect.get("roles", []):
+                fail("placement", kind)
+        elif kind == "V_RING_GEOMETRY":
+            fail("body", kind)
+    if extent == "incomplete":
+        fail("scope", "reference_extent")
+    if audit.get("available"):
+        if audit.get("collision_count", 0):
+            fail("overlap", "pdf_text_collision")
+        if audit.get("clipped_count", 0):
+            fail("clipping", "pdf_text_clipping")
+        ink = audit.get("radial_capacity", {}).get("ink", {})
+        if ink.get("available") and ink.get("contact_count", 0):
+            fail("overlap", "pdf_ink_contact")
+    return overrides
+
+
 def consistent(review):
     """Cross-check new receipts at handoff. Never rescore historical receipts from missing evidence."""
     if "scorecard" not in review:
@@ -194,9 +229,11 @@ def consistent(review):
                for d in blockers if "criterion" not in d):
             return False
         _, errors = findings({**card, "blocking_defects": visual})
-        if errors:
+        if errors or review.get("invalid_review_fields") or review.get("ok") is not True:
             return False
         recalculated = assess(card, blockers, review["text_collision_audit"], review["reference_extent"], [])
+        if recalculated.get("status") != "assessed":
+            return False
         passed = not recalculated["failed"] and not blockers
         return (recalculated == card and review["overall_score"] == card["overall_score"]
                 and review["dimension_scores"] == card["dimension_scores"]

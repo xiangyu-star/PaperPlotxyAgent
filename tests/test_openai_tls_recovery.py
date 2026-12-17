@@ -56,6 +56,32 @@ class OpenAITLSRecoveryTests(unittest.TestCase):
         return OpenAIProvider(api_key="fixture", model=model, base_url="https://provider.invalid/v1",
                               reasoning_effort="high")
 
+    def test_visual_call_identity_traces_actual_payload_without_revealing_it(self):
+        provider = self.provider("gpt-6.2-sol")
+        provider.strict_model = True
+        reply = provider_reply(provider.model)
+        reply._content = json.dumps({**reply.json(), "reasoning": {"effort": "high"},
+                                     "id": "sensitive-response-id"}).encode()
+        self.post.return_value = reply
+        calls = []
+        for prompt in ("compare", "compare", "contrast", "contrast"):
+            if len(calls) == 3:
+                Image.new("RGB", (8, 8), "red").save(self.image)
+            self.assertEqual(provider.analyze_images_prompt([("x", self.image)], prompt), "ok")
+            trace = provider.last_visual_call
+            self.assertTrue(trace["profile_verified"])
+            self.assertEqual(set(trace), {"input_sha256", "profile_verified", "invocation", "response_id_sha256"})
+            self.assertNotIn("sensitive", json.dumps(trace))
+            self.assertNotIn(prompt, json.dumps(trace))
+            calls.append(trace)
+        self.assertEqual(len({v["invocation"] for v in calls}), 4)
+        self.assertEqual(len({v["input_sha256"] for v in calls}), 3)
+        self.assertEqual(len({v["response_id_sha256"] for v in calls}), 1)
+        self.post.return_value = provider_reply("different-profile")
+        with self.assertRaises(APIError):
+            provider.analyze_images_prompt([("x", self.image)], "compare")
+        self.assertIsNone(provider.last_visual_call)
+
     def test_large_review_coalesces_default_read_retries_without_switching_request_or_model(self):
         provider = self.provider("gpt-6.2-sol")
         provider.strict_model = True

@@ -552,7 +552,8 @@ class StepBudget:
         # This consumes the existing single spare window, never a pass.
         ink_blocked = (unseen_render and all(candidate) and not sum(current)
                        and radial_ink_count(audit)
-                       and any(isinstance(d, dict) and d.get("category") == "labels_and_typography"
+                       and any(isinstance(d, dict) and (d.get("category") == "labels_and_typography"
+                                                       or d.get("criterion") == "overlap")
                                for d in defects))
         if ink_blocked:
             self._progress_reason = "reviewed_glyph_repair"

@@ -490,6 +490,68 @@ class CandidateTests(unittest.TestCase):
         self.assertEqual(visual_issue(self.package), STALE_VISUAL_REVIEW)
         self.assertFalse(matches_review_inputs(self.package, {"visual_candidate": {}}))
 
+    def test_changed_measured_export_invalidates_the_review_even_if_the_image_is_identical(self):
+        from agent.react_tool_agent import STALE_VISUAL_REVIEW, visual_issue
+
+        output = self.package / "example_output/preview.links.tsv"
+        output.write_bytes(b"item\tsource\tsign\nFirst\tGroup\t1\nSecond\tGroup\t-1\n")
+        folder, receipt = self.review(1, collisions=0)
+        receipt.update(convergence_status="PASSED", blocking_defects=[])
+        receipt["text_collision_audit"]["membership_coverage"] = {"input_signed_links": 2}
+        receipt.update(archive_candidate(self.package, folder, receipt))
+        (folder / "critique_round_1.json").write_text(json.dumps(receipt))
+        self.assertIn("output_evidence_sha256", receipt["visual_candidate"])
+        self.assertNotIn("First", json.dumps(receipt))
+        self.assertEqual(visual_issue(self.package), "")
+        original = output.read_bytes()
+        output.write_bytes(original.replace(b"\t1\n", b"\t-1\n"))
+        self.assertEqual(visual_issue(self.package), STALE_VISUAL_REVIEW)
+        output.write_bytes(original)
+        self.assertEqual(visual_issue(self.package), "")
+        output.unlink()
+        self.assertEqual(visual_issue(self.package), STALE_VISUAL_REVIEW)
+
+    @patch("agent.react_tool_agent.critique_figure_pair")
+    def test_reverting_to_a_recent_rejection_cannot_buy_another_verdict(self, critique):
+        root = self.case.parents[1]
+        skill = root / ".agents/skills/paper-figure-reproduction-backend"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").touch()
+        grid = build_default_registry(root, provider=Mock())
+        grid.active_work = self.case / "_work"
+        grid.active_work.mkdir(exist_ok=True)
+
+        def issue(**kw):
+            index = kw["round_index"]
+            folder, result = self.review(index)
+            result.update(verdict="NEEDS_REFINEMENT", blocking_defects=[{"id": "A"}],
+                          reference_extent="complete", convergence_status="REFINING")
+            result.update(archive_candidate(self.package, folder, result))
+            (folder / f"critique_round_{index}.json").write_text(json.dumps(result))
+            return result
+
+        def submit(color):
+            (self.package / self.png).write_bytes(color)
+            return json.loads(grid.execute("visual_critique_figures", {
+                "generated_image": str(self.package / self.png), "reference_image": str(self.package / self.ref),
+                "output_dir": str(self.audit)}))
+
+        critique.side_effect = issue
+        with patch("agent.react_tool_agent._pdf_content_digest", return_value="pdf"):
+            self.assertEqual(submit(b"A")["round_index"], 1)
+            self.assertEqual(submit(b"B")["round_index"], 2)
+            returned = submit(b"A")
+            self.assertTrue(returned["reused_review"])
+            self.assertTrue(returned["unchanged_render"])
+            self.assertEqual(returned["round_index"], 1)
+            self.assertEqual(critique.call_count, 2)
+            self.assertFalse((self.audit / "round_3").exists())
+            (self.audit / "round_2/critique_round_2.json").write_text("altered")
+            self.assertEqual(submit(b"B")["round_index"], 3)
+            self.table.write_bytes(b"new data")
+            self.assertEqual(submit(b"A")["round_index"], 4)
+            self.assertEqual(critique.call_count, 4)
+
     def test_invalid_reviews_paths_or_incomplete_copies_do_not_publish(self):
         folder, record = self.review(1)
         for field in ({"ok": False}, {"reused_review": True}, {"round_index": 2},

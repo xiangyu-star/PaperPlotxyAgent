@@ -243,6 +243,14 @@ class RenderSources:
         return []
 
 
+def _output_evidence(package: Path) -> str:
+    """Bind membership measurements to the same bounded, readable output tables."""
+    from tools.layer_evidence import _tables
+    folder = package / "example_output"
+    hashes = {name: _digest(folder / name, 1 << 20)[0] for name, _, _ in _tables(folder)}
+    return hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest()
+
+
 def matches_review_inputs(package: Path, review: dict) -> bool:
     """A captured input revision must still match for this review to be reused.
 
@@ -257,6 +265,8 @@ def matches_review_inputs(package: Path, review: dict) -> bool:
         return False
     try:
         package = package.absolute()
+        if "output_evidence_sha256" in candidate and _output_evidence(package) != candidate["output_evidence_sha256"]:
+            return False
         if "helper_sha256" in candidate:
             scripts = _scripts(package)
             helpers = {k: _digest(package / k, 4 << 20)[0] for k in scripts - _ENTRIES}
@@ -446,6 +456,9 @@ def archive_candidate(package: Path, round_dir: Path, review: dict) -> dict:
             return {}
         scripts = _scripts(package)
         inputs = _inputs(package / "example_input")
+        audit = review.get("text_collision_audit")
+        evidence = (_output_evidence(package) if isinstance(audit, dict) and audit.get("membership_coverage")
+                    else None)
         saved, remaining = {}, _LIMIT
         with tempfile.TemporaryDirectory(dir=round_dir, prefix=".save-") as scratch:
             staged = Path(scratch) / "candidate"
@@ -463,6 +476,8 @@ def archive_candidate(package: Path, round_dir: Path, review: dict) -> dict:
             staged.rename(dest)
         info = {"round": index, "input_sha256": inputs, "path": f"_work/visual_audit/round_{index}/candidate",
                 "helper_sha256": {k: saved[k] for k in sorted(scripts - _ENTRIES)}}
+        if evidence:
+            info["output_evidence_sha256"] = evidence
         try:
             info.update(_previous(round_dir.parent, index, record))
         except (OSError, ValueError, RuntimeError):

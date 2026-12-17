@@ -514,30 +514,36 @@ def build_visual_diff_artifacts(
 
 
 def _parse_json_lenient(raw_text: str) -> dict[str, Any]:
-    text = raw_text.strip()
+    # Duplicate JSON keys otherwise let the last answer silently erase the first.
+    def unique(pairs):
+        if len(dict(pairs)) != len(pairs):
+            raise ValueError("repeated review field")
+        return dict(pairs)
+
+    text = raw_text.strip() if isinstance(raw_text, str) else ""
     m = re.search(r"```(?:json)?\s*([\s\S]*?)```", text)
     if m:
         text = m.group(1).strip()
     try:
-        obj = json.loads(text)
+        obj = json.loads(text, object_pairs_hook=unique)
         if isinstance(obj, dict):
             return obj
-    except ValueError:
+    except (ValueError, RecursionError):
         pass
     first = text.find("{")
     last = text.rfind("}")
     if first >= 0 and last > first:
         try:
-            obj = json.loads(text[first : last + 1])
+            obj = json.loads(text[first : last + 1], object_pairs_hook=unique)
             if isinstance(obj, dict):
                 return obj
-        except ValueError:
+        except (ValueError, RecursionError):
             pass
     return {
         "verdict": "NEEDS_REFINEMENT",
-        "overall_score": 0,
+        "overall_score": None,
         "parse_error": True,
-        "raw_response": raw_text[:3000],
+        "raw_response": text[:3000],
         "blocking_defects": [],
     }
 
@@ -649,7 +655,6 @@ def critique_figure_pair(
         # Keep all measured defects, omit untested move proposals for this row.
         text_audit_summary.pop("individual_move_candidates_right_down_pt", None)
     user_prompt = (
-        f"Visual QA Round: {round_index}\n"
         f"Figure Context: {figure_context or 'Scientific figure reproduction'}\n"
         "Inspect any orientation candidate against axis origins and labels. Check placement in code. "
         "Do not mirror text, rasterize a fix or reverse the data to match a diagnostic. "
@@ -1078,25 +1083,33 @@ def critique_figure_pair(
 
     critique = _parse_json_lenient(raw_response)
     blocking, invalid = rubric.findings(critique)
-    if invalid:
+    extent = critique.get("reference_extent") if context else "unavailable"
+    if context.get("boundary_words"):
+        extent = "incomplete"
+    if context and extent not in ("complete", "incomplete"):
+        extent = "uncertain"
+        invalid.append("unresolved.reference_extent")
+    if invalid and all(s.startswith("unresolved.") for s in invalid):
+        blocking.append({"id": "V_UNRESOLVED_EVIDENCE", "category": "review",
+                         "fix_instruction": "Check the missing evidence before another comparison. "
+                                            "Do not edit graphics merely because an observation is uncertain. "
+                                            "Independently measured defects still apply. Verify: "
+                                            + ", ".join(s.split(".", 1)[1] for s in invalid)})
+    elif invalid:
         blocking.append({"id": "V_INVALID_REVIEW", "category": "review",
                          "fix_instruction": "Incomplete or malformed review. Retry without changing "
                                             "the plot on that basis. Check fields: " + ", ".join(invalid)})
-    extent = critique.get("reference_extent") if context else "unavailable"
-    if context.get("boundary_words"):
-        # A high global score must not conceal partial words in a pixel-verified crop.
-        extent = "incomplete"
     if context and extent != "complete":
-        if extent != "incomplete":
-            extent = "uncertain"
         blocking.insert(0, {
             "id": "V_REFERENCE_EXTENT", "priority": "high", "region": "source_context.png",
             "category": "reference_extent",
             "reference_observation": "Check all margins against the full published figure.",
             "generated_observation": f"Reference crop is {extent}.",
-            "fix_instruction": "Inspect the source at the reported crop coordinates. Include all "
-                               "required titles, labels and panels, exclude neighboring content. "
-                               "Update the reference and plot together, then repeat review.",
+            "fix_instruction": ("Verify the original panel boundaries before editing either figure."
+                                if extent == "uncertain" else
+                                "Inspect the source at the reported crop coordinates. Include all "
+                                "required titles, labels and panels, exclude neighboring content. "
+                                "Update the reference and plot together, then repeat review."),
         })
     col_cnt = int(text_audit.get("collision_count", 0) or 0)
     clip_cnt = int(text_audit.get("clipped_count", 0) or 0)
@@ -1104,17 +1117,17 @@ def critique_figure_pair(
     contact = int(ink.get("contact_count", 0) or 0) if ink.get("available") else 0
     has_text_fail = bool(text_audit.get("available")) and (col_cnt > 0 or clip_cnt > 0 or contact > 0)
     if has_text_fail:
-        already_flagged = any(
-            d.get("category") in {"labels_and_typography", "annotations_and_significance"}
-            and any(k in json.dumps(d, ensure_ascii=False).lower() for k in ("overlap", "collid", "clip", "重叠", "裁切"))
-            for d in blocking
-            if isinstance(d, dict)
-        )
-        if not already_flagged:
+        # Keep the measured evidence even if the reviewer already identified it.
+        # Different languages or different numbers of locations must not create
+        # extra repair requests for the same check.
+        measured = {k for k, n in (("overlap", col_cnt or contact), ("clipping", clip_cnt)) if n}
+        missing = measured.difference(d.get("criterion") for d in blocking)
+        if missing:
             blocking.insert(
                 0,
                 {
                     "id": "V_TEXT_OVERLAP",
+                    "measured_checks": sorted(missing),
                     "priority": "high",
                     "region": "Zoomed T1–T4 text collision regions (see text_collision_grid.png)",
                     "category": "labels_and_typography",
@@ -1167,7 +1180,9 @@ def critique_figure_pair(
         artifacts_out["source_context"] = context["context"]
     vision_model = getattr(provider, "model", None)
     effort = getattr(provider, "reasoning_effort", None)
+    call = getattr(provider, "last_visual_call", None)
     result = {
+        **({"visual_call": call} if isinstance(call, dict) else {}),
         "reference_extent": extent,
         "scoring_method": rubric.METHOD,
         "scorecard": card,
