@@ -17,6 +17,7 @@ if not __package__:  # Also support python scripts/blind_summary.py from any dir
 from agent.revision_memory import radial_ink_count
 from tools.table_witness import current_witness
 from tools.visual_candidates import matches_review_inputs
+from tools.visual_rubric import consistent as consistent_rubric
 
 STAGES = ("stage1_discovery", "stage2_reconstruction", "stage3_manuals", "stage4_audit_release")
 LABELS = ("来源", "绘图", "手册", "交付")
@@ -144,7 +145,7 @@ def visual_status(job, review):
     """Do not conflate a render verdict with data fidelity or ZIP integrity."""
     if not review:
         return "未评审", "—"
-    if review.get("ok") is not True:
+    if review.get("ok") is not True or not consistent_rubric(review):
         return "评审异常", "—"
     audit = review.get("text_collision_audit")
     if not isinstance(audit, dict):
@@ -348,11 +349,61 @@ def _review_counts(data, audit):
     return notes
 
 
+CHECK_LABELS = {
+    "scope": "面板范围", "direction": "方向与顺序", "body": "图身比例",
+    "marks": "图形元素", "stacking": "图层关系", "mapping": "数据映射",
+    "roles": "分组色义", "contrast": "对比度", "opacity": "透明度",
+    "reading": "文字可读性", "hierarchy": "字号与字形", "attachment": "文字归属与行数",
+    "keys": "图例", "placement": "标记归属", "notation": "符号含义",
+    "scales": "尺度与方向", "ticks": "刻度与单位", "strokes": "边界与线宽",
+    "overlap": "文字相交", "clipping": "裁切", "extras": "多余元素",
+}
+
+
+def _score_label(review):
+    if "scorecard" in review or "scoring_method" in review:
+        if not review.get("ok") or not consistent_rubric(review):
+            return "待复核"
+        card = review["scorecard"]
+        return f'{card["satisfied"]}/{card["applicable"]} 项'
+    value = review.get("overall_score")
+    return str(value) if type(value) in (int, float) and 0 <= value <= 100 else "—"
+
+
+def _score_detail(data):
+    if "scorecard" in data or "scoring_method" in data:
+        if not data.get("ok") or not consistent_rubric(data):
+            return "检查记录不完整或复算不一致，不计分"
+        card = data["scorecard"]
+        labels = {"fail": "未达标", "minor": "可润色", "na": "不适用"}
+        lines = ["达标 " + _score_label(data)]
+        for state, label in labels.items():
+            keys = [name for k, name in CHECK_LABELS.items() if card["effective_checks"][k] == state]
+            if keys:
+                lines.append(label + " " + "、".join(keys))
+        return " / ".join(lines)
+    # A historical judgment has no individual checklist answers. Keep its original floors.
+    thresholds = data.get("acceptance_thresholds")
+    scores = data.get("dimension_scores")
+    if not isinstance(thresholds, dict) or not isinstance(scores, dict):
+        return ""
+    floors = thresholds.get("dimensions")
+    if not isinstance(floors, dict):
+        return ""
+    out = []
+    for key, name in DIMENSIONS.items():
+        score, floor = scores.get(key), floors.get(key)
+        if all(type(v) in (float, int) and 0 <= v <= 100 for v in (score, floor)) and score < floor:
+            out.append(f"{name} {score}＜{floor}")
+    return "原评分 " + _score_label(data) + (" / 未达门槛 " + "、".join(out) if out else "")
+
+
 def review_history(root, work):
     """Keep failed calls distinct from scored reviews. Categories are not proof of repair."""
     paths = reviews(work) + list(work.glob("visual_audit/round_*/local_diagnostics.json"))
     previous = None
     last_reference = None
+    last_png = None
     rows = []
     for path in sorted(paths, key=lambda p: p.stat().st_mtime_ns):
         data = read(path)
@@ -363,7 +414,7 @@ def review_history(root, work):
             label += "　" + perimeter
         if path.name == "local_diagnostics.json":
             note = "仅本地检测，未评分"
-        elif data.get("ok") is not True:
+        elif data.get("ok") is not True or not consistent_rubric(data):
             note = "评审无效"
         else:
             current = {DIMENSIONS.get(str(d.get("category")), "其他")
@@ -371,6 +422,11 @@ def review_history(root, work):
             note = "本轮报告 " + ("、".join(sorted(current)) or "无阻断项")
             files = data.get("reviewed_files")
             reference = files.get("figure_ref/original_figure.png") if isinstance(files, dict) else None
+            png = files.get("example_output/preview.png") if isinstance(files, dict) else None
+            if (png == last_png and reference == last_reference
+                    and all(isinstance(v, str) and re.fullmatch("[0-9a-f]{64}", v) for v in (png, reference))):
+                note += " / 两张 PNG 与上轮相同，分数变化不能证明画面改进"
+            last_png = png
             if previous is not None and reference and reference == last_reference:
                 for title, names in [("再次出现", current & previous), ("新增", current - previous),
                                      ("本轮未报", previous - current)]:
@@ -380,6 +436,8 @@ def review_history(root, work):
                 note += " / 参考图已变更"
             last_reference = reference
             previous = current
+        if detail := _score_detail(data):
+            note += " / " + detail
         if data.get("vision_route") == "official_fallback":
             note += " / 备用线路"
         audit = data.get("text_collision_audit")
@@ -511,7 +569,7 @@ def _summary(case):
     packed, verified = release_checks(job, handoff, result)
     milestones = dict(zip(MILESTONES, (rendered, visual in ("待修正", "视觉通过"),
                                        visual == "视觉通过", packed, verified)))
-    scores = [item.get("overall_score", "—") for item in sorted(rounds, key=lambda item: item.get("round_index", 0))]
+    scores = [_score_label(item) for item in sorted(rounds, key=lambda item: item.get("round_index", 0))]
     attempts = sum(max(0, len(stage.get("attempts", [])) - 1) for stage in stages.values())
     status = result.get("status", "")
     if status == "COMPLETED":
@@ -605,6 +663,13 @@ def _summary(case):
             parameter_status(job, read(case / "host_parameters.json")), counts or "—"], milestones
 
 
+def _resumed(inputs):
+    """Continuation results are useful diagnostics, but do not add a first attempt."""
+    task = inputs.get("task")
+    return (inputs.get("resume") is True or isinstance(inputs.get("recovery"), dict)
+            or (isinstance(task, list) and "--resume" in task[3:]))
+
+
 def case_links(root, case, released):
     """Offer inspected releases and clearly label unfinished renders."""
     job = case / "jobs/trial"
@@ -631,9 +696,11 @@ def case_links(root, case, released):
             add(archive, "ZIP")
     if not links:
         return ""
-    task = read(case / "inputs.json").get("task")
+    manifest = read(case / "inputs.json")
+    task = manifest.get("task")
     target = " · ".join(map(str, task[1:3])) if isinstance(task, list) else ""
-    return f'<li><b>{case.name}</b>　{escape(target)}　{"　".join(links)}</li>'
+    label = "（续跑）" if _resumed(manifest) else ""
+    return f'<li><b>{case.name}{label}</b>　{escape(target)}　{"　".join(links)}</li>'
 
 
 def render(root):
@@ -644,14 +711,25 @@ def render(root):
     rows = []
     outputs = []
     totals = Counter()
+    resumed = Counter()
+    first_count = continuation_count = 0
     for case in cases:
+        manifest = read(case / "inputs.json")
+        if manifest.get("task") == ["--preflight"]:
+            continue
+        is_resume = _resumed(manifest)
         row, milestones = _summary(case)
-        totals.update(key for key, met in milestones.items() if met)
+        if is_resume:
+            continuation_count += 1
+            row[2] = "续跑 · " + row[2]
+        else:
+            first_count += 1
+        (resumed if is_resume else totals).update(key for key, met in milestones.items() if met)
         cells = [escape(str(x)) for x in row]
         outputs.append(case_links(root, case, milestones["主机校验通过"]))
         if (case / "inputs.json").is_file():
             cells[0] = f'<a href="{case.name}/inputs.json">{case.name}</a>'
-        profile = read(case / "inputs.json").get("provider") or read(case / "provider.json")
+        profile = manifest.get("provider") or read(case / "provider.json")
         if isinstance(profile, dict) and profile.get("model"):
             label = f"{profile['model']} / {profile.get('reasoning_effort') or '强度未记录'}"
             if profile.get("verify_response"):
@@ -678,7 +756,14 @@ def render(root):
     corrected = root.parent / "corrected/index.html"
     correction_link = ('<p><a href="../corrected/index.html">人工校订包</a>（单列展示，不计入自动交付率）</p>'
                        if corrected.is_file() else "")
-    counts = "　".join(f"{key} {totals[key]}/{len(cases)}" for key in MILESTONES) if cases else "暂无已启动任务"
+    def counts_for(values, size):
+        return "　".join(f"{key} {values[key]}/{size}" for key in MILESTONES)
+
+    counts = counts_for(totals, first_count) if first_count else "暂无已启动任务"
+    continuation = ""
+    if continuation_count:
+        counts = "首次运行　" + (counts if first_count else "无记录")
+        continuation = f"<p>续跑单独统计　{counts_for(resumed, continuation_count)}</p>"
     return f"""<!doctype html><html lang="zh-CN"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 {'<meta http-equiv="refresh" content="30">' if following(root) else ''}<title>隔离式端到端复现评测</title>
@@ -694,7 +779,8 @@ td,td:nth-child(12),td:last-child{{max-width:none;min-width:0;padding:.55em 0;ov
 td:first-child{{font-weight:700}}td:last-child{{border:0}}td:before{{display:block;content:attr(data-label);font-size:12px;color:#54647b}}
 }}</style>
 <h1>隔离式端到端复现评测</h1><p>最近统计 {datetime.datetime.now():%Y-%m-%d %H:%M:%S}</p>
-<p><b>{counts}</b></p>
+<p><b>{counts}</b></p>{continuation}
+<p>视觉检查按达标项数与适用项数展示。轻微润色计入达标，未检查项不计分。全部达标仅表示满足本轮检查要求。原评分按当时标准单列，两种结果不能直接比较。</p>
 <p>各项独立计数。已有预览表示存在非空 PNG。当前评审要求最新有效回执匹配预览、参考图及已记录的输入指纹和表格证据，包含待修正的图。
 流程验收打包要求审计和回放通过，并核对归档指纹。主机校验通过还需独立的交付回执。旧任务可能缺少部分过程记录。</p>
 {correction_link}

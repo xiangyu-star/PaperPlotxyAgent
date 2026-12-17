@@ -9,7 +9,8 @@ from unittest.mock import Mock
 from PIL import Image, ImageDraw, ImageFont
 
 from tools.crop_context import source_context, print_scale
-from tools.visual_critic import SCORE_FLOORS, critique_figure_pair
+from visual_fixtures import review_answer, defect as finding
+from tools.visual_critic import critique_figure_pair
 
 
 class CropChecks(unittest.TestCase):
@@ -54,8 +55,7 @@ class CropChecks(unittest.TestCase):
         self.assertEqual([row["word"] for row in result["boundary_words"]], ["Expression"])
         self.assertAlmostEqual(result["scale_estimates"]["placed_width_mm"], 28.22)
         mock = Mock()
-        mock.analyze_images_prompt.return_value = json.dumps({
-            "verdict": "PASS", "overall_score": 97, "reference_extent": "complete"})
+        mock.analyze_images_prompt.return_value = json.dumps(review_answer())
         review = critique_figure_pair(provider=mock, generated_image=self.reference,
             reference_image=self.reference, output_dir=self.work / "visual_audit",
             source_dir=self.work, pdf_pages=[(source, 2)])
@@ -154,8 +154,7 @@ class CropChecks(unittest.TestCase):
         self.assertTrue(dest.is_file())
 
         mock = Mock()
-        mock.analyze_images_prompt.return_value = json.dumps({
-            "verdict": "PASS", "overall_score": 99, "reference_extent": "incomplete"})
+        mock.analyze_images_prompt.return_value = json.dumps(review_answer(reference_extent="incomplete"))
         review = critique_figure_pair(provider=mock, generated_image=self.reference,
             reference_image=self.reference, output_dir=self.work / "visual_audit",
             source_dir=self.work, raster_sources={source: digest})
@@ -346,10 +345,7 @@ class CropChecks(unittest.TestCase):
                          [("left", "Percentage of cells")])
         provider = Mock()
         for round_index, extent in enumerate(("complete", "incomplete"), 1):
-            provider.analyze_images_prompt.return_value = json.dumps({
-                "verdict": "PASS", "overall_score": 97, "reference_extent": extent,
-                "dimension_scores": dict(SCORE_FLOORS), "blocking_defects": [],
-            })
+            provider.analyze_images_prompt.return_value = json.dumps(review_answer(reference_extent=extent))
             review = critique_figure_pair(
                 provider=provider, generated_image=self.reference, reference_image=self.reference,
                 output_dir=self.work / "visual_audit", round_index=round_index,
@@ -385,10 +381,8 @@ class CropChecks(unittest.TestCase):
     def test_high_score_cannot_pass_with_missing_title(self):
         mock = Mock()
         for i, extent in enumerate(["incomplete", "uncertain", None, "complete"], 1):
-            mock.analyze_images_prompt.return_value = json.dumps({
-                "verdict": "PASS", "overall_score": 97, "reference_extent": extent,
-                "dimension_scores": dict(SCORE_FLOORS),
-                "blocking_defects": [], "expected_data_differences": ["counts"]})
+            mock.analyze_images_prompt.return_value = json.dumps(
+                review_answer(reference_extent=extent, expected_data_differences=["counts"]))
             result = critique_figure_pair(provider=mock, generated_image=self.reference,
                 reference_image=self.reference, output_dir=self.work / "visual_audit",
                 round_index=i, source_dir=self.work)
@@ -399,40 +393,30 @@ class CropChecks(unittest.TestCase):
 
     def test_readable_style_variation_can_pass_first_review_but_never_override_blockers(self):
         mock = Mock()
-        style = ("labels_and_typography", "color_palette_and_opacity", "axes_ticks_and_line_weights")
-        dims = {**SCORE_FLOORS, **dict.fromkeys(style, 80)}
-        for i, (score, changes, blockers, passed) in enumerate([
-            (85, {}, [], True), (84, {}, [], False),
-            (93, {"global_orientation_and_geometry": 87}, [], False),
-            (93, {"tracks_and_layers_hierarchy": 87}, [], False),
-            (93, {"annotations_and_significance": 85}, [], False),
-            (93, {"cleanliness_and_no_corner_tag": 94}, [], False),
-            (96, {}, [{"id": "wrong_sum", "category": "tracks_and_layers_hierarchy"}], False),
-            *((96, {k: 79}, [], False) for k in style),
-        ], 1):
-            mock.analyze_images_prompt.return_value = json.dumps({
-                "verdict": "PASS", "overall_score": score,
-                "dimension_scores": {**dims, **changes}, "blocking_defects": blockers,
-                "minor_polish": ["slightly different tint"]})
+        for i, criterion in enumerate([None, "body", "marks", "keys", "extras", "contrast", "reading", "ticks"], 1):
+            changes = {"opacity": "minor"}
+            if criterion:
+                changes[criterion] = "fail"
+            mock.analyze_images_prompt.return_value = json.dumps(review_answer(
+                changes=changes, blocking_defects=[finding(criterion)] if criterion else [],
+                minor_polish=["slightly different tint"], overall_score=99, verdict="PASS"))
             result = critique_figure_pair(provider=mock, generated_image=self.reference,
                 reference_image=self.reference, output_dir=self.work / "visual_audit", round_index=i)
-            self.assertEqual(result["convergence_status"] == "PASSED", passed)
-            self.assertEqual(result["acceptance_thresholds"], {"overall": 85, "dimensions": SCORE_FLOORS})
+            self.assertEqual(result["convergence_status"] == "PASSED", criterion is None)
+            self.assertEqual(result["overall_score"], 95 if criterion else 100)
+            self.assertEqual(result["scorecard"]["minor"], 1)
             self.assertEqual(result["minor_polish"], ["slightly different tint"])
 
-    def test_low_or_missing_dimension_cannot_hide_behind_overall(self):
+    def test_low_or_missing_check_cannot_hide_behind_overall(self):
         mock = Mock()
-        for i, (key, value) in enumerate([("labels_and_typography", 52),
-                                          ("axes_ticks_and_line_weights", 22),
-                                          ("color_palette_and_opacity", None),
-                                          ("annotations_and_significance", "unscored"),
-                                          ("tracks_and_layers_hierarchy", 130)], 3):
-            mock.analyze_images_prompt.return_value = json.dumps({
-                "verdict": "PASS", "overall_score": 99,
-                "dimension_scores": {**SCORE_FLOORS, key: value}, "blocking_defects": []})
+        for i, (key, value) in enumerate([("reading", "unknown"), ("ticks", "fail"),
+                                          ("roles", None), ("notation", "unscored"), ("marks", 130)], 3):
+            mock.analyze_images_prompt.return_value = json.dumps(review_answer(
+                changes={key: value}, overall_score=99, verdict="PASS"))
             result = critique_figure_pair(provider=mock, generated_image=self.reference,
                 reference_image=self.reference, output_dir=self.work / "visual_audit", round_index=i)
-            self.assertIn(key, result["below_minimum"] + result["invalid_review_fields"])
+            self.assertTrue(any(key in field for field in result["invalid_review_fields"]))
+            self.assertIsNone(result["overall_score"])
             self.assertEqual(result["convergence_status"], "REFINING")
             self.assertEqual(result["verdict"], "NEEDS_REFINEMENT")
             self.assertTrue(result["blocking_defects"])
@@ -455,9 +439,8 @@ class CropChecks(unittest.TestCase):
 
     def test_round_number_and_repeated_previews_are_not_convergence(self):
         provider = Mock()
-        provider.analyze_images_prompt.return_value = json.dumps({
-            "verdict": "NEEDS_REFINEMENT", "overall_score": 92,
-            "dimension_scores": dict(SCORE_FLOORS), "blocking_defects": []})
+        provider.analyze_images_prompt.return_value = json.dumps(review_answer(
+            changes={"marks": "fail"}, blocking_defects=[finding("marks")], overall_score=92))
         generated = self.root / "preview.png"
         statuses = []
         for i, color in enumerate(["red", "red", "green", "blue"], 30):
@@ -465,7 +448,7 @@ class CropChecks(unittest.TestCase):
             result = critique_figure_pair(provider=provider, generated_image=generated,
                 reference_image=self.reference, output_dir=self.work / "visual_audit", round_index=i)
             statuses.append(result["convergence_status"])
-        self.assertEqual(statuses, ["REFINING"] * 3 + ["CONVERGED_READY_FOR_RELEASE"])
+        self.assertEqual(statuses, ["REFINING"] * 4)
         Image.new("RGB", (150, 240), "yellow").save(self.reference)
         result = critique_figure_pair(provider=provider, generated_image=generated,
             reference_image=self.reference, output_dir=self.work / "visual_audit", round_index=34)

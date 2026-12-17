@@ -11,7 +11,7 @@ Two-stage visual verification architecture:
 2. Multimodal Vision Critic Stage (`OpenAIProvider.analyze_images_prompt`):
    - Inspects the global side-by-side, the 2x2 zoomed hotspot grid, and the discrepancy
      heatmap simultaneously under a strict seven-dimension scientific-figure QA Rubric.
-   - Outputs structured JSON (`verdict`, `overall_score`, `dimension_scores`,
+   - Reports named visual checks, per-group observations,
      `blocking_defects[]` with region + reference vs generated observation + actionable
      fix instructions, and `expected_data_differences[]` separating style from data).
 """
@@ -33,10 +33,10 @@ from tools.rule_geometry import rule_geometry
 from tools.radial_layout import ring_comparison
 from tools.radial_bands import band_defect, row_guidance
 from tools.visual_candidates import archive_candidate
+from tools import visual_rubric as rubric
 
 
-# Apply the same floors to early PASS and late convergence. Never infer quality
-# from a missing metric or from the round number supplied by a tool caller.
+# Legacy receipts and offline comparisons only. New reviews use named checks.
 SCORE_FLOORS = {
     "global_orientation_and_geometry": 88,
     "tracks_and_layers_hierarchy": 88,
@@ -46,24 +46,6 @@ SCORE_FLOORS = {
     "axes_ticks_and_line_weights": 80,
     "cleanliness_and_no_corner_tag": 95,
 }
-
-
-def _valid_score(value):
-    return type(value) in (int, float) and 0 <= value <= 100
-
-
-def score_issues(critique):
-    dims = critique.get("dimension_scores")
-    dims = dims if isinstance(dims, dict) else {}
-    invalid = [key for key in SCORE_FLOORS if not _valid_score(dims.get(key))]
-    if not _valid_score(critique.get("overall_score")):
-        invalid.append("overall_score")
-    if critique.get("verdict") not in ("PASS", "NEEDS_REFINEMENT"):
-        invalid.append("verdict")
-    if not isinstance(critique.get("blocking_defects"), list):
-        invalid.append("blocking_defects")
-    weak = [key for key, floor in SCORE_FLOORS.items() if key not in invalid and dims[key] < floor]
-    return invalid, weak
 
 
 VISUAL_CRITIC_SYSTEM_PROMPT = """You are an exacting Scientific Figure Visual QA Reviewer for top-tier biomedical journals (Nature / Cell / Science).
@@ -78,57 +60,27 @@ STRICT RULES:
 1. NEVER hallucinate unseen details; only report what is visibly present in the images.
    Judge the target independently against the publication and explicit operator scope. Treat the current canvas, font sizes, extraction thresholds and plotting defaults as revisable choices. Preserve source observations and statistics. If measurement from the published artwork lost detail, request remeasurement of that layer from the verified source.
 2. Separate **fixable rendering/layout/styling defects** (`blocking_defects`) from **legitimate data differences** (`expected_data_differences`). With independently reconstructed data counts, group proportions and observation-driven positions can differ substantially. Never fabricate a closer match.
-   Score rendering fidelity separately from data provenance. Do not deduct visual points solely for differences in supported observations, counts or data-driven positions. Still flag omitted layers, wrong ordering rules, swapped encodings and incorrect normalization. Never infer that an unexplained omission is justified by the status alone.
+   Judge rendering fidelity separately from data provenance. Do not fail checks solely for differences in supported observations, counts or data-driven positions. Still flag omitted layers, wrong ordering rules, swapped encodings and incorrect normalization. Never infer that an unexplained omission is justified by the status alone.
    For every proposed blocker ask whether it can be corrected while keeping the supported inputs and statistical rules unchanged. If not, describe the data discrepancy separately. A suspected error in mapping, selection or aggregation needs specific evidence and a check of the actual rule, never an instruction to match the published count. Inspect colour assignment on isolated marks before blaming hue or opacity for a different concentration of overlapping data. Judge annotation presence, legibility and alignment to the generated groups separately from the actual values or symbols of independent tests.
 3. Publication subfigure corner letters (`a`, `b`, `c`, `d`) MUST NOT appear on the reproduced figure by default: if the Generated figure still draws a corner panel letter (`a`/`b`/`c`/`d`), flag it as a defect; if the Reference has `a`/`d` and the Generated omits it, that is CORRECT (do NOT ask the agent to add `a`/`b`/`c`/`d`!).
 4. Check ordinary spines, borders and ticks for crispness (default 0.5–0.75 pt). Compare the ratio of divider to tick thickness at equal panel scale. Preserve intentional hierarchy. Flag half-occluded, missing, excessively heavy or thin separators only when the reference supports that difference.
 5. Be concrete and geometric in every defect: name the exact region (`H1`–`H4`, `T1`–`T4` text-collision crops, or clock position / subplot), describe what Reference shows vs what Generated shows, and give an exact actionable fix instruction (e.g., rotation angle `start.degree`, track order inner-to-outer, radial vs tangential text facing, enlarging outer ring radius or reducing peripheral label font size / increasing label spacing to eliminate EVERY text overlap, moving significance stars outside gene labels, matching color family/saturation/alpha, removing label clipping, fixing legend placement).
 6. **ZERO TEXT OVERLAP / CLIPPING RULE (NON-NEGOTIABLE)**:
-   - Overlapping text labels (gene names colliding with neighboring gene names, labels colliding with significance stars/NS, ticks colliding with titles) or clipped text at canvas edges are ALWAYS `priority: "high"` `blocking_defects`—NEVER downgrade text overlaps to `minor_polish` and NEVER return `verdict = "PASS"` when a PDF text-collision audit reports overlapping or clipped labels!
+   - Overlapping text labels (gene names colliding with neighboring gene names, labels colliding with significance stars/NS, ticks colliding with titles) or clipped text at canvas edges are always blocking defects. Mark overlap or clipping as failed and locate the affected text.
 7. **STRUCTURAL, PROPORTIONAL & TYPOGRAPHIC FIDELITY RULE (ANTI-DRIFT — NON-NEGOTIABLE)**:
    - Compare the Generated figure's **global geometry, plot-body-to-canvas fill ratio, label attachment distance, annotation placement, and font visual scale** directly against the Published Reference at equal display width!
-   - Flag ALL of the following as `priority: "high"` `blocking_defects` (`verdict = "NEEDS_REFINEMENT"`):
-     (a) Main plot body / circle / data ring shrunk noticeably smaller relative to the canvas than the Reference (e.g., excess outer dead margin reducing plot diameter by >4–5%).
+   - Flag ALL of the following as blocking defects when supported by the evidence:
+     (a) Main plot body / circle / data ring shrunk noticeably smaller relative to the canvas than the Reference (for example a new empty border compressing marks and labels at the same display size).
      (b) Labels visibly detached from their marks, ambiguous associations, excessive empty gaps or annotations pushed into a distant halo. Inspect the reference's alignment before looking at collision totals. A second tier introduced across a single-row band changes the published layout. Evaluate name starts and group symbols separately, irrespective of word lengths or the number of observations.
      (c) A clear mismatch in readable text scale, weight or contrast at equal display width, such as tiny labels, a lost heading hierarchy or a missing emphasis style. Judge ink height, glyph width and contrast separately.
      (d) Invented visual elements NOT present in the Reference (e.g., added grey leader lines/radial connector ticks, extra divider boxes, or new concentric tracks that imply another variable).
    - Compare plot-body diameter at equal display size. Correct an oversized or undersized body toward the measured reference. Never shrink a correctly sized body to hide crowding, invent unreferenced leader ticks or remove required labels. Check proximity, legibility and unambiguous association to the correct mark. Resolve collisions with the smallest legible adjustment that preserves the observed row structure. First check font metrics, spacing inside each cell and the available arc at the reference scale.
 8. Distinguish **blocking_defects** vs **minor_polish** rigorously so refinement converges instead of oscillating:
    - `blocking_defects` MUST ONLY contain clearly visible rendering/layout/semantic defects at normal publication viewing scale (e.g., ANY text overlap or clipping, shrunk plot body/ring diameter, pushed-away labels or outer-halo annotations, visibly undersized text, invented leader lines/ticks, wrong orientation/rotation, wrong track/layer order, missing/broken layer, wrong color family/hue, unreadable/flipped labels, wrong text capitalization/superscripts, missing/misplaced significance marks, unwanted corner tag `a`/`b`/`c`/`d`, or glaringly thick/missing axis spines/borders).
-   - `minor_polish` includes visible but modest differences in weight, spacing, tint, opacity and stroke width that preserve the reference's visual hierarchy, legibility, color roles and associations. They may reduce style scores without requiring another render. A materially different color family, misassigned colors, illegible type, overlap or missing ticks still block. Give a concrete location and reader impact for each blocker.
+   - `minor_polish` includes visible but modest differences in weight, spacing, tint, opacity and stroke width that preserve the reference's visual hierarchy, legibility, color roles and associations. They meet the requirement and never justify another render by themselves. A materially different color family, misassigned colors, illegible type, overlap or missing ticks still block. Give a concrete location and reader impact for each blocker.
    - For a proposed change limited to font weight or spacing, identify what is visibly wrong at whole-panel scale: a lost hierarchy, illegible text, uncertain ownership or disproportionate whitespace. If the only finding is a slight preference for a different weight or a potentially tighter fit, put it under minor_polish. Do not require exhaustive optimization. Always block confirmed collisions, clipping, incorrect associations, missing labels and substantive style mismatches.
-   - Set `verdict = "PASS"` when all seven dimension minimums are met AND `overall_score >= 85` AND `blocking_defects` is empty AND zero text overlaps/clipping exist. Otherwise set `verdict = "NEEDS_REFINEMENT"`.
-
-Return ONLY a valid JSON object (no markdown prose outside JSON) with this exact schema:
-{
-  "verdict": "NEEDS_REFINEMENT" | "PASS",
-  "reference_extent": "complete" | "incomplete" | "uncertain" | "unavailable",
-  "overall_score": 0-100,
-  "dimension_scores": {
-    "global_orientation_and_geometry": 0-100,
-    "tracks_and_layers_hierarchy": 0-100,
-    "color_palette_and_opacity": 0-100,
-    "labels_and_typography": 0-100,
-    "annotations_and_significance": 0-100,
-    "axes_ticks_and_line_weights": 0-100,
-    "cleanliness_and_no_corner_tag": 0-100
-  },
-  "summary_zh": "2-4 Chinese sentences summarizing overall fidelity and the structured findings below. Do not introduce new defects or measurements in the summary.",
-  "blocking_defects": [
-    {
-      "id": "V1",
-      "priority": "high" | "medium",
-      "region": "e.g., H1 Top-Center (12 o'clock)",
-      "category": "global_orientation_and_geometry | tracks_and_layers_hierarchy | color_palette_and_opacity | labels_and_typography | annotations_and_significance | axes_ticks_and_line_weights | cleanliness_and_no_corner_tag",
-      "reference_observation": "Exact visual description of the published reference in this region.",
-      "generated_observation": "Exact visual description of the generated figure in this region.",
-      "fix_instruction": "Concrete, actionable plotting/parameter fix in R or Python."
-    }
-  ],
-  "minor_polish": ["Optional small non-blocking improvements"],
-  "expected_data_differences": ["Observed differences attributable to approximate/public data reconstruction rather than rendering bugs"]
-}
 """
+VISUAL_CRITIC_SYSTEM_PROMPT += "\n" + rubric.instructions()
 
 
 def _load_font(size: int = 18) -> ImageFont.ImageFont:
@@ -604,29 +556,6 @@ def label_guidance(overlaps: int, clipped: int) -> str:
     return " ".join(hints)
 
 
-def _prior_candidates(folder: Path, generated: Path, reference: Path) -> int:
-    """Only a different, scored render against the same panel counts as a prior round."""
-    current = hashlib.sha256(generated.read_bytes()).hexdigest()
-    target = hashlib.sha256(reference.read_bytes()).hexdigest()
-    candidates = set()
-    for path in folder.glob("round_*/critique_round_*.json"):
-        try:
-            if not path.resolve().is_relative_to(folder.resolve()) or path.stat().st_size > 2_000_000:
-                continue
-            receipt = json.loads(path.read_bytes())
-            if not isinstance(receipt, dict) or not receipt.get("ok") or score_issues(receipt)[0]:
-                continue
-            files = receipt.get("reviewed_files")
-            if not isinstance(files, dict) or files.get(f"figure_ref/{reference.name}") != target:
-                continue
-            digest = files.get(f"example_output/{generated.name}")
-            if isinstance(digest, str) and digest != current and re.fullmatch("[0-9a-f]{64}", digest):
-                candidates.add(digest)
-        except (OSError, RuntimeError, ValueError):
-            continue
-    return len(candidates)
-
-
 def critique_figure_pair(
     provider: Any,
     generated_image: str | Path,
@@ -737,7 +666,7 @@ def critique_figure_pair(
         "Carefully compare the Generated figure (LEFT) against the Published Reference (RIGHT) across the global "
         "side-by-side, all four zoomed hotspot crops (H1–H4), the discrepancy heatmap, AND the zoomed text-collision "
         "crops (T1–T4, if provided). If ANY text labels overlap or clip, you MUST flag them as high-priority blocking_defects "
-        "and NEVER return PASS. Separate legitimate data differences from rendering bugs. "
+        "and report the affected check. Separate legitimate data differences from rendering bugs. "
         "Margin and fine-detail crops deliberately include sparse regions. Verify actual letter "
         "height, weight, orientation, missing ticks and thin lines there. Selection is not evidence "
         "of a defect. Ignore cuts at zoom window edges. Confirm at whole-plot scale before requesting an edit. "
@@ -746,9 +675,8 @@ def critique_figure_pair(
         "Return ONLY the structured JSON object specified in the system prompt."
     )
 
-    user_prompt += ("\nInspect all seven dimensions independently. Minimum scores for a pass: "
-                    + json.dumps(SCORE_FLOORS) + ". For each below minimum, supply a visible "
-                    "defect with its location and correction. Never raise a score to fit a threshold.")
+    user_prompt += ("\nReport the 21 named checks and seven short evidence notes. "
+                    "Use the observed effects at equal scale. Do not return scores or a verdict.")
     if text_audit.get("internal_clip_warnings"):
         user_prompt += (
             "\nCheck internal_clip_warnings against the rendered figure. A plotting viewport can truncate ink "
@@ -1149,17 +1077,11 @@ def critique_figure_pair(
         raise
 
     critique = _parse_json_lenient(raw_response)
-    invalid, weak = score_issues(critique)
-    blocking = critique.get("blocking_defects")
-    blocking = list(blocking) if isinstance(blocking, list) else []
+    blocking, invalid = rubric.findings(critique)
     if invalid:
         blocking.append({"id": "V_INVALID_REVIEW", "category": "review",
                          "fix_instruction": "Incomplete or malformed review. Retry without changing "
                                             "the plot on that basis. Check fields: " + ", ".join(invalid)})
-    elif weak and not blocking:
-        blocking.append({"id": "V_WEAK_DIMENSIONS", "category": "review",
-                         "fix_instruction": "Recheck against the reference at equal width before "
-                                            "editing. Low scores: " + ", ".join(weak)})
     extent = critique.get("reference_extent") if context else "unavailable"
     if context.get("boundary_words"):
         # A high global score must not conceal partial words in a pixel-verified crop.
@@ -1207,7 +1129,6 @@ def critique_figure_pair(
                                         if contact and not (col_cnt or clip_cnt or shared_row) else label_hint),
                 },
             )
-        critique["verdict"] = "NEEDS_REFINEMENT"
 
     geometry = diff_info["metrics"].get("ring_geometry", {})
     if extent in ("complete", "unavailable"):
@@ -1228,18 +1149,12 @@ def critique_figure_pair(
             "fix_instruction": "Check the crop, track heights, drawing radius and mapping of colours to source sectors. "
                                "Verify the arc order and link weights before revising individual labels.",
         })
-    score = critique.get("overall_score")
-    dims = critique.get("dimension_scores")
-    dims = dims if isinstance(dims, dict) else {}
-    eligible = not (invalid or weak or blocking or has_text_fail) and score >= 85
-    if not eligible:
-        critique["verdict"] = "NEEDS_REFINEMENT"
-    if eligible and critique.get("verdict") == "PASS":
-        convergence_status = "PASSED"
-    elif eligible and _prior_candidates(out_dir, Path(generated_image), Path(reference_image)) >= 2:
-        convergence_status = "CONVERGED_READY_FOR_RELEASE"
-    else:
-        convergence_status = "REFINING"
+    card = rubric.assess(critique, blocking, text_audit_summary, extent, invalid)
+    dims = card["dimension_scores"]
+    weak = [k for k, v in dims.items() if v is not None and v < 100]
+    eligible = not (invalid or blocking or has_text_fail or card.get("failed") or critique.get("parse_error"))
+    # No extra rounds, averaged preferences or model verdict can change an identical checklist.
+    convergence_status = "PASSED" if eligible else "REFINING"
 
     artifacts_out = {
         **diff_info["artifacts"],
@@ -1254,7 +1169,9 @@ def critique_figure_pair(
     effort = getattr(provider, "reasoning_effort", None)
     result = {
         "reference_extent": extent,
-        "acceptance_thresholds": {"overall": 85, "dimensions": dict(SCORE_FLOORS)},
+        "scoring_method": rubric.METHOD,
+        "scorecard": card,
+        "acceptance_thresholds": {"all_applicable_required": True, "max_blockers": 0},
         "vision_route": "primary",
         "vision_model": vision_model if isinstance(vision_model, str) else None,
         "reasoning_effort": effort if isinstance(effort, str) else None,
@@ -1271,9 +1188,9 @@ def critique_figure_pair(
             ] if path.is_file()
         },
         "round_index": int(round_index),
-        "verdict": critique.get("verdict", "NEEDS_REFINEMENT"),
+        "verdict": "PASS" if eligible else "NEEDS_REFINEMENT",
         "convergence_status": convergence_status,
-        "overall_score": critique.get("overall_score", 0),
+        "overall_score": card["overall_score"],
         "dimension_scores": dims,
         "summary_zh": critique.get("summary_zh", ""),
         "blocking_defects": blocking,

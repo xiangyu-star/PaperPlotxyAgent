@@ -8,7 +8,8 @@ from unittest.mock import Mock
 import pymupdf
 
 from tools.crop_context import equal_width_typography, source_context
-from tools.visual_critic import critique_figure_pair, SCORE_FLOORS
+from visual_fixtures import review_answer, defect as finding
+from tools.visual_critic import critique_figure_pair
 
 
 class PdfTypographyTests(unittest.TestCase):
@@ -74,9 +75,7 @@ class PdfTypographyTests(unittest.TestCase):
         with pymupdf.open(self.plot) as doc:
             doc[0].get_pixmap(matrix=pymupdf.Matrix(2, 2)).save(generated)
         provider = Mock()
-        provider.analyze_images_prompt.return_value = json.dumps({
-            "verdict": "PASS", "overall_score": 92, "reference_extent": "complete",
-            "dimension_scores": dict(SCORE_FLOORS), "blocking_defects": []})
+        provider.analyze_images_prompt.return_value = json.dumps(review_answer())
         review = critique_figure_pair(provider, generated, ref, self.root / "audit",
                                       source_dir=self.work, pdf_pages=[(self.source, 1)],
                                       figure_context="PUBLISHED_GEOMETRY", published_geometry=False)
@@ -93,10 +92,9 @@ class PdfTypographyTests(unittest.TestCase):
         with pymupdf.open(self.plot) as doc:
             doc[0].get_pixmap(matrix=pymupdf.Matrix(2, 2)).save(rendered)
         provider = Mock()
-        defect = {"category": "tracks_and_layers_hierarchy", "region": "H2"}
-        provider.analyze_images_prompt.return_value = json.dumps({
-            "verdict": "PASS", "overall_score": 94, "reference_extent": "complete",
-            "dimension_scores": dict(SCORE_FLOORS), "blocking_defects": [defect]})
+        defect = finding("marks")
+        provider.analyze_images_prompt.return_value = json.dumps(review_answer(
+            changes={"marks": "fail"}, blocking_defects=[defect]))
         witness = {"rows": 12, "groups": 5, "order": "asc", "rank": 2,
                    "columns": ["phase"], "counts": [{"values": [1], "count": 2}],
                    "scope": "Check row order.", "source_file": "local-only.csv", "input_file": "path-only.tsv"}
@@ -107,7 +105,8 @@ class PdfTypographyTests(unittest.TestCase):
         self.assertNotIn("path-only", prompt)
         self.assertEqual(review["table_witness"], witness)
         self.assertEqual(review["convergence_status"], "REFINING")
-        self.assertEqual(review["blocking_defects"], [defect])
+        self.assertEqual(review["blocking_defects"][0]["category"], "tracks_and_layers_hierarchy")
+        self.assertEqual({k: review["blocking_defects"][0][k] for k in defect}, defect)
 
     def test_repeated_clipped_masked_and_rotated_labels_are_not_false_matches(self):
         common = [("Heading", 9, 55, 35), ("Repeat", 9, 80, 60), ("Twice", 9, 80, 95),

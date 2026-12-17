@@ -74,6 +74,7 @@ from tools.reference_outline import (compact_names, outline_issues, parameter_ta
                                      reference_outline, report_title_issue)
 from tools.visual_critic import critique_figure_pair, orientation_check
 from tools.visual_candidates import RenderSources, matches_review_inputs
+from tools.visual_rubric import consistent as consistent_rubric
 from tools.text_retention import TextBaseline
 from tools.column_profile import changed_key_profiles, first_column_profile, table_stamps
 from tools.download_alias import DownloadAliases
@@ -131,6 +132,9 @@ DEFAULT_SYSTEM_PROMPT = (
     "`visual_critique_figures(generated_image, reference_image, output_dir='jobs/<case>/_work/visual_audit', round_index=1)` "
     "on the first complete default preview pair.\n"
     "   - `visual_critique_figures` automatically crops four broad and fine-detail discrepancy regions (`H1`–`H4`) AND runs a rotated-OBB PDF text-collision audit (`T1`–`T4` `text_collision_grid.png`). Any overlapping or clipped text label is a HARD blocking defect (`verdict='NEEDS_REFINEMENT'`, convergence blocked).\n"
+    "   - For a scored checklist inspect the named failed checks and measurements, not a point target. "
+    "When it passes, freeze this default render and advance now. Leave optional polish alone. "
+    "An incomplete checklist is not a drawing defect. Check missing evidence before editing.\n"
     "   - Whenever `verdict == 'NEEDS_REFINEMENT'` (especially ANY text overlap/clipping or fixable structural/layout/orientation/track/color-family/star/line-weight defect), "
     "use measured compatible layout_proofs before writing a new solver. Update controls or drawing functions, "
     "verify overrides, restore the default render, then run `visual_critique_figures` on that render. "
@@ -141,7 +145,7 @@ DEFAULT_SYSTEM_PROMPT = (
     "submitting a replacement. Recheck that each label still points to the right mark even when all names "
     "are present. Every candidate for handoff needs a current formal review. "
     "`visual_compare_figures` produces diagnostics only. Advance when there are zero blocking defects and the current "
-    "review has convergence_status PASSED or CONVERGED_READY_FOR_RELEASE.\n"
+    "review has convergence_status PASSED.\n"
     "   - Freeze scientific inputs during visual tuning. If source evidence establishes an error or omitted analysis, "
     "separate that correction from styling, document its evidence, recompute all dependents, redraw and review anew. "
     "A visual difference alone never justifies editing observations, thresholds or results.\n"
@@ -3661,6 +3665,8 @@ def visual_issue(package: Path) -> str:
         return STALE_VISUAL_REVIEW
     if "table_witness" in review and not current_witness(package.parent, review["table_witness"]):
         return STALE_VISUAL_REVIEW
+    if not consistent_rubric(review):
+        return "Incomplete or inconsistent checklist. Recheck this same render before changing the drawing."
     if review.get("blocking_defects"):
         return BLOCKED_VISUAL_REVIEW
     if not review.get("ok") or review.get("convergence_status") not in ("PASSED", "CONVERGED_READY_FOR_RELEASE"):
@@ -4234,6 +4240,9 @@ class ReActToolAgent:
                             recent_script_edits.clear()
                             failed_edit = None
                         budget.review_unavailable = not isinstance(outcome, dict) or not outcome.get("ok")
+                        if isinstance(outcome, dict) and outcome.get("invalid_review_fields"):
+                            guidance += ("评审记录有缺项，尚未形成有效结论。保留当前画面，先核实缺少的证据，"
+                                         "再对同一稿复核。不要因回执格式或未计分而改动图形。")
                     if isinstance(outcome, dict) and outcome.get("failure_kind") == "provider_error":
                         guidance += ("视觉服务未完成评审。先检查本地的文字、裁切、方向和色块位置诊断。"
                                     "不要凭单一指标修改数据或反复提交相同图片，恢复后仍须正式复核。")
@@ -4245,6 +4254,11 @@ class ReActToolAgent:
                                            and budget.observe_table_review(outcome))
                         approved = (not outcome.get("blocking_defects") and outcome.get("convergence_status")
                                     in {"PASSED", "CONVERGED_READY_FOR_RELEASE"})
+                        if fn_name == "visual_critique_figures" and approved and outcome.get("scorecard"):
+                            approved = consistent_rubric(outcome)
+                            if approved:
+                                guidance += ("当前稿全部适用项已达标。保留图形和输入，完成交接。"
+                                             "不要为可选润色再次重画或重复送评。")
                         if fn_name != "visual_critique_figures" or (
                                 (not reconstruction_review or fresh_review) and approved):
                             checks.append(fn_name)

@@ -29,6 +29,35 @@ class SummaryTests(unittest.TestCase):
         (self.case / "host.running").touch()
         self.assertIn('http-equiv="refresh"', render(self.root))
 
+    def test_keep_resumes_separate_even_if_only_cli_or_receipt_survived(self):
+        (self.case / "inputs.json").write_text(json.dumps({"resume": False}))
+        for i, manifest in enumerate((
+                {"resume": True},
+                {"task": ["react-pipeline", "paper", "Fig. 2", "--resume"]},
+                {"recovery": {"remaining_steps": 95}}), 2):
+            case = self.root / f"case{i:02d}"
+            preview = case / "jobs/trial/package/example_output/preview.png"
+            preview.parent.mkdir(parents=True)
+            preview.write_bytes(b"image")
+            (case / "inputs.json").write_text(json.dumps(manifest))
+        page = render(self.root)
+        self.assertIn("首次运行　已有预览 0/1", page)
+        self.assertIn("续跑单独统计　已有预览 3/3", page)
+        self.assertEqual(page.count("续跑 · "), 3)
+        self.assertIn("case03（续跑）", page)
+        self.assertNotIn("已有预览 3/4", page)
+
+    def test_preflight_and_continuation_do_not_create_a_first_attempt(self):
+        (self.case / "inputs.json").write_text(json.dumps({"task": ["--preflight"]}))
+        self.assertIn("暂无已启动任务", render(self.root))
+        extra = self.root / "case02"
+        extra.mkdir()
+        (extra / "inputs.json").write_text(json.dumps({"resume": True}))
+        page = render(self.root)
+        self.assertIn("首次运行　无记录", page)
+        self.assertIn("续跑单独统计　已有预览 0/1", page)
+        self.assertNotIn("case01/inputs.json", page)
+
     def review(self):
         files = {}
         for name in ("example_output/preview.png", "example_output/preview.pdf", "figure_ref/original_figure.png"):

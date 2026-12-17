@@ -10,7 +10,8 @@ from PIL import Image, ImageDraw, ImageOps
 from tools.radial_fidelity import radial_fidelity, reference_radii
 from tools.membership_plot import rim_hint
 from tools.radial_layout import ring_comparison
-from tools.visual_critic import SCORE_FLOORS, _paired_openings, _perimeter_grid, critique_figure_pair
+from visual_fixtures import review_answer, defect as finding
+from tools.visual_critic import _paired_openings, _perimeter_grid, critique_figure_pair
 
 
 def chart(size=400, radius=.32, colors=("red", "orange", "green", "blue"), *, ellipse=1., center=.5):
@@ -139,9 +140,7 @@ class RadialFidelityTests(unittest.TestCase):
 
     def test_dense_comparison_attaches_perimeter_to_existing_critique_only(self):
         reviewer = Mock()
-        reviewer.analyze_images_prompt.return_value = json.dumps({
-            "overall_score": 96, "verdict": "PASS", "blocking_defects": [],
-            "dimension_scores": {k: 96 for k in SCORE_FLOORS}})
+        reviewer.analyze_images_prompt.return_value = json.dumps(review_answer(overall_score=96, verdict="PASS"))
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             ref, preview = root / "ref.png", root / "preview.png"
@@ -182,10 +181,7 @@ class RadialFidelityTests(unittest.TestCase):
 
     def test_visual_gate_requires_combined_evidence_even_with_a_high_model_score(self):
         reviewer = Mock()
-        reviewer.analyze_images_prompt.return_value = json.dumps({
-            "overall_score": 98, "verdict": "PASS", "blocking_defects": [],
-            "dimension_scores": {key: 98 for key in SCORE_FLOORS},
-        })
+        reviewer.analyze_images_prompt.return_value = json.dumps(review_answer(overall_score=98, verdict="PASS"))
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             ref, preview = root / "paper.png", root / "preview.png"

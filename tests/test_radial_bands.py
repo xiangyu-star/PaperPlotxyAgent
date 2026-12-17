@@ -9,7 +9,8 @@ from unittest.mock import Mock, patch
 from PIL import Image, ImageDraw
 
 from tools.radial_bands import band_comparison, band_defect, reference_bands, row_guidance
-from tools.visual_critic import critique_figure_pair, SCORE_FLOORS
+from visual_fixtures import review_answer, defect as finding
+from tools.visual_critic import critique_figure_pair
 
 
 def artwork(n, *, size=1050, split=False, uneven_marks=False, angle=-12, aspect=1.09, missing=False):
@@ -105,9 +106,7 @@ class BandChecks(unittest.TestCase):
 
     def test_a_high_model_score_cannot_overrule_a_verified_split_or_touch(self):
         provider = Mock()
-        provider.analyze_images_prompt.return_value = json.dumps({
-            "overall_score": 98, "verdict": "PASS", "blocking_defects": [],
-            "dimension_scores": {key: 98 for key in SCORE_FLOORS}})
+        provider.analyze_images_prompt.return_value = json.dumps(review_answer(overall_score=98, verdict="PASS"))
         with tempfile.TemporaryDirectory() as tmp:
             case = Path(tmp)
             a, b = case/"page.png", case/"ref.png"
@@ -123,7 +122,8 @@ class BandChecks(unittest.TestCase):
                         "ring_geometry": {"label_bands": sample}}), \
                         patch("tools.visual_critic.audit_pdf_text_collisions", return_value=pdf):
                     answer = critique_figure_pair(provider, a, b, case/"audit", round_index=index)
-                self.assertEqual(answer["overall_score"], 98)
+                self.assertEqual(answer["overall_score"], 95 if expected else 100)
+                self.assertEqual(bool(answer["scorecard"]["measured_failures"]), bool(expected))
                 prompt = provider.analyze_images_prompt.call_args.kwargs["user_prompt"]
                 self.assertIn("Do not stagger names", prompt)
                 self.assertNotIn("individual_move_candidates_right_down_pt", prompt)
