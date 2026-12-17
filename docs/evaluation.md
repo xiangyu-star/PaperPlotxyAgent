@@ -96,6 +96,27 @@ python scripts/review_repeatability.py jobs/review-pairs
 
 两次都作出同一个错误判断，也会显示为一致。用预设的文字遮挡、颜色互换等对照检查漏判，用轻微润色与仅改变观测值的对照检查误退。复测不会修改原评审、补发通过证明或增加交付次数。相同母图的多个变体彼此相关，不能视为多篇独立论文。
 
+可在复测前单独保存一份对照表。键为样本目录名，空列表表示预期通过，其余列表列出应检出的项目。没有预设答案的探索样本无需写在表中。只在离线核对时使用这张表，不传给模型。
+
+~~~json
+{
+  "unaltered": [],
+  "small_tint_change": [],
+  "swapped_series_colors": ["roles"],
+  "missing_facet": ["scope"],
+  "reversed_scale": ["scales"],
+  "overprinted_tick": ["overlap"]
+}
+~~~
+
+~~~powershell
+python scripts/review_repeatability.py jobs/review-pairs --expectations jobs/expected-checks.json
+~~~
+
+`summary.controls` 分列应通过和应退回的调用次数、误退、漏放与检出全部预设问题的次数。退回了有错误的图，却没有找到预设问题，只记作结论正确。每次多报或漏报了什么，见 `pairs.<样本名>.control`。缺少配对的样本保留在计划数中，不能进入正确率的分母。
+
+一次开发核对使用两套合成构图。折线图变体包括原样、轻微调整色调和线宽、仅改变观测值、标题遮住刻度、分类颜色互换。双分面区间图变体包括原样、漏掉一面和一侧数轴反向。每组独立请求两次，固定使用 `gpt-6.2-sol` 和 `high`。8 次应通过的请求均通过，8 次应退回的请求均检出了预设问题，未额外报告其他阻断项。这是两套图样上的开发检查，尚无独立人工标注支持跨图型准确率估计。
+
 ### 怎样计算交付情况
 
 汇总页分别统计已有预览、当前图有对应评审、视觉通过、工作进程完成验收打包、主机校验归档五个结果。预检不进入分母。若同一目录中还保存了续跑记录，汇总页会把续跑单列，保留每次的过程图和已校验交付包。首次运行中断后，即使续跑成功，也不会补记为首次交付。重新连接原容器仍属于原来的那次运行。历史任务可能缺失部分记录，某一项缺少回执时，不能从相邻项反推结论。
@@ -178,4 +199,4 @@ python scripts/review_repeatability.py jobs/review-pairs
 - [ReasoningBank，ICLR 2026](https://openreview.net/pdf?id=jL7fwchScm) 研究从成功和失败经验中提炼策略。这里仅保留单个任务的有限证据，不跨任务检索历史答案。
 - [ChartMimic，ICLR 2025](https://proceedings.iclr.cc/paper_files/paper/2025/hash/42806406dd99e30c3796bc98b2670fa2-Abstract-Conference.html) 与 [RealChart2Code，ACL 2026](https://aclanthology.org/2026.acl-long.1945/) 分别关注代码与成图的多层评估、真实数据与多轮修订。项目另行检查手册、参数和最终归档。
 
-这些论文提供设计参考。记忆窗口、评分阈值和预算是本项目的工程选择。效果需在相同条件下通过新任务验证。
+这些论文提供设计参考。记忆窗口、逐项验收规则和预算是本项目的工程选择。效果需在相同条件下通过新任务验证。

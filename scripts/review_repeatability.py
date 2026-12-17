@@ -69,10 +69,49 @@ def _compare(first, second, seen):
     return result
 
 
-def audit(pairs):
+def _controls(pairs, rows, expectations):
+    """Assess fixed labels independently of agreement. A wrong rejection is not a detection."""
+    if not isinstance(expectations, dict) or not expectations:
+        raise ValueError("Expected a nonempty object of sample IDs and lists of required failures.")
+    totals = dict(planned_pairs=len(expectations), comparable_pairs=0, expected_pass_calls=0,
+                  expected_repair_calls=0, false_rejections=0, false_acceptances=0,
+                  correct_decisions=0, all_required_defects_found=0, exact_failure_sets=0)
+    for name, target in expectations.items():
+        if (not isinstance(name, str) or not name.strip() or not isinstance(target, list)
+                or any(not isinstance(k, str) or k not in CATEGORY for k in target)
+                or len(set(target)) != len(target)):
+            raise ValueError("Each sample must map to a list of distinct checklist keys. Use [] for an expected pass.")
+        row = rows[name]
+        if "excluded" in row:
+            continue
+        totals["comparable_pairs"] += 1
+        row["control"] = []
+        for receipt in pairs[name]:
+            detected = set(receipt["scorecard"]["failed"])
+            missing = sorted(set(target) - detected)
+            extra = sorted(detected - set(target))
+            passed = receipt["verdict"] == "PASS"
+            correct = passed == (not target)
+            totals["correct_decisions"] += correct
+            totals["exact_failure_sets"] += correct and not missing and not extra
+            if target:
+                totals["expected_repair_calls"] += 1
+                totals["all_required_defects_found"] += not missing
+                totals["false_acceptances"] += passed
+            else:
+                totals["expected_pass_calls"] += 1
+                totals["false_rejections"] += not passed
+            row["control"].append(dict(correct_decision=correct, missed=missing, additional=extra))
+    return totals
+
+
+def audit(pairs, expectations=None):
     """pairs maps case IDs to the two preregistered receipts, including missing or invalid ones."""
     seen = set()
     rows = {name: _compare(*pair, seen) for name, pair in pairs.items()}
+    if isinstance(expectations, dict):
+        for name in expectations:
+            rows.setdefault(name, {"excluded": "missing"})
     valid = [row for row in rows.values() if "excluded" not in row]
     n = len(valid)
     counts = Counter(tuple(row["verdicts"]) for row in valid)
@@ -91,6 +130,8 @@ def audit(pairs):
     for field in ("checks", "effective_checks"):
         summary[field] = {key: sum(len(row[field][key]) for row in valid) for key in (
             "changed", "changed_blockers", "changed_applicability")}
+    if expectations is not None:
+        summary["controls"] = _controls(pairs, rows, expectations)
     return {"summary": summary, "pairs": rows}
 
 
@@ -112,4 +153,10 @@ def read_pairs(root):
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("root", type=Path, help="Folder containing <sample>/{1,2}/round_1/critique_round_1.json")
-    print(json.dumps(audit(read_pairs(cli.parse_args().root)), ensure_ascii=False, indent=2))
+    cli.add_argument("--expectations", type=Path, help="Optional JSON mapping sample IDs to known failures or []")
+    args = cli.parse_args()
+    try:
+        result = audit(read_pairs(args.root), _read(args.expectations) if args.expectations else None)
+    except (OSError, ValueError) as error:
+        cli.error(str(error))
+    print(json.dumps(result, ensure_ascii=False, indent=2))

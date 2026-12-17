@@ -82,3 +82,25 @@ class Repeatability(unittest.TestCase):
             self.assertEqual(summary["exclusions"], {"missing": 1})
             self.assertEqual(summary["pass_then_revise"], 1)
             self.assertEqual(summary["verdict_agreement"], 0)
+
+    def test_a_consistently_wrong_judge_is_not_a_reliable_detector(self):
+        pairs = {"good": (receipt(1, 1, fail="marks"), receipt(2, 1, fail="marks")),
+                 "bad": (receipt(3, 2), receipt(4, 2)),
+                 "wrong_reason": (receipt(5, 3, fail="extras"), receipt(6, 3, fail="extras")),
+                 "extra": (receipt(7, 4, fail="roles", overlap=True), receipt(8, 4, fail="roles"))}
+        expected = {"good": [], "bad": ["clipping"], "wrong_reason": ["roles"], "extra": ["roles"],
+                    "absent": ["reading"]}
+        result = audit(pairs, expected)
+        s = result["summary"]
+        self.assertEqual(s["verdict_agreement"], 4)
+        self.assertEqual(s["verdict_kappa"], 1)
+        self.assertEqual(s["exclusions"], {"missing": 1})
+        self.assertEqual(s["controls"], dict(planned_pairs=5, comparable_pairs=4, expected_pass_calls=2,
+                                             expected_repair_calls=6, false_rejections=2, false_acceptances=2,
+                                             correct_decisions=4, all_required_defects_found=2, exact_failure_sets=1))
+        control = result["pairs"]["wrong_reason"]["control"][0]
+        self.assertEqual(control, dict(correct_decision=True, missed=["roles"], additional=["extras"]))
+        self.assertEqual(result["pairs"]["extra"]["control"][0]["additional"], ["overlap"])
+        for bad in ({}, [], {"good": "PASS"}, {"bad": [False]}, {"x": ["bad"]}, {"x": ["body", "body"]}):
+            with self.assertRaises(ValueError):
+                audit(pairs, bad)
