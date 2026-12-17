@@ -4613,7 +4613,7 @@ class ReActToolAgent:
         self._case = case
         self._source_panel = panel
         self._allow_geometry = allow_published_geometry
-        self._recovery = SourceRecovery(paper_query=paper_query)
+        self._recovery = SourceRecovery(paper_query=paper_query, figure_id=figure_id)
         self._active_figure = figure_id
         overall_status = "INCOMPLETE"
         prior_handoff = ""

@@ -17,6 +17,7 @@ from typing import Any
 
 import requests
 from urllib.parse import parse_qs, quote, unquote, urljoin, urlsplit
+from tools.attachment_citations import citation_identity, table_citations
 from tools.repo_scanner import figure_key
 from tools.repository_terms import repository_queries
 from bs4 import BeautifulSoup
@@ -1261,6 +1262,7 @@ def _parse_epmc_xml(xml_text: str, figure_id: str = "", *, source_url: str = "")
     target = figure_key(figure_id)
     figures: list[dict[str, Any]] = []
     matched_figures: list[dict[str, Any]] = []
+    matched_nodes = []
     # A separate Extended Data section may restart numbering at Fig. 1.
     sections = {}
     for section in root.iter("sec"):
@@ -1291,6 +1293,7 @@ def _parse_epmc_xml(xml_text: str, figure_id: str = "", *, source_url: str = "")
                     entry.update(_panel_evidence((_xml_text(tag) for tag in cap_el.iter()
                                                   if tag.tag in {"bold", "strong", "b"}), target))
                 matched_figures.append(entry)
+                matched_nodes.append(fig)
 
     availability_sections: list[dict[str, str]] = []
     keywords = (
@@ -1322,10 +1325,12 @@ def _parse_epmc_xml(xml_text: str, figure_id: str = "", *, source_url: str = "")
     extracted = _extract_links_and_accessions(full_plain)
     queries = repository_queries(" ".join(_xml_text(node) for node in root.iter() if node.tag in {"abstract", "body"}))
     article_type = root.get("article-type", "") if root.tag == "article" else ""
+    citations = table_citations(root, matched_nodes, target)
 
     return {
         **({"source_article_type": article_type} if article_type else {}),
         "figure_count": len(figures),
+        **({"table_citations": citations, "table_citation_scope": citation_identity(root)} if citations else {}),
         **({"repository_queries": queries} if queries else {}),
         **_xml_resources(root, source_url, figure_id),
         "matched_figures": matched_figures[:3],
